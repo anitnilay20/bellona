@@ -1,0 +1,23 @@
+[package]
+name = "bellona-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+
+git2 = "0.20"
+rusqlite = { version = "0.32", features = ["bundled"] }
+duckdb = { version = "1.1", features = ["bundled"], optional = true }
+keyring = "3"
+similar = "2"
+
+[features]
+default = []
+analytics = ["dep:duckdb"]

@@ -1,0 +1,13 @@
+[package]
+name = "bellona-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bellona-core = { path = "../bellona-core" }
+tokio = { workspace = true }
+
+# Production GPUI component kit (pins matching GPUI snapshot)
+gpui-kit = "0.13"
+# Interactive node graph for Command Center DAG
+gpui-graph = "0.3"

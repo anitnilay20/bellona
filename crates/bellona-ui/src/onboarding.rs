@@ -1043,6 +1043,8 @@ impl OnboardingView {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .overflow_hidden()
                                     .p(px(12.0))
                                     .rounded(radius::CONTROL)
                                     .bg(colors::bg_base())
@@ -1210,11 +1212,12 @@ impl OnboardingView {
         let show_domains = step_idx >= 1;
         let show_workers = step_idx >= 2;
 
-        // Preview 6 Coordinators + 12 Workers on Step 6 (or actual domains before Step 6)
+        // Preview up to 6 representative Coordinators (2 rows of 3) even on 100+ domain monorepos
         let preview_coords: Vec<(String, Rgba, usize)> = if step_idx == 5 || self.domains.len() < 4 {
             let mut list: Vec<(String, Rgba, usize)> = self
                 .domains
                 .iter()
+                .take(6)
                 .enumerate()
                 .map(|(i, d)| {
                     let prov = self.connected.get(i % self.connected.len()).map(String::as_str).unwrap_or(self.initial_provider);
@@ -1235,6 +1238,7 @@ impl OnboardingView {
         } else {
             self.domains
                 .iter()
+                .take(6)
                 .enumerate()
                 .map(|(i, d)| {
                     let prov = self.connected.get(i % self.connected.len()).map(String::as_str).unwrap_or(self.initial_provider);
@@ -1246,7 +1250,7 @@ impl OnboardingView {
         let total_workers: usize = preview_coords.iter().map(|c| c.2).sum();
         let root_accent = provider_accent(self.initial_provider);
         let pulse = self.pulse_phase;
-        let coord_count = preview_coords.len();
+        let coord_count = self.domains.len().max(preview_coords.len());
         let coords_for_canvas = preview_coords.clone();
         let orch_label = self.role_orch_name.clone();
         let worker_label = self.role_worker_name.clone();
@@ -1254,6 +1258,7 @@ impl OnboardingView {
 
         v_flex()
             .flex_1()
+            .min_w_0()
             .h_full()
             .rounded(radius::ISLAND)
             .bg(colors::bg_card())
@@ -1454,6 +1459,8 @@ impl Render for OnboardingView {
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
                             .justify_between()
                             .gap(px(12.0))
                             .child(self.render_step_body(cx))

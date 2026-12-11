@@ -1,0 +1,4 @@
+/target/
+.bellona/
+.DS_Store
+*.swp

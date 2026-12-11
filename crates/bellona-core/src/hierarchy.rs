@@ -13,13 +13,13 @@ pub enum Domain {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum AgentRole {
-    Dictator,
-    Commander(Domain),
-    Soldier { domain: Domain, task_id: Uuid },
+    Orchestrator,
+    Coordinator(Domain),
+    Worker { domain: Domain, task_id: Uuid },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub enum SoldierStatus {
+pub enum WorkerStatus {
     Queued,
     Running,
     WaitingApproval,
@@ -35,15 +35,15 @@ pub enum HierarchyEvent {
         domain: Domain,
         summary: String,
     },
-    SoldierSpawned {
+    WorkerSpawned {
         task_id: Uuid,
         domain: Domain,
         worktree_path: String,
         model: String,
     },
-    SoldierStatusChanged {
+    WorkerStatusChanged {
         task_id: Uuid,
-        status: SoldierStatus,
+        status: WorkerStatus,
     },
     DependencyRequest {
         from_task: Uuid,

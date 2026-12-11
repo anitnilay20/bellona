@@ -1,0 +1,134 @@
+use std::rc::Rc;
+
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+
+use super::{colors, radius};
+
+/// Reusable sidebar status/action row with icon, label, and right-aligned count or shortcut.
+#[derive(IntoElement)]
+pub struct SidebarRow {
+    id: ElementId,
+    icon: AnyElement,
+    icon_color: Rgba,
+    label: SharedString,
+    trailing: Option<SharedString>,
+}
+
+impl SidebarRow {
+    pub fn new(id: impl Into<ElementId>, icon: impl IntoElement, label: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            icon: icon.into_any_element(),
+            icon_color: colors::text_muted(),
+            label: label.into(),
+            trailing: None,
+        }
+    }
+
+    pub fn icon_color(mut self, color: Rgba) -> Self {
+        self.icon_color = color;
+        self
+    }
+
+    pub fn trailing(mut self, text: impl Into<SharedString>) -> Self {
+        self.trailing = Some(text.into());
+        self
+    }
+}
+
+impl RenderOnce for SidebarRow {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        h_flex()
+            .id(self.id)
+            .w_full()
+            .justify_between()
+            .items_center()
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(radius::PILL)
+            .hover(|s| s.bg(colors::bg_hover()))
+            .child(
+                h_flex()
+                    .gap(px(8.0))
+                    .items_center()
+                    .child(div().text_color(self.icon_color).text_size(px(13.0)).child(self.icon))
+                    .child(div().text_xs().text_color(colors::text_secondary()).child(self.label)),
+            )
+            .when_some(self.trailing, |this, val| {
+                this.child(div().text_xs().text_color(colors::text_muted()).child(val))
+            })
+    }
+}
+
+/// Reusable collapsible Domain Commander header in the sidebar.
+#[derive(IntoElement)]
+pub struct DomainHeader {
+    id: ElementId,
+    title: SharedString,
+    count: SharedString,
+    expanded: bool,
+    chevron: AnyElement,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
+impl DomainHeader {
+    pub fn new(
+        id: impl Into<ElementId>,
+        title: impl Into<SharedString>,
+        count: impl Into<SharedString>,
+        expanded: bool,
+        chevron: impl IntoElement,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            title: title.into(),
+            count: count.into(),
+            expanded,
+            chevron: chevron.into_any_element(),
+            on_click: None,
+        }
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for DomainHeader {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let on_click = self.on_click;
+        let _ = self.expanded;
+        h_flex()
+            .id(self.id)
+            .w_full()
+            .justify_between()
+            .items_center()
+            .px(px(6.0))
+            .py(px(5.0))
+            .rounded(radius::PILL)
+            .cursor_pointer()
+            .hover(|s| s.bg(colors::bg_hover()))
+            .child(
+                h_flex()
+                    .gap(px(6.0))
+                    .items_center()
+                    .overflow_hidden()
+                    .child(div().text_color(colors::text_dim()).text_size(px(12.0)).child(self.chevron))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors::text_secondary())
+                            .truncate()
+                            .child(self.title),
+                    ),
+            )
+            .child(div().text_xs().text_color(colors::text_dim()).pl(px(6.0)).child(self.count))
+            .when_some(on_click, |this, cb| {
+                this.on_click(move |ev, win, cx| cb(ev, win, cx))
+            })
+    }
+}

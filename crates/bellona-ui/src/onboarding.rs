@@ -116,6 +116,7 @@ pub struct OnboardingView {
     show_terminal: bool,
     terminal_logs: Vec<SharedString>,
     terminal_task_started: Option<Instant>,
+    terminal_scroll: ScrollHandle,
 
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
@@ -258,6 +259,7 @@ impl OnboardingView {
             show_terminal: false,
             terminal_logs: Vec::new(),
             terminal_task_started: None,
+            terminal_scroll: ScrollHandle::new(),
             routing_rules: Vec::new(),
             suggested_rules: vec![
                 RoutingRule {
@@ -418,6 +420,7 @@ impl OnboardingView {
         if self.terminal_logs.len() > 400 {
             self.terminal_logs.remove(0);
         }
+        self.terminal_scroll.scroll_to_bottom();
     }
 
     fn scan_project(&mut self, cx: &mut Context<Self>) {
@@ -2155,6 +2158,7 @@ impl Render for OnboardingView {
                         .child(
                             v_flex()
                                 .id("onboarding-terminal-scroll")
+                                .track_scroll(&self.terminal_scroll)
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()

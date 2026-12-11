@@ -516,6 +516,13 @@ impl OnboardingView {
     }
 
     fn pick_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
+        let path_str = self.project_path_input.read(cx).value().to_string();
+        let repo_root = PathBuf::from(path_str.trim());
+        let role_key = match role_idx {
+            0 => "orchestrator",
+            1 => "coordinator",
+            _ => "worker",
+        };
         cx.spawn(async move |this, cx| {
             let picked = cx
                 .background_executor()
@@ -530,7 +537,7 @@ impl OnboardingView {
                     if out.status.success() {
                         let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
                         if !s.is_empty() {
-                            return Some(PathBuf::from(s));
+                            return Some(copy_svg_to_project(&repo_root, role_key, &PathBuf::from(s)));
                         }
                     }
                     None
@@ -569,7 +576,7 @@ impl OnboardingView {
         };
         let prov = self.initial_provider;
         let path_str = self.project_path_input.read(cx).value().to_string();
-        let out_dir = PathBuf::from(path_str.trim()).join(".bellona").join("icons");
+        let out_dir = ProjectConfig::icons_dir(path_str.trim());
 
         self.svg_restyling[role_idx] = true;
         self.show_terminal = true;
@@ -662,6 +669,23 @@ impl OnboardingView {
     fn finish_and_launch(&mut self, cx: &mut Context<Self>) {
         let path_str = self.project_path_input.read(cx).value().to_string();
         let repo_root = PathBuf::from(path_str.trim());
+        let custom_svg_paths = RoleSvgPaths {
+            orchestrator: self
+                .svg_paths
+                .orchestrator
+                .as_ref()
+                .map(|p| copy_svg_to_project(&repo_root, "orchestrator", p)),
+            coordinator: self
+                .svg_paths
+                .coordinator
+                .as_ref()
+                .map(|p| copy_svg_to_project(&repo_root, "coordinator", p)),
+            worker: self
+                .svg_paths
+                .worker
+                .as_ref()
+                .map(|p| copy_svg_to_project(&repo_root, "worker", p)),
+        };
         let cfg = ProjectConfig {
             project_path: repo_root.clone(),
             initial_provider: self.initial_provider.to_string(),
@@ -676,7 +700,7 @@ impl OnboardingView {
                 coordinator: self.role_coord_name.clone(),
                 worker: self.role_worker_name.clone(),
             },
-            custom_svg_paths: self.svg_paths.clone(),
+            custom_svg_paths,
         };
         let _ = cfg.save(&repo_root);
         cx.emit(OnboardingCompletedEvent(cfg));
@@ -2325,4 +2349,27 @@ fn probe_model_cmd(
             }
         }
     }
+}
+
+fn copy_svg_to_project(repo_root: &std::path::Path, role_key: &str, src: &std::path::Path) -> PathBuf {
+    let icons_dir = ProjectConfig::icons_dir(repo_root);
+    if src.starts_with(&icons_dir) && src.is_file() {
+        return src.to_path_buf();
+    }
+    if std::fs::create_dir_all(&icons_dir).is_ok() {
+        let file_name = if src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains("_restyled"))
+        {
+            format!("{role_key}_restyled.svg")
+        } else {
+            format!("{role_key}.svg")
+        };
+        let dest = icons_dir.join(file_name);
+        if std::fs::copy(src, &dest).is_ok() {
+            return dest;
+        }
+    }
+    src.to_path_buf()
 }

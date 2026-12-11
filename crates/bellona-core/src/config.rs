@@ -58,6 +58,10 @@ impl ProjectConfig {
         repo_root.as_ref().join(".bellona").join("project.json")
     }
 
+    pub fn icons_dir(repo_root: impl AsRef<Path>) -> PathBuf {
+        repo_root.as_ref().join(".bellona").join("icons")
+    }
+
     pub fn exists(repo_root: impl AsRef<Path>) -> bool {
         Self::config_path(repo_root).is_file()
     }

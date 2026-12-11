@@ -1117,52 +1117,59 @@ impl OnboardingView {
                                     Some(p) => p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "custom.svg".into()).into(),
                                     None => "Default icon".into(),
                                 };
-                                h_flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(10.0))
-                                    .p(px(10.0))
+                                v_flex()
+                                    .gap(px(6.0))
+                                    .p(px(12.0))
                                     .rounded(radius::CONTROL)
                                     .bg(colors::bg_base())
                                     .border_1()
                                     .border_color(if restyled { colors::signal_amber() } else { colors::border_subtle() })
                                     .child(
-                                        div()
-                                            .w(px(36.0))
-                                            .h(px(36.0))
-                                            .rounded(radius::PILL)
-                                            .bg(colors::bg_card())
-                                            .border_1()
-                                            .border_color(colors::border_card())
-                                            .flex()
+                                        h_flex()
+                                            .justify_between()
                                             .items_center()
-                                            .justify_center()
-                                            .text_color(colors::signal_amber())
-                                            .child(icon),
+                                            .child(div().text_size(px(11.0)).font_weight(FontWeight::MEDIUM).text_color(colors::text_muted()).child(label))
+                                            .child(div().text_size(px(11.0)).text_color(if restyled { colors::signal_amber() } else { colors::text_dim() }).child(svg_label)),
                                     )
                                     .child(
-                                        v_flex()
-                                            .flex_1()
-                                            .gap(px(3.0))
-                                            .child(div().text_size(px(11.0)).text_color(colors::text_muted()).child(format!("{label} · {svg_label}")))
-                                            .child(Input::new(input_ent)),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("upload-svg", idx))
-                                            .cursor_pointer()
-                                            .px(px(10.0))
-                                            .py(px(7.0))
-                                            .rounded(radius::PILL)
-                                            .bg(colors::bg_card())
-                                            .border_1()
-                                            .border_color(colors::border_card())
-                                            .text_xs()
-                                            .text_color(colors::text_primary())
-                                            .child(if restyled { "Restyled ✓" } else { "Upload .svg" })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.pick_svg_for_role(idx, cx);
-                                            })),
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .child(
+                                                div()
+                                                    .w(px(34.0))
+                                                    .h(px(34.0))
+                                                    .flex_shrink_0()
+                                                    .rounded(radius::PILL)
+                                                    .bg(colors::bg_card())
+                                                    .border_1()
+                                                    .border_color(colors::border_card())
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .text_color(colors::signal_amber())
+                                                    .child(icon),
+                                            )
+                                            .child(div().flex_1().min_w_0().child(Input::new(input_ent)))
+                                            .child(
+                                                div()
+                                                    .id(("upload-svg", idx))
+                                                    .flex_shrink_0()
+                                                    .cursor_pointer()
+                                                    .px(px(12.0))
+                                                    .py(px(7.0))
+                                                    .rounded(radius::CONTROL)
+                                                    .bg(colors::bg_card())
+                                                    .border_1()
+                                                    .border_color(colors::border_card())
+                                                    .text_xs()
+                                                    .text_color(colors::text_primary())
+                                                    .hover(|s| s.bg(colors::bg_hover()))
+                                                    .child(if restyled { "Restyled ✓" } else { "Upload .svg" })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.pick_svg_for_role(idx, cx);
+                                                    })),
+                                            ),
                                     )
                             })),
                     ),

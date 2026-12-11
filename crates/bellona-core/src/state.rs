@@ -286,6 +286,18 @@ impl StateStore {
         Ok(())
     }
 
+    pub fn list_active_leases(&self, epic_id: &str, holder_task_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT path_pattern FROM path_leases
+             WHERE epic_id = ?1 AND holder_task_id = ?2 AND status = 'granted'",
+        )?;
+        let rows = stmt
+            .query_map(params![epic_id, holder_task_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// Flushes and truncates the SQLite WAL journal on clean application shutdown.
     pub fn checkpoint_wal(&self) -> Result<()> {
         self.conn

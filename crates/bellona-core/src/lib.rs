@@ -12,7 +12,10 @@ pub use backends::{
     BackendKind, CodeRabbitBackend, LocalCliBackend, NativeRustBackend, SshHostConfig,
     SshRemoteBackend, WorkerBackend, WorkerEvent, WorkerTaskSpec,
 };
-pub use broker::{CoordinatorRpcEnvelope, CoreEngine, RpcKind};
+pub use broker::{
+    CoordinatorRpcEnvelope, CoreEngine, MergeGateOutcome, RpcKind, SpawnWorkerRequest,
+    WorkerRunOutcome,
+};
 pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
 pub use discovery::{DiscoveredDomain, discover_workspace_domains};
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};

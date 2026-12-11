@@ -1,7 +1,21 @@
-use anyhow::{Context, Result};
-use git2::{Repository, WorktreeAddOptions};
+use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCheckResult {
+    pub clean: bool,
+    pub tree_oid: Option<String>,
+    pub conflicting_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorktreeDiffStats {
+    pub changed_files: Vec<String>,
+    pub additions: usize,
+    pub deletions: usize,
+}
 
 pub struct WorktreeManager {
     repo_root: PathBuf,
@@ -14,11 +28,10 @@ impl WorktreeManager {
         }
     }
 
-    pub fn create_worktree(&self, domain: &str, task_id: Uuid) -> Result<PathBuf> {
-        let repo = Repository::open(&self.repo_root)
-            .context("Failed to open git repository for worktree creation")?;
-
-        let wt_name = format!("bellona-{domain}-{task_id}");
+    /// Creates an isolated Git worktree at `.bellona/worktrees/<domain>/<task-id>`
+    /// using native `git worktree add` (preserving hooks, sparse-checkout, LFS, submodules)
+    /// and Copy-on-Write clones `target/` or `node_modules/` if present.
+    pub fn create_worktree(&self, domain: &str, task_id: Uuid, base_ref: &str) -> Result<PathBuf> {
         let wt_dir = self
             .repo_root
             .join(".bellona")
@@ -30,14 +43,36 @@ impl WorktreeManager {
             std::fs::create_dir_all(parent)?;
         }
 
-        let opts = WorktreeAddOptions::new();
-        repo.worktree(&wt_name, &wt_dir, Some(&opts))
-            .with_context(|| format!("Failed to create worktree at {}", wt_dir.display()))?;
+        let branch_name = format!("bellona/{domain}/{task_id}");
+        let wt_str = wt_dir
+            .to_str()
+            .context("Non-UTF8 worktree path")?;
+
+        let out = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["worktree", "add", "-b", &branch_name, wt_str, base_ref])
+            .output()
+            .context("Failed to execute git worktree add")?;
+
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            bail!("git worktree add failed: {stderr}");
+        }
+
+        // APFS Copy-on-Write clone for build/dependency caches (zero Cargo lock contention)
+        for cache_dir in ["target", "node_modules", ".venv"] {
+            let src = self.repo_root.join(cache_dir);
+            if src.is_dir() {
+                let dst = wt_dir.join(cache_dir);
+                let _ = clone_dir_cow(&src, &dst);
+            }
+        }
 
         Ok(wt_dir)
     }
 
-    pub fn prune_worktree(&self, domain: &str, task_id: Uuid) -> Result<()> {
+    /// Prunes and removes a Worker's isolated worktree and its temporary branch.
+    pub fn remove_worktree(&self, domain: &str, task_id: Uuid) -> Result<()> {
         let wt_dir = self
             .repo_root
             .join(".bellona")
@@ -46,8 +81,332 @@ impl WorktreeManager {
             .join(task_id.to_string());
 
         if wt_dir.exists() {
-            std::fs::remove_dir_all(&wt_dir)?;
+            let wt_str = wt_dir.to_str().context("Non-UTF8 worktree path")?;
+            let _ = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["worktree", "remove", "--force", wt_str])
+                .output();
         }
+
+        let branch_name = format!("bellona/{domain}/{task_id}");
+        let _ = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["branch", "-D", &branch_name])
+            .output();
+
         Ok(())
+    }
+
+    /// Runs `git merge-tree --write-tree` (Git 2.38+ in-memory zero-index merge check)
+    /// between two refs/branches to detect file/symbol conflicts before touching any branch.
+    pub fn merge_tree_dry_run(&self, ref_a: &str, ref_b: &str) -> Result<MergeCheckResult> {
+        let out = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["merge-tree", "--write-tree", "--name-only", ref_a, ref_b])
+            .output()
+            .context("Failed to execute git merge-tree --write-tree")?;
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
+        let tree_oid = lines.next().map(str::to_string);
+
+        if out.status.success() {
+            return Ok(MergeCheckResult {
+                clean: true,
+                tree_oid,
+                conflicting_files: Vec::new(),
+            });
+        }
+
+        // Non-zero exit (1) indicates merge conflicts; remaining lines list conflicted paths.
+        let conflicting_files: Vec<String> = lines
+            .filter(|l| !l.starts_with("CONFLICT"))
+            .map(str::to_string)
+            .collect();
+
+        Ok(MergeCheckResult {
+            clean: false,
+            tree_oid,
+            conflicting_files,
+        })
+    }
+
+    /// Collects changed file paths and `+add/-del` line counts inside a Worker worktree.
+    pub fn diff_stats(&self, worktree_path: &Path) -> Result<WorktreeDiffStats> {
+        let out = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["diff", "--numstat", "HEAD"])
+            .output()
+            .context("Failed to execute git diff --numstat")?;
+
+        let mut stats = WorktreeDiffStats::default();
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for line in stdout.lines() {
+                let parts: Vec<&str> = line.split('\t').collect();
+                if parts.len() == 3 {
+                    let add = parts[0].parse::<usize>().unwrap_or(0);
+                    let del = parts[1].parse::<usize>().unwrap_or(0);
+                    stats.additions += add;
+                    stats.deletions += del;
+                    stats.changed_files.push(parts[2].to_string());
+                }
+            }
+        }
+        Ok(stats)
+    }
+
+    /// Lists all modified, added, or untracked relative paths inside a Worker worktree.
+    pub fn changed_files(&self, worktree_path: &Path) -> Result<Vec<String>> {
+        let out = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["status", "--porcelain=v1", "-uall"])
+            .output()
+            .context("Failed to execute git status")?;
+
+        let mut files = Vec::new();
+        if out.status.success() {
+            for line in String::from_utf8_lossy(&out.stdout).lines() {
+                if line.len() > 3 {
+                    let path = line[3..].trim();
+                    let clean = path.rsplit(" -> ").next().unwrap_or(path).to_string();
+                    files.push(clean);
+                }
+            }
+        }
+        Ok(files)
+    }
+
+    /// Stages and commits any uncommitted changes in a Worker worktree.
+    /// Returns `Some(commit_oid)` if a commit was created, or `None` if clean.
+    pub fn commit_worktree_changes(
+        &self,
+        worktree_path: &Path,
+        message: &str,
+    ) -> Result<Option<String>> {
+        let changed = self.changed_files(worktree_path)?;
+        if changed.is_empty() {
+            return Ok(None);
+        }
+
+        let add = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["add", "-A"])
+            .output()
+            .context("Failed to stage worktree changes")?;
+        if !add.status.success() {
+            bail!(
+                "git add -A failed: {}",
+                String::from_utf8_lossy(&add.stderr)
+            );
+        }
+
+        let commit = Command::new("git")
+            .current_dir(worktree_path)
+            .args([
+                "-c",
+                "user.name=Bellona",
+                "-c",
+                "user.email=bellona@local",
+                "commit",
+                "-m",
+                message,
+            ])
+            .output()
+            .context("Failed to commit worktree changes")?;
+        if !commit.status.success() {
+            bail!(
+                "git commit failed: {}",
+                String::from_utf8_lossy(&commit.stderr)
+            );
+        }
+
+        let rev = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        Ok(Some(String::from_utf8_lossy(&rev.stdout).trim().to_string()))
+    }
+
+    /// Performs a zero-index `git merge-tree --write-tree` check and, if clean, creates a
+    /// merge commit on `target_branch` via `git commit-tree` + `git update-ref` without
+    /// altering the checked-out working tree.
+    pub fn merge_branch_into_target(
+        &self,
+        source_branch: &str,
+        target_branch: &str,
+    ) -> Result<MergeCheckResult> {
+        let target_ref = format!("refs/heads/{target_branch}");
+        let target_exists = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["rev-parse", "--verify", &target_ref])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+        if !target_exists {
+            let head_oid = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["rev-parse", "HEAD"])
+                .output()?;
+            let head_str = String::from_utf8_lossy(&head_oid.stdout).trim().to_string();
+            let create = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["update-ref", &target_ref, &head_str])
+                .output()?;
+            if !create.status.success() {
+                bail!(
+                    "Failed to initialize target branch {target_branch}: {}",
+                    String::from_utf8_lossy(&create.stderr)
+                );
+            }
+        }
+
+        let check = self.merge_tree_dry_run(target_branch, source_branch)?;
+        if !check.clean {
+            return Ok(check);
+        }
+
+        let tree_oid = check
+            .tree_oid
+            .as_deref()
+            .context("merge-tree clean result missing tree OID")?;
+
+        let target_oid = String::from_utf8_lossy(
+            &Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["rev-parse", &target_ref])
+                .output()?
+                .stdout,
+        )
+        .trim()
+        .to_string();
+        let source_oid = String::from_utf8_lossy(
+            &Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["rev-parse", source_branch])
+                .output()?
+                .stdout,
+        )
+        .trim()
+        .to_string();
+
+        let msg = format!("Merge {source_branch} into {target_branch}");
+        let commit_out = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args([
+                "-c",
+                "user.name=Bellona",
+                "-c",
+                "user.email=bellona@local",
+                "commit-tree",
+                tree_oid,
+                "-p",
+                &target_oid,
+                "-p",
+                &source_oid,
+                "-m",
+                &msg,
+            ])
+            .output()
+            .context("Failed to create merge commit via git commit-tree")?;
+        if !commit_out.status.success() {
+            bail!(
+                "git commit-tree failed: {}",
+                String::from_utf8_lossy(&commit_out.stderr)
+            );
+        }
+        let new_commit = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+
+        let update_out = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["update-ref", &target_ref, &new_commit, &target_oid])
+            .output()?;
+        if !update_out.status.success() {
+            bail!(
+                "git update-ref failed: {}",
+                String::from_utf8_lossy(&update_out.stderr)
+            );
+        }
+
+        Ok(check)
+    }
+}
+
+/// Instant Copy-on-Write directory clone (`cp -c` APFS clonefile on macOS,
+/// `cp --reflink=auto` on Linux) so parallel Workers never hit Cargo/npm file locks.
+fn clone_dir_cow(src: &Path, dst: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let args = ["-cR"];
+    #[cfg(not(target_os = "macos"))]
+    let args = ["-R", "--reflink=auto"];
+
+    let status = Command::new("cp")
+        .args(args)
+        .arg(src)
+        .arg(dst)
+        .status()?;
+
+    if !status.success() {
+        bail!("CoW clone failed from {} to {}", src.display(), dst.display());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn worktree_lifecycle_and_merge_tree_conflict_detection() {
+        let tmp = std::env::temp_dir().join(format!("bellona-wt-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        git(&tmp, &["init", "-b", "main"]);
+        git(&tmp, &["config", "user.email", "test@bellona.dev"]);
+        git(&tmp, &["config", "user.name", "Bellona Test"]);
+        std::fs::write(tmp.join("shared.rs"), "pub fn val() -> i32 { 1 }\n").unwrap();
+        git(&tmp, &["add", "."]);
+        git(&tmp, &["commit", "-m", "init"]);
+
+        let mgr = WorktreeManager::new(&tmp);
+        let id_a = Uuid::new_v4();
+        let id_b = Uuid::new_v4();
+        let wt_a = mgr.create_worktree("core", id_a, "main").unwrap();
+        let wt_b = mgr.create_worktree("ui", id_b, "main").unwrap();
+
+        // Non-conflicting vs conflicting edits
+        std::fs::write(wt_a.join("shared.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+        git(&wt_a, &["commit", "-am", "worker A"]);
+
+        // Before worker B touches shared.rs, merge-tree is clean
+        let branch_a = format!("bellona/core/{id_a}");
+        let branch_b = format!("bellona/ui/{id_b}");
+        assert!(mgr.merge_tree_dry_run(&branch_a, &branch_b).unwrap().clean);
+
+        // Once worker B modifies the same line, merge-tree catches the conflict in memory
+        std::fs::write(wt_b.join("shared.rs"), "pub fn val() -> i32 { 3 }\n").unwrap();
+        git(&wt_b, &["commit", "-am", "worker B"]);
+        let check = mgr.merge_tree_dry_run(&branch_a, &branch_b).unwrap();
+        assert!(!check.clean);
+        assert!(check.conflicting_files.iter().any(|f| f == "shared.rs"));
+
+        mgr.remove_worktree("core", id_a).unwrap();
+        mgr.remove_worktree("ui", id_b).unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -157,13 +157,15 @@ pub fn generate_rule_suggestions_sync(
     provider: &str,
     connected: &[String],
     domains: &[String],
-) -> Vec<RoutingRule> {
+) -> Result<Vec<RoutingRule>> {
+    let valid_ids = connected.join(", ");
     let prompt = format!(
-        "Given these connected AI providers: {:?}\nAnd these repository domains: {:?}\n\
+        "Given these connected AI provider IDs: [{valid_ids}]\nAnd these repository domains: {:?}\n\
          Propose 4 concise, practical routing rules assigning different kinds of tasks \
-         (e.g. UI, deep architecture, backend, tests/review) across ONLY the connected providers.\n\
-         Return ONLY a raw JSON array: [{{\"tag\":\"Short Tag\",\"instruction\":\"Clear routing rule\",\"provider\":\"provider_id\"}}].",
-        connected, domains
+         (e.g. UI, deep architecture, backend, tests/review) across the connected providers.\n\
+         Return ONLY a raw JSON array (no markdown fences, no prose) with exact keys:\n\
+         [{{\"tag\":\"Short Tag\",\"instruction\":\"Clear routing rule\",\"provider\":\"<one of: {valid_ids}>\"}}]",
+        domains
     );
 
     let path_env = format!(
@@ -177,23 +179,57 @@ pub fn generate_rule_suggestions_sync(
         "openai" => ("codex", vec!["exec", &prompt]),
         "gemini" => ("gemini", vec!["-p", &prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
-        _ => return Vec::new(),
+        _ => return Err(anyhow!("Unsupported provider for suggestions: {provider}")),
     };
 
-    if let Ok(out) = StdCommand::new(bin).args(&args).env("PATH", path_env).output()
-        && out.status.success()
-    {
-        let raw = String::from_utf8_lossy(&out.stdout);
-        if let (Some(s), Some(e)) = (raw.find('['), raw.rfind(']'))
-            && let Ok(parsed) = serde_json::from_str::<Vec<RoutingRule>>(&raw[s..=e])
-        {
-            return parsed
-                .into_iter()
-                .filter(|r| connected.iter().any(|c| c == &r.provider))
-                .collect();
-        }
+    let out = StdCommand::new(bin).args(&args).env("PATH", path_env).output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{bin} exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
-    Vec::new()
+
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let s = raw.find('[').ok_or_else(|| anyhow!("No JSON array in AI output"))?;
+    let e = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
+    let parsed: Vec<RoutingRule> = serde_json::from_str(&raw[s..=e])?;
+
+    let normalized: Vec<RoutingRule> = parsed
+        .into_iter()
+        .filter_map(|mut r| {
+            let norm = normalize_provider_id(&r.provider);
+            if connected.iter().any(|c| c == norm) {
+                r.provider = norm.to_string();
+                Some(r)
+            } else if let Some(first) = connected.first() {
+                r.provider = first.clone();
+                Some(r)
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    Ok(normalized)
+}
+
+fn normalize_provider_id(raw: &str) -> &str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("claude") || lower.contains("anthropic") {
+        "anthropic"
+    } else if lower.contains("codex") || lower.contains("openai") || lower.contains("gpt") {
+        "openai"
+    } else if lower.contains("coderabbit") {
+        "coderabbit"
+    } else if lower.contains("gemini") {
+        "gemini"
+    } else if lower.contains("ollama") {
+        "ollama"
+    } else {
+        "anthropic"
+    }
 }
 
 #[cfg(test)]

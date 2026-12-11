@@ -116,6 +116,7 @@ pub struct OnboardingView {
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
     suggesting_rules: bool,
+    suggest_status: Option<SharedString>,
     rule_input: Entity<InputState>,
     new_rule_provider: String,
     rule_provider_dropdown_open: bool,
@@ -268,6 +269,7 @@ impl OnboardingView {
                 },
             ],
             suggesting_rules: false,
+            suggest_status: None,
             rule_input,
             new_rule_provider: "anthropic".into(),
             rule_provider_dropdown_open: false,
@@ -838,6 +840,7 @@ impl OnboardingView {
             return;
         }
         self.suggesting_rules = true;
+        self.suggest_status = Some(format!("Generating suggestions via {}...", provider_short(self.initial_provider)).into());
         let prov = self.initial_provider;
         let connected = self.connected.clone();
         let domain_list: Vec<String> = self
@@ -848,14 +851,23 @@ impl OnboardingView {
             .collect();
 
         cx.spawn(async move |this, cx| {
-            let generated = cx
+            let res = cx
                 .background_executor()
                 .spawn(async move { generate_rule_suggestions_sync(prov, &connected, &domain_list) })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 view.suggesting_rules = false;
-                if !generated.is_empty() {
-                    view.suggested_rules = generated;
+                match res {
+                    Ok(generated) if !generated.is_empty() => {
+                        view.suggest_status = Some(format!("Generated {} suggestions ✓", generated.len()).into());
+                        view.suggested_rules = generated;
+                    }
+                    Ok(_) => {
+                        view.suggest_status = Some("AI returned 0 suggestions".into());
+                    }
+                    Err(e) => {
+                        view.suggest_status = Some(format!("Suggest failed: {e}").into());
+                    }
                 }
                 cx.notify();
             });
@@ -977,6 +989,9 @@ impl OnboardingView {
                                     }))
                             })),
                     )
+                    .when_some(self.suggest_status.clone(), |this, status| {
+                        this.child(div().text_size(px(11.0)).text_color(colors::text_muted()).child(status))
+                    })
                     .child(
                         v_flex()
                             .id("rules-scroll")

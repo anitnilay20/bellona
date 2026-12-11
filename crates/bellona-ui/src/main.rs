@@ -84,7 +84,7 @@ impl EventEmitter<OpenWorkerEvent> for OrchestratorView {}
 impl EventEmitter<FpsUpdatedEvent> for OrchestratorView {}
 
 impl OrchestratorView {
-    fn new(workers: Arc<Vec<WorkerItem>>, cx: &mut Context<Self>) -> Self {
+    fn new(workers: Arc<Vec<WorkerItem>>, domains: &[bellona_core::DiscoveredDomain], cx: &mut Context<Self>) -> Self {
         // Adaptive ticker: 120fps (8ms) during active camera/hover/fan-out transitions,
         // 30fps (33ms) for ambient bidirectional edge pulses when idle.
         cx.spawn(async move |this, cx| {
@@ -110,7 +110,7 @@ impl OrchestratorView {
         .detach();
 
         Self {
-            orch: OrchestratorState::new(),
+            orch: OrchestratorState::from_domains(domains),
             workers,
             conflict_resolved: false,
             fps_frames: 0,
@@ -183,176 +183,15 @@ impl BellonaApp {
             }
         });
 
-        let mut workers = vec![
-            WorkerItem {
-                code: "worker-001".into(),
-                title: "Implement APFS clonefile() CoW worktree isolation",
-                domain: "CORE ENGINE",
-                backend: "Claude Code",
-                avatar: UnitAvatar::Shield,
-                is_conflict: false,
-                is_ready: true,
-                lease: Some("fs:lease:Cargo.toml"),
-                diff_file: "crates/bellona-core/src/worktree.rs",
-                additions: 148,
-                deletions: 31,
-                diff_lines: vec![
-                    (false, false, "pub fn provision_worker_worktree(base: &str, task_id: &str) -> Result<PathBuf> {"),
-                    (false, true, "-   let repo = git2::Repository::open(\".\")?;"),
-                    (false, true, "-   symlink_shared_target_dir(&worktree_path)?;"),
-                    (true, false, "+   Command::new(\"git\").args([\"worktree\", \"add\", \"--detach\", &wt_str, base]).status()?;"),
-                    (true, false, "+   clone_build_cache_cow(Path::new(\"target\"), &worktree_path.join(\"target\"))?;"),
-                    (true, false, "+   enforce_glob_scope(&worktree_path, &coordinator.domain_glob_scope)?;"),
-                    (false, false, "    Ok(worktree_path)"),
-                    (false, false, "}"),
-                ],
-                pty_lines: vec![
-                    "$ cargo test -p bellona-core worktree::tests -- --nocapture",
-                    "running 4 tests",
-                    "test worktree::tests::apfs_clonefile_zero_lock ... ok (11ms)",
-                    "test worktree::tests::glob_diff_gate_blocks_out_of_scope ... ok (4ms)",
-                    "test worktree::tests::merge_tree_dry_run_clean ... ok (8ms)",
-                    "test worktree::tests::seatbelt_profile_restricts_home ... ok (6ms)",
-                    "test result: ok. 4 passed; 0 failed; finished in 0.29s",
-                    "[bellona-mcp] Emitted EvidenceCard #04 -> Verify Coordinator",
-                ],
-                evidence_summary: "All 14 unit + Seatbelt sandbox tests passed. Zero out-of-glob writes. Ready to dock onto bellona/epic/cow-worktrees.",
-            },
-            WorkerItem {
-                code: "worker-002".into(),
-                title: "Materialize SQLite WAL token/cost rollups",
-                domain: "CORE ENGINE",
-                backend: "Rust Loop",
-                avatar: UnitAvatar::Bot,
-                is_conflict: false,
-                is_ready: false,
-                lease: None,
-                diff_file: "crates/bellona-core/src/state.rs",
-                additions: 94,
-                deletions: 12,
-                diff_lines: vec![
-                    (false, false, "pub fn query_epic_spend_usd(&self, epic_id: Uuid) -> Result<f64> {"),
-                    (true, false, "+   self.conn.query_row("),
-                    (true, false, "+       \"SELECT COALESCE(SUM(cost_usd), 0.0) FROM token_ledger WHERE epic_id = ?1\","),
-                    (true, false, "+       [epic_id.to_string()], |row| row.get(0)"),
-                    (true, false, "+   )"),
-                    (false, false, "}"),
-                ],
-                pty_lines: vec![
-                    "$ cargo test -p bellona-core state::wal_recovery",
-                    "test state::wal_recovery::resumes_interrupted_dag ... ok",
-                    "test state::wal_recovery::json_each_cost_rollup_under_2ms ... ok",
-                    "test state::wal_recovery::lease_expiry_reclaims_lock ... running...",
-                ],
-                evidence_summary: "SQLite WAL rollup queries executing in 1.4ms; idle RSS at 54.2 MB (target < 80 MB).",
-            },
-            WorkerItem {
-                code: "worker-003".into(),
-                title: "Add Epic Merge Rail & HierarchyEvent::MergeTreePreview",
-                domain: "UI SHELL",
-                backend: "Codex CLI",
-                avatar: UnitAvatar::Terminal,
-                is_conflict: false,
-                is_ready: false,
-                lease: Some("ContractProposal #12"),
-                diff_file: "crates/bellona-ui/src/epic_rail.rs",
-                additions: 210,
-                deletions: 64,
-                diff_lines: vec![
-                    (false, false, "pub fn render_epic_rail(epic: &EpicState, cx: &mut Context<Self>) -> impl IntoElement {"),
-                    (true, false, "+   let clean = epic.merge_tree_clean;"),
-                    (true, false, "+   h_flex().gap_2().px_3().py_1p5().border_b_1()"),
-                    (true, false, "+       .child(epic.branch_name.clone())"),
-                    (false, false, "}"),
-                ],
-                pty_lines: vec![
-                    "[codex] Inspecting crates/bellona-ui/src/epic_rail.rs",
-                    "[bellona-mcp] Raised DependencyRequest -> UI Shell Coordinator",
-                    "[broker] ContractProposal #12 ACKed — rebasing onto worker-01 stub...",
-                ],
-                evidence_summary: "ContractProposal #12 acknowledged between UI Shell Coordinator and Core Engine Coordinator.",
-            },
-            WorkerItem {
-                code: "worker-004".into(),
-                title: "macOS Menu Bar background lifecycle & close hook",
-                domain: "UI SHELL",
-                backend: "Claude Code",
-                avatar: UnitAvatar::Sword,
-                is_conflict: true,
-                is_ready: false,
-                lease: None,
-                diff_file: "crates/bellona-ui/src/main.rs",
-                additions: 116,
-                deletions: 19,
-                diff_lines: vec![
-                    (false, false, "pub fn install_macos_close_hook(window: &mut Window, cx: &mut App) {"),
-                    (true, false, "+   // Hide window to macOS NSStatusItem menu bar; keep tokio::sync bus alive"),
-                    (true, false, "+   window.on_should_close(|_, cx| { cx.hide(); false });"),
-                    (false, false, "}"),
-                ],
-                pty_lines: vec![
-                    "$ cargo check -p bellona-ui",
-                    "    Finished `dev` profile target(s) in 0.84s",
-                    "[merge-tree] Dry-run against bellona/epic/cow-worktrees detected overlap:",
-                    "  crates/bellona-ui/src/main.rs (lines 24-31: window close lifecycle)",
-                    "[orchestrator] Queued REBASE_ONTO directive after worker-03 lands",
-                ],
-                evidence_summary: "git merge-tree --write-tree flagged symbol overlap in main.rs with worker-03. Orchestrator proposes REBASE_ONTO.",
-            },
-        ];
-
-        // Populate 461 additional workers (total 465 workers: 30-32 per Coordinator across 15 Coordinators)
-        let backends = ["Claude Code", "Codex CLI", "Gemini CLI", "Rust Loop"];
-        let avatars = [
-            UnitAvatar::Shield,
-            UnitAvatar::Sword,
-            UnitAvatar::Terminal,
-            UnitAvatar::Bot,
-            UnitAvatar::Zap,
-        ];
-        for i in 4..465 {
-            let code: SharedString = format!("worker-{:03}", i + 1).into();
-            workers.push(WorkerItem {
-                code,
-                title: "Isolated CoW worktree subtask streaming telemetry",
-                domain: "COORDINATOR",
-                backend: backends[i % backends.len()],
-                avatar: avatars[i % avatars.len()],
-                is_conflict: false,
-                is_ready: i % 3 == 0,
-                lease: None,
-                diff_file: "crates/bellona-core/src/lib.rs",
-                additions: 24 + (i * 7) % 80,
-                deletions: 4 + (i * 3) % 20,
-                diff_lines: vec![
-                    (false, false, "pub async fn emit_worker_telemetry(bus: &HierarchyBus) -> Result<()> {"),
-                    (true, false, "+   bus.publish(HierarchyEvent::WorkerStatusChanged { task_id, status });"),
-                    (false, false, "}"),
-                ],
-                pty_lines: vec![
-                    "$ cargo test --lib",
-                    "test result: ok. 6 passed; 0 failed",
-                    "[bellona-mcp] Heartbeat + diff stats sent upward to Coordinator",
-                ],
-                evidence_summary: "Isolated Seatbelt worktree checks passed; reporting telemetry upward to Coordinator.",
-            });
-        }
+        let workers: Vec<WorkerItem> = Vec::new();
 
         let domains: Vec<DomainGroup> = engine
             .domains
             .iter()
-            .enumerate()
-            .map(|(idx, d)| {
-                let worker_indices = match idx {
-                    0 => vec![0, 1],
-                    1 => vec![2, 3],
-                    _ => vec![],
-                };
-                DomainGroup {
-                    name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
-                    count_label: format!("{}", worker_indices.len()).into(),
-                    worker_indices,
-                }
+            .map(|d| DomainGroup {
+                name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
+                count_label: "0".into(),
+                worker_indices: Vec::new(),
             })
             .collect();
 
@@ -362,7 +201,7 @@ impl BellonaApp {
         ));
 
         let workers = Arc::new(workers);
-        let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), cx));
+        let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), &engine.domains, cx));
         let ide_view = cx.new(|cx| IdeWorkspace::new(engine.clone(), window, cx));
         let orch_sub = cx.subscribe(&orch_view, |this, _, ev: &OpenWorkerEvent, cx| {
             this.active_rail = RailTab::Orchestrator;
@@ -893,41 +732,37 @@ impl BellonaApp {
                             )
                             .child(
                                 ActionCard::new(
-                                    "card-conflict",
-                                    if self.conflict_resolved {
-                                        "Rebased worker-04 onto bellona/epic/cow-worktrees"
-                                    } else {
-                                        "Resolve the symbol overlap in crates/bellona-ui/src/main.rs"
-                                    },
-                                    "worker-04 (Claude Code) · git merge-tree flagged overlap with worker-03",
-                                    if self.conflict_resolved { "Inspect" } else { "Resolve" },
-                                    if self.conflict_resolved { IconName::Check } else { IconName::GitBranch },
+                                    "card-orch-map",
+                                    "Inspect Discovered Workspace Domains",
+                                    format!(
+                                        "{} domains discovered in {} · {} active workers",
+                                        self.domains.len(),
+                                        self.engine.repo_root.display(),
+                                        self.workers.len(),
+                                    ),
+                                    "Open Map",
+                                    IconName::GitBranch,
                                 )
-                                .icon_tone(
-                                    if self.conflict_resolved { colors::signal_green_bg() } else { colors::signal_crimson_bg() },
-                                    if self.conflict_resolved { colors::signal_green() } else { colors::signal_crimson_fg() },
-                                )
-                                .button_primary(!self.conflict_resolved)
+                                .icon_tone(colors::bg_elevated(), colors::signal_green())
+                                .button_primary(true)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.active_rail = RailTab::Orchestrator;
-                                    this.main_view = MainView::WorkerDetail(3);
-                                    this.detail_tab = DetailTab::Diff;
+                                    this.main_view = MainView::OrchestratorMap;
                                     cx.notify();
                                 })),
                             )
                             .child(
                                 ActionCard::new(
-                                    "card-evidence",
-                                    "Review Verify Evidence Card #04: APFS clonefile() CoW worktrees",
-                                    "worker-01 · 14/14 tests passed · fs:lease:Cargo.toml",
-                                    if self.evidence_approved { "Merged" } else { "Review" },
-                                    IconName::ShieldCheck,
+                                    "card-open-ide",
+                                    "Open Integrated Workspace IDE",
+                                    "Browse repository files, diffs, and run live scoped checks",
+                                    "Open IDE",
+                                    IconName::CodeXml,
                                 )
-                                .icon_tone(colors::bg_elevated(), colors::signal_green())
+                                .icon_tone(colors::bg_elevated(), colors::text_primary())
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_rail = RailTab::Orchestrator;
-                                    this.main_view = MainView::WorkerDetail(0);
-                                    this.detail_tab = DetailTab::Evidence;
+                                    this.active_rail = RailTab::Editor;
+                                    this.main_view = MainView::Ide;
                                     cx.notify();
                                 })),
                             ),
@@ -1348,7 +1183,7 @@ impl Render for OrchestratorView {
                     .child(
                         render_iso_plate(
                             ("iso-cmd", c_idx),
-                            c.name,
+                            c.name.clone(),
                             c.count_badge.clone(),
                             c.avatar,
                             c.accent,
@@ -1417,23 +1252,25 @@ impl Render for OrchestratorView {
                         dx,
                         dy - 58.0 * s,
                         "Orchestrator · Root Consensus".to_string(),
-                        "Coordinating 15 Coordinators & 465 Workers on bellona/epic/cow-worktrees".to_string(),
+                        format!(
+                            "Coordinating {} Coordinators & {} active Workers",
+                            self.orch.clusters.len(),
+                            self.workers.len()
+                        ),
                         colors::signal_amber(),
                     ),
                     HoveredUnit::Coordinator(idx) => {
                         let c = &self.orch.clusters[idx];
                         let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
-                        let msg = match idx {
-                            0 => "Running APFS clonefile() CoW & SQLite WAL rollups (14/14 tests ok)",
-                            1 => "1 symbol overlap in main.rs · ContractProposal #12 ACKed",
-                            2 => "Seatbelt sandbox enforced · Evidence Card #04 ready to merge",
-                            _ => "Streaming isolated CoW worktree diffs & bidirectional heartbeats",
-                        };
                         (
                             cx_s,
                             cy_s - 56.0 * s,
                             format!("{} · {} workers", c.name, c.worker_indices.len()),
-                            msg.to_string(),
+                            if c.worker_indices.is_empty() {
+                                "Idle domain coordinator ready for dispatch".to_string()
+                            } else {
+                                format!("{} active workers streaming telemetry", c.worker_indices.len())
+                            },
                             c.accent,
                         )
                     }
@@ -1512,7 +1349,7 @@ impl Render for OrchestratorView {
                     .left(px(14.0))
                     .child(match self.orch.expanded_cluster {
                         Some(exp_idx) => {
-                            let name = self.orch.clusters[exp_idx].name;
+                            let name = self.orch.clusters[exp_idx].name.clone();
                             h_flex()
                                 .id("orch-back-all")
                                 .gap(px(6.0))

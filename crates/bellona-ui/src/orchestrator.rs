@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
+use bellona_core::DiscoveredDomain;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
@@ -75,7 +76,7 @@ impl UnitAvatar {
 
 #[derive(Clone)]
 pub struct CoordinatorCluster {
-    pub name: &'static str,
+    pub name: SharedString,
     pub count_badge: SharedString,
     pub x: f32,
     pub y: f32,
@@ -232,11 +233,16 @@ pub const WORLD_H: f32 = 820.0;
 
 impl OrchestratorState {
     pub fn new() -> Self {
-        let mut s = Self {
+        Self::from_domains(&[])
+    }
+
+    pub fn from_domains(domains: &[DiscoveredDomain]) -> Self {
+        let clusters = Self::layout_clusters(domains);
+        Self {
             root_x: 680.0,
             root_y: 95.0,
             root_avatar: UnitAvatar::Crown,
-            clusters: Self::default_clusters(),
+            clusters,
             expanded_cluster: None,
             expand_progress: 0.0,
             hover_progress: 0.0,
@@ -253,50 +259,49 @@ impl OrchestratorState {
             canvas_w: 920.0,
             canvas_h: 640.0,
             sprites: PlateSprites::bake(),
-        };
-        s.clusters = Self::default_clusters();
-        s
+        }
     }
 
-    fn default_clusters() -> Vec<CoordinatorCluster> {
-        let specs: [(&str, Rgba, UnitAvatar, usize); 15] = [
-            ("Core Engine",   colors::signal_green(),      UnitAvatar::Shield,   32),
-            ("UI Shell",      colors::signal_crimson_fg(), UnitAvatar::Sword,    31),
-            ("Verify Gate",   rgb(0x60a5fa),               UnitAvatar::Zap,      30),
-            ("Worktree CoW",  colors::signal_green(),      UnitAvatar::Terminal, 31),
-            ("SQLite WAL",    rgb(0x60a5fa),               UnitAvatar::Bot,      30),
-            ("MCP Host",      colors::signal_amber(),      UnitAvatar::Zap,      32),
-            ("Model Router",  colors::signal_green(),      UnitAvatar::Bot,      31),
-            ("Sandbox Gate",  rgb(0x60a5fa),               UnitAvatar::Shield,   30),
-            ("Merge Tree",    colors::signal_amber(),      UnitAvatar::Sword,    32),
-            ("GitHub Sync",   colors::signal_green(),      UnitAvatar::Terminal, 31),
-            ("PTY Harness",   rgb(0x60a5fa),               UnitAvatar::Terminal, 30),
-            ("Keychain Sec",  colors::signal_green(),      UnitAvatar::Shield,   31),
-            ("Diff Engine",   colors::signal_amber(),      UnitAvatar::Sword,    32),
-            ("Telemetry",     rgb(0x60a5fa),               UnitAvatar::Bot,      30),
-            ("Plugin WASM",   colors::signal_green(),      UnitAvatar::Zap,      32),
-        ];
+    fn cluster_coords(idx: usize, total: usize) -> (f32, f32) {
+        let cols = total.clamp(1, 5);
+        let row = idx / cols;
+        let col = idx % cols;
+        let stagger = if row % 2 == 1 { 42.0 } else { -42.0 };
+        let total_w = ((cols - 1) as f32) * 245.0;
+        let start_x = 680.0 - total_w * 0.5;
+        let x = start_x + (col as f32) * 245.0 + stagger;
+        let y = 260.0 + (row as f32) * 165.0;
+        (x, y)
+    }
 
-        let mut next_worker_id = 0usize;
-        specs
+    fn layout_clusters(domains: &[DiscoveredDomain]) -> Vec<CoordinatorCluster> {
+        let accents = [
+            colors::signal_green(),
+            rgb(0x60a5fa),
+            colors::signal_amber(),
+            colors::signal_crimson_fg(),
+        ];
+        let avatars = [
+            UnitAvatar::Shield,
+            UnitAvatar::Sword,
+            UnitAvatar::Zap,
+            UnitAvatar::Terminal,
+            UnitAvatar::Bot,
+        ];
+        let total = domains.len();
+        domains
             .iter()
             .enumerate()
-            .map(|(i, (name, accent, avatar, count))| {
-                let row = i / 5;
-                let col = i % 5;
-                let stagger = if row % 2 == 1 { 42.0 } else { -42.0 };
-                let x = 190.0 + (col as f32) * 245.0 + stagger;
-                let y = 260.0 + (row as f32) * 165.0;
-                let start = next_worker_id;
-                next_worker_id += *count;
+            .map(|(i, d)| {
+                let (x, y) = Self::cluster_coords(i, total);
                 CoordinatorCluster {
-                    name,
-                    count_badge: format!("{}", *count).into(),
+                    name: d.name.clone().into(),
+                    count_badge: "0".into(),
                     x,
                     y,
-                    accent: *accent,
-                    avatar: *avatar,
-                    worker_indices: (start..next_worker_id).collect(),
+                    accent: accents[i % accents.len()],
+                    avatar: avatars[i % avatars.len()],
+                    worker_indices: Vec::new(),
                 }
             })
             .collect()
@@ -378,10 +383,11 @@ impl OrchestratorState {
     pub fn auto_align(&mut self) -> u64 {
         self.root_x = 680.0;
         self.root_y = 95.0;
-        let defaults = Self::default_clusters();
-        for (c, def) in self.clusters.iter_mut().zip(defaults.iter()) {
-            c.x = def.x;
-            c.y = def.y;
+        let total = self.clusters.len();
+        for (i, c) in self.clusters.iter_mut().enumerate() {
+            let (x, y) = Self::cluster_coords(i, total);
+            c.x = x;
+            c.y = y;
         }
         self.expanded_cluster = None;
         self.reset_camera()

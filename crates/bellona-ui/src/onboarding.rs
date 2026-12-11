@@ -137,7 +137,7 @@ pub struct OnboardingView {
     role_worker_name: String,
     svg_paths: RoleSvgPaths,
     svg_restyled: [bool; 3],
-    svg_restyling: Option<usize>,
+    svg_restyling: [bool; 3],
     svg_restyle_note: Option<SharedString>,
 
     pulse_phase: f32,
@@ -291,7 +291,7 @@ impl OnboardingView {
             role_worker_name: "Worker".into(),
             svg_paths: RoleSvgPaths::default(),
             svg_restyled: [false, false, false],
-            svg_restyling: None,
+            svg_restyling: [false, false, false],
             svg_restyle_note: None,
             pulse_phase: 0.0,
             last_tick: Instant::now(),
@@ -535,6 +535,9 @@ impl OnboardingView {
     }
 
     fn restyle_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
+        if self.svg_restyling[role_idx] {
+            return;
+        }
         let src_path = match role_idx {
             0 => self.svg_paths.orchestrator.clone(),
             1 => self.svg_paths.coordinator.clone(),
@@ -550,7 +553,7 @@ impl OnboardingView {
         let path_str = self.project_path_input.read(cx).value().to_string();
         let out_dir = PathBuf::from(path_str.trim()).join(".bellona").join("icons");
 
-        self.svg_restyling = Some(role_idx);
+        self.svg_restyling[role_idx] = true;
         self.svg_restyle_note = Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
 
         let role_name_for_task = role_name.clone();
@@ -562,7 +565,7 @@ impl OnboardingView {
                 })
                 .await;
             let _ = this.update(cx, |view, cx| {
-                view.svg_restyling = None;
+                view.svg_restyling[role_idx] = false;
                 match res {
                     Ok(dest) => {
                         match role_idx {
@@ -1405,7 +1408,7 @@ impl OnboardingView {
                                                     })),
                                             )
                                             .when(svg_path.is_some(), |this| {
-                                                let busy = self.svg_restyling == Some(idx);
+                                                let busy = self.svg_restyling[idx];
                                                 this.child(
                                                     div()
                                                         .id(("restyle-svg", idx))

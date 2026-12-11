@@ -133,11 +133,13 @@ pub fn restyle_svg_with_ai_sync(
         .env("PATH", path_env)
         .output()?;
     if !out.status.success() {
-        return Err(anyhow!(
-            "{bin} exited with {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if err.is_empty() {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        } else {
+            err
+        };
+        return Err(anyhow!("{bin} exited with {}: {detail}", out.status));
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -188,11 +190,13 @@ pub fn generate_rule_suggestions_sync(
 
     let out = StdCommand::new(bin).args(&args).env("PATH", path_env).output()?;
     if !out.status.success() {
-        return Err(anyhow!(
-            "{bin} exited with {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let detail = if err.is_empty() {
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        } else {
+            err
+        };
+        return Err(anyhow!("{bin} exited with {}: {detail}", out.status));
     }
 
     let raw = String::from_utf8_lossy(&out.stdout);

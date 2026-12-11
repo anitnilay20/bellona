@@ -562,7 +562,8 @@ pub fn paint_iso_diamond(
     }
 }
 
-/// Renders an interactive overlay plate centered on the 2.5D diamond with avatar icon + clean label.
+/// Renders an interactive overlay plate with the unit figure standing on top of the 2.5D diamond
+/// platform and a compact pill label below.
 pub fn render_iso_plate(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -571,10 +572,11 @@ pub fn render_iso_plate(
     accent: Rgba,
     dimmed: bool,
     scale: f32,
+    custom_svg: Option<&std::path::Path>,
 ) -> Stateful<Div> {
     let s = scale.clamp(0.82, 1.28);
     let w = 136.0 * s;
-    let h = 92.0 * s;
+    let h = 104.0 * s;
 
     div()
         .id(id)
@@ -583,25 +585,40 @@ pub fn render_iso_plate(
         .flex()
         .flex_col()
         .items_center()
-        .justify_center()
-        .gap(px(4.0))
+        .justify_end()
+        .gap(px(5.0))
         .cursor_pointer()
         .when(dimmed, |this| this.opacity(0.30))
-        // Floating icon + count on the diamond center
+        // Standing unit figure on top of the diamond platform + ground shadow
         .child(
             div()
-                .w(px(30.0 * s))
-                .h(px(30.0 * s))
-                .rounded(radius::PILL)
-                .bg(rgba(0x111115cc))
-                .border_1()
-                .border_color(rgba(0xffffff1a))
+                .relative()
+                .w(px(40.0 * s))
+                .h(px(40.0 * s))
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(accent)
-                .text_size(px(14.0 * s))
-                .child(avatar.icon()),
+                .child(
+                    div()
+                        .absolute()
+                        .bottom(px(1.0))
+                        .w(px(26.0 * s))
+                        .h(px(6.0 * s))
+                        .rounded_full()
+                        .bg(rgba(0x00000070)),
+                )
+                .child(match custom_svg {
+                    Some(path) => svg()
+                        .external_path(path.display().to_string())
+                        .size(px(34.0 * s))
+                        .text_color(accent)
+                        .into_any_element(),
+                    None => div()
+                        .text_color(accent)
+                        .text_size(px(24.0 * s))
+                        .child(avatar.icon())
+                        .into_any_element(),
+                }),
         )
         // Clean compact pill label below diamond
         .child(

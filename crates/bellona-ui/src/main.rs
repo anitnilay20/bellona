@@ -7,7 +7,7 @@ mod theme;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bellona_core::{CoreEngine, ProjectConfig, WorkerEvent};
+use bellona_core::{CoreEngine, ProjectConfig, RoleNames, RoleSvgPaths, WorkerEvent};
 use components::{
     DomainHeader, DotGridCanvas, IconButton, RailButton, SidebarRow, SquircleCard, colors, radius,
 };
@@ -76,6 +76,8 @@ struct FpsUpdatedEvent(u32);
 struct OrchestratorView {
     orch: OrchestratorState,
     workers: Arc<Vec<WorkerItem>>,
+    role_names: RoleNames,
+    custom_svg_paths: RoleSvgPaths,
     conflict_resolved: bool,
     fps_frames: u32,
     fps_window_start: Instant,
@@ -85,7 +87,12 @@ impl EventEmitter<OpenWorkerEvent> for OrchestratorView {}
 impl EventEmitter<FpsUpdatedEvent> for OrchestratorView {}
 
 impl OrchestratorView {
-    fn new(workers: Arc<Vec<WorkerItem>>, domains: &[bellona_core::DiscoveredDomain], cx: &mut Context<Self>) -> Self {
+    fn new(
+        workers: Arc<Vec<WorkerItem>>,
+        domains: &[bellona_core::DiscoveredDomain],
+        config: Option<&ProjectConfig>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // Adaptive ticker: 120fps (8ms) during active camera/hover/fan-out transitions,
         // 30fps (33ms) for ambient bidirectional edge pulses when idle.
         cx.spawn(async move |this, cx| {
@@ -113,6 +120,8 @@ impl OrchestratorView {
         Self {
             orch: OrchestratorState::from_domains(domains),
             workers,
+            role_names: config.map(|c| c.roles.clone()).unwrap_or_default(),
+            custom_svg_paths: config.map(|c| c.custom_svg_paths.clone()).unwrap_or_default(),
             conflict_resolved: false,
             fps_frames: 0,
             fps_window_start: Instant::now(),
@@ -197,7 +206,9 @@ impl BellonaApp {
         ));
 
         let workers = Arc::new(workers);
-        let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), &initial_domains, cx));
+        let orch_view = cx.new(|cx| {
+            OrchestratorView::new(workers.clone(), &initial_domains, project_config.as_ref(), cx)
+        });
         let onboarding_view =
             cx.new(|cx| OnboardingView::new(engine.repo_root.clone(), window, cx));
         let ob_sub = cx.subscribe(&onboarding_view, |this, _, ev: &OnboardingCompletedEvent, cx| {
@@ -215,6 +226,8 @@ impl BellonaApp {
             this.expanded_domains = vec![true; this.domains.len()];
             this.orch_view.update(cx, |view, cx| {
                 view.orch = OrchestratorState::from_domains(&ev.0.domains);
+                view.role_names = ev.0.roles.clone();
+                view.custom_svg_paths = ev.0.custom_svg_paths.clone();
                 cx.notify();
             });
             this.active_rail = RailTab::Orchestrator;
@@ -625,7 +638,7 @@ impl Render for OrchestratorView {
         let scale = self.orch.cam_scale;
         let s = scale.clamp(0.82, 1.28);
         let overlay_w = 136.0 * s;
-        let overlay_h = 92.0 * s;
+        let overlay_h = 104.0 * s;
         let (dx, dy) = self.orch.world_to_screen(self.orch.root_x, self.orch.root_y);
         let sprite_normal = self.orch.sprites.normal.clone();
         let sprite_selected = self.orch.sprites.selected.clone();
@@ -954,7 +967,7 @@ impl Render for OrchestratorView {
                     div()
                         .absolute()
                         .left(px(dx - overlay_w * 0.5))
-                        .top(px(dy - overlay_h * 0.5))
+                        .top(px(dy - overlay_h * 0.58))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -971,12 +984,13 @@ impl Render for OrchestratorView {
                         .child(
                             render_iso_plate(
                                 "iso-orchestrator",
-                                "Orchestrator",
+                                self.role_names.orchestrator.clone(),
                                 "Root",
                                 self.orch.root_avatar,
                                 colors::signal_amber(),
                                 root_dimmed,
                                 scale * if root_hov { 1.0 + 0.08 * hov_t } else { 1.0 },
+                                self.custom_svg_paths.orchestrator.as_deref(),
                             )
                             .on_hover(cx.listener(|this, hovered, _, cx| {
                                 this.orch.hovered = if *hovered {
@@ -1004,7 +1018,7 @@ impl Render for OrchestratorView {
                 div()
                     .absolute()
                     .left(px(cx_s - overlay_w * 0.5))
-                    .top(px(cy_s - overlay_h * 0.5))
+                    .top(px(cy_s - overlay_h * 0.58))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1028,6 +1042,7 @@ impl Render for OrchestratorView {
                             c.accent,
                             dimmed,
                             scale * if is_hov { 1.0 + 0.08 * hov_t } else { 1.0 },
+                            self.custom_svg_paths.coordinator.as_deref(),
                         )
                         .on_hover(cx.listener(move |this, hovered, _, cx| {
                             this.orch.hovered = if *hovered {
@@ -1058,7 +1073,7 @@ impl Render for OrchestratorView {
                 div()
                     .absolute()
                     .left(px(sx - overlay_w * 0.5))
-                    .top(px(sy - overlay_h * 0.5))
+                    .top(px(sy - overlay_h * 0.58))
                     .child(
                         render_iso_plate(
                             ("iso-worker", w_idx),
@@ -1068,6 +1083,7 @@ impl Render for OrchestratorView {
                             accent,
                             false,
                             scale * 0.9 * if is_hov { 1.0 + 0.09 * hov_t } else { 1.0 },
+                            self.custom_svg_paths.worker.as_deref(),
                         )
                         .on_hover(cx.listener(move |this, hovered, _, cx| {
                             this.orch.hovered = if *hovered {

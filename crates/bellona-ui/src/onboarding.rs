@@ -115,6 +115,7 @@ pub struct OnboardingView {
     scanning: bool,
     show_terminal: bool,
     terminal_logs: Vec<SharedString>,
+    terminal_task_started: Option<Instant>,
 
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
@@ -256,6 +257,7 @@ impl OnboardingView {
             scanning: false,
             show_terminal: false,
             terminal_logs: Vec::new(),
+            terminal_task_started: None,
             routing_rules: Vec::new(),
             suggested_rules: vec![
                 RoutingRule {
@@ -429,6 +431,7 @@ impl OnboardingView {
         let prov = self.initial_provider;
         self.scanning = true;
         self.show_terminal = true;
+        self.terminal_task_started = Some(Instant::now());
         self.push_terminal_line(format!("── Scan Project ({}) ──", provider_short(prov)));
         self.scan_status = format!(
             "Scanning {} with {}...",
@@ -456,14 +459,19 @@ impl OnboardingView {
         });
 
         cx.spawn(async move |this, cx| {
+            let mut last_tick = Instant::now();
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
                 let mut finished = false;
+                let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
+                if tick_elapsed {
+                    last_tick = Instant::now();
+                }
                 let alive = this
                     .update(cx, |view, cx| {
-                        let mut changed = false;
+                        let mut changed = tick_elapsed;
                         while let Ok(msg) = rx.try_recv() {
                             changed = true;
                             match msg {
@@ -477,6 +485,9 @@ impl OnboardingView {
                                         "Manifest scan"
                                     };
                                     view.scanning = false;
+                                    if !view.suggesting_rules && !view.svg_restyling.iter().any(|&b| b) {
+                                        view.terminal_task_started = None;
+                                    }
                                     view.scan_status = format!(
                                         "Scan complete ({via}) · {} domains discovered",
                                         domains.len()
@@ -559,6 +570,7 @@ impl OnboardingView {
 
         self.svg_restyling[role_idx] = true;
         self.show_terminal = true;
+        self.terminal_task_started = Some(Instant::now());
         self.push_terminal_line(format!(
             "── Restyle {} SVG ({}) ──",
             role_name,
@@ -589,18 +601,26 @@ impl OnboardingView {
         });
 
         cx.spawn(async move |this, cx| {
+            let mut last_tick = Instant::now();
             loop {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let mut finished = false;
+                let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
+                if tick_elapsed {
+                    last_tick = Instant::now();
+                }
                 let alive = this
                     .update(cx, |view, cx| {
-                        let mut changed = false;
+                        let mut changed = tick_elapsed;
                         while let Ok(msg) = rx.try_recv() {
                             changed = true;
                             match msg {
                                 RestyleMsg::Line(l) => view.push_terminal_line(l),
                                 RestyleMsg::Done(res) => {
                                     view.svg_restyling[role_idx] = false;
+                                    if !view.scanning && !view.suggesting_rules && !view.svg_restyling.iter().any(|&b| b) {
+                                        view.terminal_task_started = None;
+                                    }
                                     match res {
                                         Ok(dest) => {
                                             match role_idx {
@@ -970,6 +990,7 @@ impl OnboardingView {
         }
         self.suggesting_rules = true;
         self.show_terminal = true;
+        self.terminal_task_started = Some(Instant::now());
         let prov = self.initial_provider;
         self.push_terminal_line(format!(
             "── Suggest Routing Rules ({}) ──",
@@ -999,18 +1020,26 @@ impl OnboardingView {
         });
 
         cx.spawn(async move |this, cx| {
+            let mut last_tick = Instant::now();
             loop {
                 cx.background_executor().timer(Duration::from_millis(50)).await;
                 let mut finished = false;
+                let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
+                if tick_elapsed {
+                    last_tick = Instant::now();
+                }
                 let alive = this
                     .update(cx, |view, cx| {
-                        let mut changed = false;
+                        let mut changed = tick_elapsed;
                         while let Ok(msg) = rx.try_recv() {
                             changed = true;
                             match msg {
                                 SuggestMsg::Line(l) => view.push_terminal_line(l),
                                 SuggestMsg::Done(res) => {
                                     view.suggesting_rules = false;
+                                    if !view.scanning && !view.svg_restyling.iter().any(|&b| b) {
+                                        view.terminal_task_started = None;
+                                    }
                                     match res {
                                         Ok(generated) if !generated.is_empty() => {
                                             view.suggest_status = Some(
@@ -2032,6 +2061,12 @@ impl Render for OnboardingView {
                 let is_busy = self.scanning
                     || self.suggesting_rules
                     || self.svg_restyling.iter().any(|&b| b);
+                let elapsed_secs = self
+                    .terminal_task_started
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or(0);
+                let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
+                    [(elapsed_secs as usize) % 10];
                 this.child(
                     v_flex()
                         .id("onboarding-terminal-drawer")
@@ -2069,9 +2104,9 @@ impl Render for OnboardingView {
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(colors::text_primary())
                                                 .child(if is_busy {
-                                                    "Agent Terminal · Running..."
+                                                    format!("Agent Terminal · {spinner} Running ({elapsed_secs}s)")
                                                 } else {
-                                                    "Agent Terminal"
+                                                    "Agent Terminal".to_string()
                                                 }),
                                         ),
                                 )
@@ -2145,7 +2180,19 @@ impl Render for OnboardingView {
                                         .font_family("Menlo")
                                         .text_color(colors::text_secondary())
                                         .child(line.clone())
-                                })),
+                                }))
+                                .when(is_busy, |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family("Menlo")
+                                            .text_color(colors::signal_amber())
+                                            .child(format!(
+                                                "{spinner} Working via {}... ({elapsed_secs}s elapsed)",
+                                                provider_short(self.initial_provider)
+                                            )),
+                                    )
+                                }),
                         ),
                 )
             })

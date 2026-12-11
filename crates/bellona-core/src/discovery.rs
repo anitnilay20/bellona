@@ -1,6 +1,5 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Command as StdCommand, Stdio};
 
@@ -225,69 +224,8 @@ fn invoke_provider_scan_streaming(
     prompt: &str,
     on_line: &mut impl FnMut(&str),
 ) -> Result<Vec<DiscoveredDomain>> {
-    let (bin, args): (&str, Vec<&str>) = match provider {
-        "anthropic" => ("claude", vec!["-p", prompt, "--output-format", "text"]),
-        "openai" => ("codex", vec!["exec", prompt]),
-        "gemini" => ("gemini", vec!["-p", prompt]),
-        "ollama" => ("ollama", vec!["run", "qwen2.5-coder", prompt]),
-        _ => return Err(anyhow!("Unsupported scan provider: {provider}")),
-    };
-
-    let path_env = format!(
-        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("HOME").unwrap_or_default(),
-        std::env::var("PATH").unwrap_or_default()
-    );
-    let mut child = StdCommand::new(bin)
-        .current_dir(repo_root)
-        .args(&args)
-        .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = String::new();
-        if let Some(err) = stderr {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                if !buf.is_empty() {
-                    buf.push('\n');
-                }
-                buf.push_str(&line);
-            }
-        }
-        buf
-    });
-
-    let mut raw_output = String::new();
-    if let Some(out) = stdout {
-        for line in BufReader::new(out).lines().map_while(Result::ok) {
-            on_line(&line);
-            raw_output.push_str(&line);
-            raw_output.push('\n');
-        }
-    }
-
-    let status = child.wait()?;
-    let err_text = stderr_handle.join().unwrap_or_default();
-    if !err_text.trim().is_empty() {
-        for l in err_text.lines().take(8) {
-            on_line(&format!("[stderr] {l}"));
-        }
-    }
-
-    if !status.success() {
-        let detail = if !err_text.trim().is_empty() {
-            err_text
-        } else {
-            raw_output.trim().to_string()
-        };
-        return Err(anyhow!("{bin} exited with {status}: {detail}"));
-    }
-
+    let raw_output =
+        crate::config::run_provider_cli_in_dir_streaming(Some(repo_root), provider, prompt, on_line)?;
     parse_domains_json(&raw_output, provider)
 }
 

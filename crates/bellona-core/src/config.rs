@@ -307,19 +307,36 @@ fn run_provider_cli_streaming(
     prompt: &str,
     on_line: &mut impl FnMut(&str),
 ) -> Result<String> {
+    run_provider_cli_in_dir_streaming(None, provider, prompt, on_line)
+}
+
+pub(crate) fn run_provider_cli_in_dir_streaming(
+    repo_root: Option<&Path>,
+    provider: &str,
+    prompt: &str,
+    on_line: &mut impl FnMut(&str),
+) -> Result<String> {
     let path_env = format!(
         "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("HOME").unwrap_or_default(),
         std::env::var("PATH").unwrap_or_default()
     );
+    let is_claude_stream = provider == "anthropic";
     let (bin, args): (&str, Vec<&str>) = match provider {
-        "anthropic" => ("claude", vec!["-p", prompt, "--output-format", "text"]),
+        "anthropic" => (
+            "claude",
+            vec!["-p", prompt, "--output-format", "stream-json", "--verbose"],
+        ),
         "openai" => ("codex", vec!["exec", prompt]),
         "gemini" => ("gemini", vec!["-p", prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", prompt]),
         _ => return Err(anyhow!("Unsupported provider: {provider}")),
     };
-    let mut child = StdCommand::new(bin)
+    let mut cmd = StdCommand::new(bin);
+    if let Some(dir) = repo_root {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd
         .args(&args)
         .env("PATH", path_env)
         .stdin(Stdio::null())
@@ -327,6 +344,7 @@ fn run_provider_cli_streaming(
         .stderr(Stdio::piped())
         .spawn()?;
 
+    on_line(&format!("Spawned {bin} (waiting for stream)..."));
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
     let err_handle = std::thread::spawn(move || {
@@ -342,14 +360,124 @@ fn run_provider_cli_streaming(
         buf
     });
 
+    let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
+    std::thread::spawn(move || {
+        if let Some(out) = stdout {
+            for l in BufReader::new(out).lines().map_while(Result::ok) {
+                if tx.send(Some(l)).is_err() {
+                    return;
+                }
+            }
+        }
+        let _ = tx.send(None);
+    });
+
+    let started = std::time::Instant::now();
     let mut raw_out = String::new();
-    if let Some(out) = stdout {
-        for l in BufReader::new(out).lines().map_while(Result::ok) {
-            on_line(&l);
-            raw_out.push_str(&l);
-            raw_out.push('\n');
+    let mut claude_result: Option<String> = None;
+    let mut claude_text_acc = String::new();
+
+    loop {
+        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(Some(l)) => {
+                if is_claude_stream {
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&l) {
+                        match val.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                            "system" => {
+                                let sub = val.get("subtype").and_then(|v| v.as_str()).unwrap_or("");
+                                if sub == "init" {
+                                    let model = val
+                                        .get("model")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("claude");
+                                    on_line(&format!("[claude] session ready (model: {model})"));
+                                } else if sub == "hook_started" {
+                                    on_line("[claude] initializing session...");
+                                }
+                            }
+                            "assistant" => {
+                                if let Some(items) = val
+                                    .pointer("/message/content")
+                                    .and_then(|v| v.as_array())
+                                {
+                                    for item in items {
+                                        let kind = item
+                                            .get("type")
+                                            .and_then(|v| v.as_str())
+                                            .unwrap_or("");
+                                        match kind {
+                                            "tool_use" => {
+                                                let name = item
+                                                    .get("name")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("tool");
+                                                on_line(&format!("[claude] calling tool: {name}"));
+                                            }
+                                            "thinking" => {
+                                                on_line("[claude] thinking...");
+                                            }
+                                            "text" => {
+                                                if let Some(txt) =
+                                                    item.get("text").and_then(|v| v.as_str())
+                                                {
+                                                    if !claude_text_acc.is_empty() {
+                                                        claude_text_acc.push('\n');
+                                                    }
+                                                    claude_text_acc.push_str(txt);
+                                                    let preview = txt
+                                                        .lines()
+                                                        .next()
+                                                        .unwrap_or("")
+                                                        .chars()
+                                                        .take(120)
+                                                        .collect::<String>();
+                                                    if !preview.is_empty() {
+                                                        on_line(&format!("[claude] {preview}"));
+                                                    }
+                                                }
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                            }
+                            "result" => {
+                                if let Some(res) = val.get("result").and_then(|v| v.as_str()) {
+                                    claude_result = Some(res.to_string());
+                                }
+                                let ms = val
+                                    .get("duration_ms")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0);
+                                on_line(&format!(
+                                    "[claude] completed in {:.1}s",
+                                    ms as f64 / 1000.0
+                                ));
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        on_line(&l);
+                        raw_out.push_str(&l);
+                        raw_out.push('\n');
+                    }
+                } else {
+                    on_line(&l);
+                    raw_out.push_str(&l);
+                    raw_out.push('\n');
+                }
+            }
+            Ok(None) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                on_line(&format!(
+                    "⏳ waiting on {bin}... ({}s elapsed)",
+                    started.elapsed().as_secs()
+                ));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+
     let status = child.wait()?;
     let err_text = err_handle.join().unwrap_or_default();
     if !err_text.trim().is_empty() {
@@ -357,15 +485,26 @@ fn run_provider_cli_streaming(
             on_line(&format!("[stderr] {l}"));
         }
     }
+    let final_out = if is_claude_stream {
+        claude_result.unwrap_or_else(|| {
+            if !claude_text_acc.is_empty() {
+                claude_text_acc
+            } else {
+                raw_out
+            }
+        })
+    } else {
+        raw_out
+    };
     if !status.success() {
         let detail = if !err_text.trim().is_empty() {
             err_text
         } else {
-            raw_out.trim().to_string()
+            final_out.trim().to_string()
         };
         return Err(anyhow!("{bin} exited with {status}: {detail}"));
     }
-    Ok(raw_out)
+    Ok(final_out)
 }
 
 fn normalize_provider_id(raw: &str) -> &str {

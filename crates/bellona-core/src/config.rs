@@ -103,11 +103,15 @@ pub fn restyle_svg_with_ai_sync(
 ) -> Result<PathBuf> {
     let raw_svg = std::fs::read_to_string(svg_path)?;
     let prompt = format!(
-        "Enhance this SVG icon for '{role_name}' so it looks like a 2.5D isometric tactical unit figure rather than a flat icon:\n\
-         - PRESERVE the original SVG's actual color palette and recognizable silhouette (do NOT turn it monochrome).\n\
-         - Add 2.5D depth: <defs> linearGradient/radialGradient shading (top-left highlight, bottom-right shadow), bevel/rim highlights, and layered depth.\n\
-         - Add a soft dark oval ground shadow beneath the unit's base.\n\
-         - Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
+        "Analyze the parts and silhouette of this SVG icon for '{role_name}' and transform it into a \
+         2.5D isometric tactical game figure (like Age of Empires unit art) while PRESERVING its actual colors:\n\
+         1. Analyze each part of the figure (head/helm/crown, torso/cloak, shield/weapon, base) and assume a top-left 3/4 light source.\n\
+         2. Add explicit 2.5D extruded depth: draw darker shaded side/bottom-right bevel faces on armor, shields, crowns, and weapons so they have real 3D thickness instead of flat 2D shapes.\n\
+         3. Add cast & ambient occlusion shadows: add dark semi-transparent <path> shadow layers (fill=\"#000000\" fill-opacity=\"0.28\"..\"0.45\") where parts overlap (e.g. under crown rims, under helmet visors, behind shields/weapons, and on the right/bottom side of every form).\n\
+         4. Add directional <linearGradient>/<radialGradient> fills in <defs> plus crisp bright top-left specular rim highlights (stroke-opacity=\"0.7\").\n\
+         5. Add a grounded 2.5D contact shadow <ellipse> beneath the figure's feet.\n\
+         6. Do NOT use <filter> or feDropShadow (use explicit vector shadow paths and gradients instead).\n\
+         Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
     );
 
     let path_env = format!(

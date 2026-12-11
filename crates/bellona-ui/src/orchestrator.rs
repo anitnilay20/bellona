@@ -737,9 +737,7 @@ pub fn render_minimap(orch: &OrchestratorState) -> impl IntoElement {
                 .w(px(vp_w))
                 .h(px(vp_h))
                 .rounded(px(4.0))
-                .bg(rgba(0xffffff0a))
-                .border_1()
-                .border_color(rgba(0x60a5fa99)),
+                .bg(rgba(0xffffff14)),
         )
         .child(
             div()
@@ -761,13 +759,4 @@ pub fn render_minimap(orch: &OrchestratorState) -> impl IntoElement {
                 .rounded_full()
                 .bg(col)
         }))
-        .child(
-            div()
-                .absolute()
-                .left(px(8.0))
-                .bottom(px(5.0))
-                .text_size(px(9.5))
-                .text_color(colors::text_muted())
-                .child("MINIMAP"),
-        )
 }

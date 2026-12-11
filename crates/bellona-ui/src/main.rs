@@ -9,11 +9,10 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{CoreEngine, ProjectConfig, WorkerEvent};
 use components::{
-    ActionCard, DomainHeader, DotGridCanvas, PillChip, RailButton, SidebarRow, SquircleCard,
-    colors, radius,
+    DomainHeader, DotGridCanvas, IconButton, RailButton, SidebarRow, SquircleCard, colors, radius,
 };
 use gpui_kit::assets::{AllAssets, IconName};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -26,7 +25,6 @@ use orchestrator::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RailTab {
-    Command,
     Orchestrator,
     Editor,
     Settings,
@@ -34,7 +32,6 @@ enum RailTab {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainView {
-    Home,
     Onboarding,
     OrchestratorMap,
     WorkerDetail(usize),
@@ -157,7 +154,6 @@ struct BellonaApp {
     expanded_domains: Vec<bool>,
     workers: Arc<Vec<WorkerItem>>,
     domains: Vec<DomainGroup>,
-    prompt_input: Entity<InputState>,
     onboarding_view: Entity<OnboardingView>,
     orch_view: Entity<OrchestratorView>,
     ide_view: Entity<IdeWorkspace>,
@@ -178,21 +174,15 @@ impl BellonaApp {
             false
         });
 
-        let prompt_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Describe a task to route across Coordinators...")
-        });
-
-        let sub = cx.subscribe_in(&prompt_input, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = ev {
-                this.dispatch_prompt(window, cx);
-            }
-        });
-
         let workers: Vec<WorkerItem> = Vec::new();
+        let project_config = ProjectConfig::load(&engine.repo_root).ok();
+        let start_in_onboarding = project_config.is_none();
+        let initial_domains: Vec<bellona_core::DiscoveredDomain> = project_config
+            .as_ref()
+            .map(|c| c.domains.clone())
+            .unwrap_or_default();
 
-        let domains: Vec<DomainGroup> = engine
-            .domains
+        let domains: Vec<DomainGroup> = initial_domains
             .iter()
             .map(|d| DomainGroup {
                 name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
@@ -207,9 +197,7 @@ impl BellonaApp {
         ));
 
         let workers = Arc::new(workers);
-        let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), &engine.domains, cx));
-        let project_config = ProjectConfig::load(&engine.repo_root).ok();
-        let start_in_onboarding = project_config.is_none();
+        let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), &initial_domains, cx));
         let onboarding_view =
             cx.new(|cx| OnboardingView::new(engine.repo_root.clone(), window, cx));
         let ob_sub = cx.subscribe(&onboarding_view, |this, _, ev: &OnboardingCompletedEvent, cx| {
@@ -251,18 +239,21 @@ impl BellonaApp {
         Self {
             engine,
             app_icon,
-            active_rail: RailTab::Command,
+            active_rail: if start_in_onboarding {
+                RailTab::Settings
+            } else {
+                RailTab::Orchestrator
+            },
             sidebar_collapsed: false,
             main_view: if start_in_onboarding {
                 MainView::Onboarding
             } else {
-                MainView::Home
+                MainView::OrchestratorMap
             },
             detail_tab: DetailTab::Diff,
             expanded_domains: vec![true; domains.len()],
             workers,
             domains,
-            prompt_input,
             onboarding_view,
             orch_view,
             ide_view,
@@ -273,7 +264,7 @@ impl BellonaApp {
             live_running: false,
             conflict_resolved: false,
             evidence_approved: false,
-            _subscriptions: vec![sub, orch_sub, fps_sub, ob_sub],
+            _subscriptions: vec![orch_sub, fps_sub, ob_sub],
         }
     }
 
@@ -356,19 +347,6 @@ impl BellonaApp {
         .detach();
     }
 
-    fn dispatch_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.prompt_input.read(cx).value().trim().to_string();
-        if !text.is_empty() {
-            let _ = self.engine.dispatch_epic(&text);
-            self.prompt_input.update(cx, |input, cx| {
-                input.set_value("", window, cx);
-            });
-            self.active_rail = RailTab::Orchestrator;
-            self.main_view = MainView::OrchestratorMap;
-            cx.notify();
-        }
-    }
-
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .w(px(50.0))
@@ -392,30 +370,23 @@ impl BellonaApp {
                             .border_1()
                             .border_color(colors::border_card())
                             .cursor_pointer()
+                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Bellona — Home")).into())
                             .child(
                                 img(self.app_icon.clone())
                                     .size_full()
                                     .object_fit(ObjectFit::Cover),
                             )
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_rail = RailTab::Command;
-                                this.main_view = MainView::Home;
+                                this.active_rail = RailTab::Orchestrator;
+                                this.main_view = MainView::OrchestratorMap;
                                 cx.notify();
                             })),
                     )
                     .child(div().h(px(4.0)))
                     .child(
-                        RailButton::new("rail-command", IconName::CodeXml)
-                            .active(self.active_rail == RailTab::Command)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_rail = RailTab::Command;
-                                this.main_view = MainView::Home;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        RailButton::new("rail-orchestrator", IconName::GitMerge)
+                        RailButton::new("rail-orchestrator", IconName::Globe)
                             .active(self.active_rail == RailTab::Orchestrator)
+                            .tooltip("Home · Command Map")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_rail = RailTab::Orchestrator;
                                 this.main_view = MainView::OrchestratorMap;
@@ -425,6 +396,7 @@ impl BellonaApp {
                     .child(
                         RailButton::new("rail-editor", IconName::Code)
                             .active(self.active_rail == RailTab::Editor)
+                            .tooltip("Workspace IDE")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_rail = RailTab::Editor;
                                 this.main_view = MainView::Ide;
@@ -438,8 +410,10 @@ impl BellonaApp {
                     .child(
                         RailButton::new("rail-settings", IconName::Settings)
                             .active(self.active_rail == RailTab::Settings)
+                            .tooltip("Project Onboarding & Setup")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_rail = RailTab::Settings;
+                                this.main_view = MainView::Onboarding;
                                 cx.notify();
                             })),
                     ),
@@ -482,31 +456,15 @@ impl BellonaApp {
                                     .gap(px(4.0))
                                     .items_center()
                                     .child(
-                                        div()
-                                            .id("sb-new")
-                                            .p(px(5.0))
-                                            .rounded(radius::PILL)
-                                            .cursor_pointer()
-                                            .text_color(colors::text_muted())
-                                            .text_size(px(14.0))
-                                            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
-                                            .child(IconName::Plus)
+                                        IconButton::new("sb-new", IconName::Plus, "Onboard New Project")
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_rail = RailTab::Command;
-                                                this.main_view = MainView::Home;
+                                                this.active_rail = RailTab::Settings;
+                                                this.main_view = MainView::Onboarding;
                                                 cx.notify();
                                             })),
                                     )
                                     .child(
-                                        div()
-                                            .id("sb-collapse")
-                                            .p(px(5.0))
-                                            .rounded(radius::PILL)
-                                            .cursor_pointer()
-                                            .text_color(colors::text_muted())
-                                            .text_size(px(14.0))
-                                            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
-                                            .child(IconName::PanelLeft)
+                                        IconButton::new("sb-collapse", IconName::PanelLeft, "Collapse Sidebar")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.sidebar_collapsed = true;
                                                 cx.notify();
@@ -517,9 +475,12 @@ impl BellonaApp {
                     .child(
                         SidebarRow::new("sb-running", IconName::Zap, "Running")
                             .icon_color(colors::signal_green())
-                            .trailing("465"),
+                            .trailing(format!("{}", self.workers.len())),
                     )
-                    .child(SidebarRow::new("sb-worktrees", IconName::GitBranch, "CoW Worktrees").trailing("465"))
+                    .child(
+                        SidebarRow::new("sb-worktrees", IconName::GitBranch, "CoW Worktrees")
+                            .trailing(format!("{}", self.workers.len())),
+                    )
                     .child(
                         div()
                             .pt(px(12.0))
@@ -550,10 +511,16 @@ impl BellonaApp {
                                             .text_xs()
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors::text_primary())
-                                            .child("bellona"),
+                                            .child(
+                                                self.engine
+                                                    .repo_root
+                                                    .file_name()
+                                                    .map(|n| n.to_string_lossy().to_string())
+                                                    .unwrap_or_else(|| "workspace".into()),
+                                            ),
                                     ),
                             )
-                            .child(div().text_xs().text_color(colors::text_muted()).child("main")),
+                            .child(div().text_xs().text_color(colors::text_muted()).child(format!("{} domains", self.domains.len()))),
                     )
                     .child(
                         div()
@@ -637,174 +604,8 @@ impl BellonaApp {
                     .py(px(10.0))
                     .border_t_1()
                     .border_color(colors::border_subtle())
-                    .child(div().text_xs().text_color(colors::text_muted()).child("epic/cow-worktrees"))
-                    .child(div().text_xs().text_color(colors::text_dim()).child("54 MB RSS")),
-            )
-    }
-
-    fn render_home_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .px(px(28.0))
-            .py(px(24.0))
-            .child(
-                v_flex()
-                    .w_full()
-                    .max_w(px(660.0))
-                    .gap(px(18.0))
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .items_center()
-                            .gap(px(14.0))
-                            .child(
-                                div()
-                                    .text_size(px(28.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::text_primary())
-                                    .child("What do you want to build, Anit?"),
-                            )
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(div().text_xs().text_color(colors::text_muted()).mr(px(4.0)).child("Start with"))
-                                    .child(PillChip::new("pill-gh", "GitHub Issue").icon(IconName::GitPullRequest))
-                                    .child(PillChip::new("pill-spec", "Local Spec...").icon(IconName::FileText)),
-                            ),
-                    )
-                    // Dictator Prompt Composer (Apple squircle outer radius 16px)
-                    .child(
-                        SquircleCard::new()
-                            .corner(radius::ISLAND)
-                            .padding(px(16.0))
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .gap(px(16.0))
-                                    .child(
-                                        div()
-                                            .w_full()
-                                            .min_h(px(40.0))
-                                            .child(Input::new(&self.prompt_input).appearance(false)),
-                                    )
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .justify_between()
-                                            .items_center()
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(10.0))
-                                                    .items_center()
-                                                    .child(div().text_color(colors::text_muted()).text_size(px(15.0)).child(IconName::Plus))
-                                                    .child(
-                                                        PillChip::new("scope-chip", "Auto-discovered domains")
-                                                            .icon(IconName::Lock)
-                                                            .trailing(IconName::ChevronDown),
-                                                    ),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap(px(8.0))
-                                                    .items_center()
-                                                    .child(PillChip::new("repo-chip", "bellona").elevated().icon(IconName::Folder))
-                                                    .child(PillChip::new("branch-chip", "main").elevated().icon(IconName::GitBranch))
-                                                    .child(
-                                                        div()
-                                                            .id("send-epic-btn")
-                                                            .w(px(30.0))
-                                                            .h(px(30.0))
-                                                            .rounded(radius::PILL)
-                                                            .bg(rgb(0x71717a))
-                                                            .hover(|s| s.bg(rgb(0xa1a1aa)))
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .cursor_pointer()
-                                                            .text_color(colors::bg_base())
-                                                            .text_size(px(14.0))
-                                                            .child(IconName::ArrowUp)
-                                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                                this.dispatch_prompt(window, cx);
-                                                            })),
-                                                    ),
-                                            ),
-                                    ),
-                            ),
-                    )
-                    // Sandbox Info Banner
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap(px(10.0))
-                            .items_center()
-                            .px(px(14.0))
-                            .py(px(10.0))
-                            .rounded(radius::CONTROL)
-                            .bg(rgb(0x16161a))
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .child(div().text_color(colors::text_muted()).text_size(px(14.0)).child(IconName::ShieldCheck))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(colors::text_muted())
-                                    .child("macOS Seatbelt sandbox & APFS clonefile() CoW worktrees active."),
-                            ),
-                    )
-                    // START HERE Section
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap(px(10.0))
-                            .pt(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::text_muted())
-                                    .child("START HERE"),
-                            )
-                            .child(
-                                ActionCard::new(
-                                    "card-orch-map",
-                                    "Inspect Discovered Workspace Domains",
-                                    format!(
-                                        "{} domains discovered in {} · {} active workers",
-                                        self.domains.len(),
-                                        self.engine.repo_root.display(),
-                                        self.workers.len(),
-                                    ),
-                                    "Open Map",
-                                    IconName::GitBranch,
-                                )
-                                .icon_tone(colors::bg_elevated(), colors::signal_green())
-                                .button_primary(true)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_rail = RailTab::Orchestrator;
-                                    this.main_view = MainView::OrchestratorMap;
-                                    cx.notify();
-                                })),
-                            )
-                            .child(
-                                ActionCard::new(
-                                    "card-open-ide",
-                                    "Open Integrated Workspace IDE",
-                                    "Browse repository files, diffs, and run live scoped checks",
-                                    "Open IDE",
-                                    IconName::CodeXml,
-                                )
-                                .icon_tone(colors::bg_elevated(), colors::text_primary())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_rail = RailTab::Editor;
-                                    this.main_view = MainView::Ide;
-                                    cx.notify();
-                                })),
-                            ),
-                    ),
+                    .child(div().text_xs().text_color(colors::text_muted()).child(self.engine.active_epic_branch.clone()))
+                    .child(div().text_xs().text_color(colors::text_dim()).child(format!("{} workers", self.workers.len()))),
             )
     }
 
@@ -1482,6 +1283,7 @@ impl Render for OrchestratorView {
                             .hover(|s| s.bg(colors::bg_elevated()))
                             .text_xs()
                             .text_color(colors::text_secondary())
+                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Zoom Out")).into())
                             .child("−")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let anim_id = this.orch.step_zoom(-0.15);
@@ -1499,6 +1301,7 @@ impl Render for OrchestratorView {
                             .hover(|s| s.bg(colors::bg_elevated()))
                             .text_xs()
                             .text_color(colors::text_muted())
+                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Reset Zoom")).into())
                             .child(self.orch.zoom_label.clone())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let anim_id = this.orch.reset_camera();
@@ -1516,6 +1319,7 @@ impl Render for OrchestratorView {
                             .hover(|s| s.bg(colors::bg_elevated()))
                             .text_xs()
                             .text_color(colors::text_secondary())
+                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Zoom In")).into())
                             .child("+")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let anim_id = this.orch.step_zoom(0.15);
@@ -1859,7 +1663,6 @@ impl BellonaApp {
 impl Render for BellonaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_text = match self.main_view {
-            MainView::Home => "New Epic".to_string(),
             MainView::Onboarding => "Project Onboarding".to_string(),
             MainView::OrchestratorMap => {
                 let role = self
@@ -1867,7 +1670,7 @@ impl Render for BellonaApp {
                     .as_ref()
                     .map(|c| c.roles.orchestrator.as_str())
                     .unwrap_or("Orchestrator");
-                format!("{role} · bellona/epic/cow-worktrees")
+                format!("{role} · {}", self.engine.active_epic_branch)
             }
             MainView::WorkerDetail(i) => self
                 .workers
@@ -1897,15 +1700,7 @@ impl Render for BellonaApp {
                                     .items_center()
                                     .when(self.sidebar_collapsed, |this| {
                                         this.child(
-                                            div()
-                                                .id("expand-sb")
-                                                .p(px(5.0))
-                                                .rounded(radius::PILL)
-                                                .cursor_pointer()
-                                                .text_color(colors::text_secondary())
-                                                .text_size(px(14.0))
-                                                .hover(|s| s.bg(colors::bg_hover()))
-                                                .child(IconName::PanelLeft)
+                                            IconButton::new("expand-sb", IconName::PanelLeft, "Expand Sidebar")
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.sidebar_collapsed = false;
                                                     cx.notify();
@@ -2026,7 +1821,6 @@ impl Render for BellonaApp {
                             .overflow_hidden()
                             .child(DotGridCanvas)
                             .child(match self.main_view {
-                                MainView::Home => self.render_home_view(cx).into_any_element(),
                                 MainView::Onboarding => self.onboarding_view.clone().into_any_element(),
                                 MainView::OrchestratorMap => self.orch_view.clone().into_any_element(),
                                 MainView::WorkerDetail(i) => self.render_worker_detail(i, cx).into_any_element(),

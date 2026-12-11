@@ -601,12 +601,12 @@ pub fn render_iso_plate(
         .gap(px(5.0))
         .cursor_pointer()
         .when(dimmed, |this| this.opacity(0.30))
-        // Standing unit figure on top of the diamond platform + ground shadow
+        // Standing unit figure (with ground shadow; larger when pure SVG without diamond)
         .child(
             div()
                 .relative()
-                .w(px(40.0 * s))
-                .h(px(40.0 * s))
+                .w(px(if custom_svg.is_some() { 44.0 * s } else { 40.0 * s }))
+                .h(px(if custom_svg.is_some() { 44.0 * s } else { 40.0 * s }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -614,15 +614,15 @@ pub fn render_iso_plate(
                     div()
                         .absolute()
                         .bottom(px(1.0))
-                        .w(px(26.0 * s))
+                        .w(px(28.0 * s))
                         .h(px(6.0 * s))
                         .rounded_full()
-                        .bg(rgba(0x00000070)),
+                        .bg(rgba(0x00000075)),
                 )
                 .child(match custom_svg {
                     Some(path) => svg()
                         .external_path(path.display().to_string())
-                        .size(px(34.0 * s))
+                        .size(px(38.0 * s))
                         .text_color(accent)
                         .into_any_element(),
                     None => div()

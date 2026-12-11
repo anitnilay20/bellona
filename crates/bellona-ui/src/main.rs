@@ -643,6 +643,9 @@ impl Render for OrchestratorView {
         let sprite_normal = self.orch.sprites.normal.clone();
         let sprite_selected = self.orch.sprites.selected.clone();
         let sprite_dimmed = self.orch.sprites.dimmed.clone();
+        let has_orch_svg = self.custom_svg_paths.orchestrator.is_some();
+        let has_coord_svg = self.custom_svg_paths.coordinator.is_some();
+        let has_worker_svg = self.custom_svg_paths.worker.is_some();
         let pulse_t = self.orch.pulse_phase;
         let hov_t = self.orch.hover_progress;
 
@@ -909,7 +912,7 @@ impl Render for OrchestratorView {
                             );
                         };
 
-                        if root_visible {
+                        if root_visible && !has_orch_svg {
                             let d_mul = if root_hov { 1.0 + 0.09 * hov_t } else { 1.0 };
                             let sp = if root_dimmed {
                                 &sprite_dimmed
@@ -921,22 +924,26 @@ impl Render for OrchestratorView {
                             stamp_plate(window, ox + dx, oy + dy, 162.0 * s * d_mul, 106.0 * s * d_mul, sp);
                         }
 
-                        for (cx_s, cy_s, _accent, is_exp, dimmed, is_hov) in &cmd_diamonds {
-                            let mul = if *is_hov { 1.0 + 0.09 * hov_t } else { 1.0 };
-                            let sp = if *dimmed {
-                                &sprite_dimmed
-                            } else if *is_exp || *is_hov {
-                                &sprite_selected
-                            } else {
-                                &sprite_normal
-                            };
-                            stamp_plate(window, ox + *cx_s, oy + *cy_s, 148.0 * s * mul, 97.0 * s * mul, sp);
+                        if !has_coord_svg {
+                            for (cx_s, cy_s, _accent, is_exp, dimmed, is_hov) in &cmd_diamonds {
+                                let mul = if *is_hov { 1.0 + 0.09 * hov_t } else { 1.0 };
+                                let sp = if *dimmed {
+                                    &sprite_dimmed
+                                } else if *is_exp || *is_hov {
+                                    &sprite_selected
+                                } else {
+                                    &sprite_normal
+                                };
+                                stamp_plate(window, ox + *cx_s, oy + *cy_s, 148.0 * s * mul, 97.0 * s * mul, sp);
+                            }
                         }
 
-                        for (_, sx, sy, _accent, is_hov) in &worker_diamonds {
-                            let mul = if *is_hov { 1.0 + 0.10 * hov_t } else { 1.0 };
-                            let sp = if *is_hov { &sprite_selected } else { &sprite_normal };
-                            stamp_plate(window, ox + *sx, oy + *sy, 114.0 * s * mul, 75.0 * s * mul, sp);
+                        if !has_worker_svg {
+                            for (_, sx, sy, _accent, is_hov) in &worker_diamonds {
+                                let mul = if *is_hov { 1.0 + 0.10 * hov_t } else { 1.0 };
+                                let sp = if *is_hov { &sprite_selected } else { &sprite_normal };
+                                stamp_plate(window, ox + *sx, oy + *sy, 114.0 * s * mul, 75.0 * s * mul, sp);
+                            }
                         }
                     },
                 )

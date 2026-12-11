@@ -1364,6 +1364,9 @@ impl OnboardingView {
         let orch_svg = self.svg_paths.orchestrator.clone();
         let coord_svg = self.svg_paths.coordinator.clone();
         let worker_svg = self.svg_paths.worker.clone();
+        let has_orch_svg = orch_svg.is_some();
+        let has_coord_svg = coord_svg.is_some();
+        let has_worker_svg = worker_svg.is_some();
         let pluralize = |s: &str| -> String {
             if s.ends_with('s') || s.ends_with('S') {
                 s.to_string()
@@ -1480,15 +1483,21 @@ impl OnboardingView {
                                                     wc.a = 0.35;
                                                     window.paint_path(wp, wc);
                                                 }
-                                                paint_preview_diamond(window, wx, wy, 15.0, 9.0, plate_fill, *accent);
+                                                if !has_worker_svg {
+                                                    paint_preview_diamond(window, wx, wy, 15.0, 9.0, plate_fill, *accent);
+                                                }
                                             }
                                         }
 
-                                        paint_preview_diamond(window, cx, cy, 30.0, 17.0, plate_fill, *accent);
+                                        if !has_coord_svg {
+                                            paint_preview_diamond(window, cx, cy, 30.0, 17.0, plate_fill, *accent);
+                                        }
                                     }
                                 }
 
-                                paint_preview_diamond(window, root_x, root_y, 42.0, 23.0, plate_fill, root_accent);
+                                if !has_orch_svg {
+                                    paint_preview_diamond(window, root_x, root_y, 42.0, 23.0, plate_fill, root_accent);
+                                }
                             },
                         )
                         .size_full(),

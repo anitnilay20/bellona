@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::process::Command as StdCommand;
+use std::process::{Command as StdCommand, Stdio};
 use std::time::{Duration, Instant};
 
 use bellona_core::{
@@ -2075,7 +2075,12 @@ fn probe_model_cmd(
         std::env::var("HOME").unwrap_or_default(),
         std::env::var("PATH").unwrap_or_default()
     );
-    match StdCommand::new(bin).args(args).env("PATH", path_env).output() {
+    match StdCommand::new(bin)
+        .args(args)
+        .env("PATH", path_env)
+        .stdin(Stdio::null())
+        .output()
+    {
         Ok(out) if out.status.success() => {
             let stdout = String::from_utf8_lossy(&out.stdout);
             if bin == "coderabbit" && stdout.contains("\"authenticated\":false") {

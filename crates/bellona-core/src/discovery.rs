@@ -242,6 +242,7 @@ fn invoke_provider_scan_streaming(
         .current_dir(repo_root)
         .args(&args)
         .env("PATH", path_env)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
@@ -320,6 +321,7 @@ fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> 
         .current_dir(repo_root)
         .args(args)
         .env("PATH", path_env)
+        .stdin(Stdio::null())
         .output()?;
     if !out.status.success() {
         return Err(anyhow!(

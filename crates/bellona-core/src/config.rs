@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command as StdCommand;
+use std::process::{Command as StdCommand, Stdio};
 
 use crate::discovery::DiscoveredDomain;
 
@@ -131,6 +131,7 @@ pub fn restyle_svg_with_ai_sync(
     let out = StdCommand::new(bin)
         .args(&args)
         .env("PATH", path_env)
+        .stdin(Stdio::null())
         .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();

@@ -1,9 +1,12 @@
+use std::collections::HashMap;
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
 use bellona_core::{
     DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
-    discover_workspace_domains, store_provider_api_key,
+    discover_workspace_domains,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -11,7 +14,7 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::components::{SquircleCard, colors, radius};
+use crate::components::{IconButton, SquircleCard, colors, radius};
 use crate::orchestrator::IsoGridCanvas;
 
 pub struct OnboardingCompletedEvent(pub ProjectConfig);
@@ -98,8 +101,10 @@ pub struct OnboardingView {
     step: OnboardingStep,
     initial_provider: &'static str,
     connected: Vec<String>,
-    api_key_input: Entity<InputState>,
-    key_saved_note: Option<SharedString>,
+    detected_providers: HashMap<&'static str, (bool, SharedString)>,
+    detecting_providers: bool,
+    conn_test_ok: Option<bool>,
+    conn_test_status: SharedString,
 
     project_path_input: Entity<InputState>,
     domains: Vec<DiscoveredDomain>,
@@ -133,9 +138,6 @@ impl EventEmitter<OnboardingCompletedEvent> for OnboardingView {}
 impl OnboardingView {
     pub fn new(repo_root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let initial_domains = discover_workspace_domains(&repo_root);
-        let api_key_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Paste API key (stored in macOS Keychain)...")
-        });
         let project_path_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("/path/to/your/project");
             st.set_value(repo_root.display().to_string(), window, cx);
@@ -219,12 +221,14 @@ impl OnboardingView {
         let scan_status: SharedString =
             format!("Discovered {} domains in workspace", initial_domains.len()).into();
 
-        Self {
+        let mut view = Self {
             step: OnboardingStep::InitialProvider,
             initial_provider: "anthropic",
             connected: vec!["anthropic".into()],
-            api_key_input,
-            key_saved_note: None,
+            detected_providers: HashMap::new(),
+            detecting_providers: true,
+            conn_test_ok: None,
+            conn_test_status: "Detecting installed providers...".into(),
             project_path_input,
             domains: initial_domains,
             scan_status,
@@ -262,7 +266,101 @@ impl OnboardingView {
             pulse_phase: 0.0,
             last_tick: Instant::now(),
             _subscriptions: vec![sub_orch, sub_coord, sub_worker],
-        }
+        };
+        view.detect_providers(cx);
+        view
+    }
+
+    fn detect_providers(&mut self, cx: &mut Context<Self>) {
+        self.detecting_providers = true;
+        self.conn_test_status = "Detecting local CLIs and endpoints...".into();
+        cx.spawn(async move |this, cx| {
+            let results = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut map = HashMap::new();
+                    for pid in ["anthropic", "openai", "gemini", "ollama"] {
+                        map.insert(pid, probe_provider(pid));
+                    }
+                    map
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let first_detected = ["anthropic", "openai", "gemini", "ollama"]
+                    .into_iter()
+                    .find(|p| results.get(p).map(|(ok, _)| *ok).unwrap_or(false));
+                view.detected_providers = results;
+                view.detecting_providers = false;
+                if let Some(pid) = first_detected {
+                    view.initial_provider = pid;
+                    if !view.connected.iter().any(|p| p == pid) {
+                        view.connected.push(pid.to_string());
+                    }
+                }
+                if let Some((ok, msg)) = view.detected_providers.get(view.initial_provider) {
+                    view.conn_test_ok = Some(*ok);
+                    view.conn_test_status = msg.clone();
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn test_connection(&mut self, pid: &'static str, cx: &mut Context<Self>) {
+        self.conn_test_ok = None;
+        self.conn_test_status = format!("Testing {} connection...", provider_short(pid)).into();
+        cx.spawn(async move |this, cx| {
+            let (ok, msg) = cx
+                .background_executor()
+                .spawn(async move { probe_provider(pid) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.detected_providers.insert(pid, (ok, msg.clone()));
+                view.conn_test_ok = Some(ok);
+                view.conn_test_status = msg;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn pick_project_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut async_cx = cx.to_async();
+        let win_handle = window.window_handle();
+        let weak_self = cx.entity().downgrade();
+        cx.spawn(async move |_, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = StdCommand::new("osascript")
+                        .args([
+                            "-e",
+                            "POSIX path of (choose folder with prompt \"Select project repository\")",
+                        ])
+                        .output()
+                        .ok()?;
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            return Some(s);
+                        }
+                    }
+                    None
+                })
+                .await;
+            if let Some(path_str) = picked {
+                let _ = async_cx.update_window(win_handle, |_, window, cx| {
+                    let _ = weak_self.update(cx, |view, cx| {
+                        view.project_path_input
+                            .update(cx, |st, cx| st.set_value(path_str, window, cx));
+                        view.scan_project(cx);
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
     }
 
     fn toggle_connected(&mut self, id: &str) {
@@ -388,10 +486,23 @@ impl OnboardingView {
                 v_flex()
                     .gap(px(14.0))
                     .child(
-                        v_flex()
-                            .gap(px(4.0))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child("Connect Your Initial AI Provider"))
-                            .child(div().text_xs().text_color(colors::text_muted()).child("Required first to scan your project, infer domain boundaries, and restyle custom SVG unit icons.")),
+                        h_flex()
+                            .justify_between()
+                            .items_start()
+                            .gap(px(8.0))
+                            .child(
+                                v_flex()
+                                    .gap(px(4.0))
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child("Connect Your Initial AI Provider"))
+                                    .child(div().text_xs().text_color(colors::text_muted()).child("Auto-detected from your local CLIs and endpoints. Select one to test connection and power project scan.")),
+                            )
+                            .child(
+                                IconButton::new("redetect-providers", IconName::RefreshCw, "Re-detect Local Providers")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.detect_providers(cx);
+                                        cx.notify();
+                                    })),
+                            ),
                     )
                     .child(
                         div()
@@ -402,6 +513,11 @@ impl OnboardingView {
                                 let active = self.initial_provider == pid;
                                 let accent = provider_accent(pid);
                                 let label = PROVIDERS.iter().find(|p| p.id == pid).map(|p| p.name).unwrap_or(pid);
+                                let (detected, detail) = self
+                                    .detected_providers
+                                    .get(pid)
+                                    .cloned()
+                                    .unwrap_or((false, if self.detecting_providers { "Detecting...".into() } else { "Not checked".into() }));
                                 div()
                                     .id(("init-prov", idx))
                                     .cursor_pointer()
@@ -415,6 +531,7 @@ impl OnboardingView {
                                         if !this.connected.iter().any(|p| p == pid) {
                                             this.connected.push(pid.to_string());
                                         }
+                                        this.test_connection(pid, cx);
                                         cx.notify();
                                     }))
                                     .child(
@@ -425,51 +542,51 @@ impl OnboardingView {
                                                     .justify_between()
                                                     .items_center()
                                                     .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(label))
-                                                    .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(accent)),
+                                                    .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(if detected { colors::signal_green() } else { accent })),
                                             )
-                                            .child(div().text_size(px(11.0)).text_color(colors::text_muted()).child(if active { "Selected for AI scan ✓" } else { "Click to select" })),
+                                            .child(div().text_size(px(11.0)).text_color(if detected { colors::signal_green() } else { colors::text_muted() }).child(detail)),
                                     )
                             })),
                     )
                     .child(
                         h_flex()
-                            .gap(px(8.0))
+                            .justify_between()
                             .items_center()
-                            .child(div().flex_1().child(Input::new(&self.api_key_input)))
+                            .p(px(10.0))
+                            .rounded(radius::CONTROL)
+                            .bg(colors::bg_base())
+                            .border_1()
+                            .border_color(colors::border_subtle())
                             .child(
                                 div()
-                                    .id("save-keychain-btn")
+                                    .text_xs()
+                                    .text_color(match self.conn_test_ok {
+                                        Some(true) => colors::signal_green(),
+                                        Some(false) => colors::signal_amber(),
+                                        None => colors::text_muted(),
+                                    })
+                                    .child(self.conn_test_status.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("test-conn-btn")
                                     .cursor_pointer()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(radius::CONTROL)
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(radius::PILL)
                                     .bg(colors::bg_elevated())
                                     .border_1()
                                     .border_color(colors::border_card())
                                     .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(colors::text_primary())
-                                    .child("Save to Keychain")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        let secret = this.api_key_input.read(cx).value().to_string();
-                                        if !secret.trim().is_empty() {
-                                            match store_provider_api_key(this.initial_provider, secret.trim()) {
-                                                Ok(()) => {
-                                                    this.key_saved_note = Some(format!("Saved {} key in macOS Keychain ✓", provider_short(this.initial_provider)).into());
-                                                    this.api_key_input.update(cx, |st, cx| st.set_value("", window, cx));
-                                                }
-                                                Err(e) => {
-                                                    this.key_saved_note = Some(format!("Keychain error: {e}").into());
-                                                }
-                                            }
-                                            cx.notify();
-                                        }
+                                    .child("Test Connection")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let pid = this.initial_provider;
+                                        this.test_connection(pid, cx);
+                                        cx.notify();
                                     })),
                             ),
-                    )
-                    .when_some(self.key_saved_note.clone(), |this, note| {
-                        this.child(div().text_xs().text_color(colors::signal_green()).child(note))
-                    }),
+                    ),
             )
     }
 
@@ -490,6 +607,13 @@ impl OnboardingView {
                             .gap(px(8.0))
                             .items_center()
                             .child(div().flex_1().child(Input::new(&self.project_path_input)))
+                            .child(
+                                IconButton::new("pick-project-folder", IconName::Folder, "Browse Project Folder")
+                                    .padding(px(8.0))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_project_folder(window, cx);
+                                    })),
+                            )
                             .child(
                                 div()
                                     .id("scan-project-btn")
@@ -1021,7 +1145,7 @@ impl OnboardingView {
                             move |bounds, _, _| (bounds, coords_for_canvas.clone()),
                             move |bounds, (_, coords), window, _| {
                                 let w = f32::from(bounds.size.width);
-                                let h = f32::from(bounds.size.height);
+                                let _h = f32::from(bounds.size.height);
                                 let ox = f32::from(bounds.origin.x);
                                 let oy = f32::from(bounds.origin.y);
                                 let root_x = ox + w * 0.5;
@@ -1269,4 +1393,45 @@ fn paint_preview_diamond(
     if let Ok(p) = border.build() {
         window.paint_path(p, stroke_color);
     }
+}
+
+fn probe_provider(pid: &str) -> (bool, SharedString) {
+    match pid {
+        "anthropic" => probe_cli_or_env("claude", "ANTHROPIC_API_KEY", "Claude CLI"),
+        "openai" => probe_cli_or_env("codex", "OPENAI_API_KEY", "Codex CLI"),
+        "gemini" => probe_cli_or_env("gemini", "GEMINI_API_KEY", "Gemini CLI"),
+        "ollama" => {
+            let addr: SocketAddr = "127.0.0.1:11434".parse().unwrap();
+            if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
+                (true, "Ollama running on :11434 ✓".into())
+            } else {
+                probe_cli_or_env("ollama", "OLLAMA_HOST", "Ollama")
+            }
+        }
+        _ => (false, "Unknown provider".into()),
+    }
+}
+
+fn probe_cli_or_env(bin: &str, env_var: &str, label: &str) -> (bool, SharedString) {
+    let cmd = format!("export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; {bin} --version");
+    if let Ok(out) = StdCommand::new("sh").args(["-c", &cmd]).output()
+        && out.status.success()
+    {
+        let ver = String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let msg = if ver.is_empty() {
+            format!("Detected {label} ✓")
+        } else {
+            format!("Connected: {ver} ✓")
+        };
+        return (true, msg.into());
+    }
+    if std::env::var(env_var).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+        return (true, format!("{env_var} set ✓").into());
+    }
+    (false, format!("{label} not detected").into())
 }

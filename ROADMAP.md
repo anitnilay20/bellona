@@ -14,3 +14,10 @@
 ### 2. Custom SVG Avatar Stylization Pipeline
 - Allow users to upload custom `.svg` icons for Orchestrator, Coordinator, and Worker units during Project Onboarding.
 - Route the uploaded SVG through the user's connected initial LLM to normalize stroke weights, isometric 2.5D perspective framing, and Bellona's accent/glow palette.
+
+### 3. Open Provider Customization (Open Design)
+- Replace fixed provider presets/API-key boxes with an open, fully customizable provider configuration:
+  - Custom base URLs, OpenAI-compatible/Anthropic-compatible endpoints, and local model runners.
+  - Custom CLI binaries, flags, and environment/auth hooks per provider.
+  - Live connection probing and model discovery for any user-defined provider.
+

@@ -1,10 +1,11 @@
 mod components;
+mod ide;
 mod orchestrator;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bellona_core::HierarchyBus;
+use bellona_core::{CoreEngine, WorkerEvent};
 use components::{
     ActionCard, DomainHeader, DotGridCanvas, PillChip, RailButton, SidebarRow, SquircleCard,
     colors, radius,
@@ -14,6 +15,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
+use ide::IdeWorkspace;
 use orchestrator::{
     DragMode, HoveredUnit, IsoGridCanvas, OrchestratorState, UnitAvatar, render_iso_plate,
     render_minimap,
@@ -23,6 +25,7 @@ use orchestrator::{
 enum RailTab {
     Command,
     Orchestrator,
+    Editor,
     Settings,
 }
 
@@ -31,6 +34,7 @@ enum MainView {
     Home,
     OrchestratorMap,
     WorkerDetail(usize),
+    Ide,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -60,8 +64,8 @@ struct WorkerItem {
 
 #[derive(Clone)]
 struct DomainGroup {
-    name: &'static str,
-    count_label: &'static str,
+    name: SharedString,
+    count_label: SharedString,
     worker_indices: Vec<usize>,
 }
 
@@ -140,7 +144,7 @@ impl OrchestratorView {
 }
 
 struct BellonaApp {
-    _bus: HierarchyBus,
+    engine: Arc<CoreEngine>,
     app_icon: Arc<Image>,
     active_rail: RailTab,
     sidebar_collapsed: bool,
@@ -151,14 +155,23 @@ struct BellonaApp {
     domains: Vec<DomainGroup>,
     prompt_input: Entity<InputState>,
     orch_view: Entity<OrchestratorView>,
+    ide_view: Entity<IdeWorkspace>,
     current_fps: u32,
+    live_pty_log: Vec<SharedString>,
+    live_tokens_saved: Option<u64>,
+    live_running: bool,
     conflict_resolved: bool,
     evidence_approved: bool,
     _subscriptions: Vec<Subscription>,
 }
 
 impl BellonaApp {
-    fn new(bus: HierarchyBus, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(engine: Arc<CoreEngine>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        window.on_window_should_close(cx, |_window, cx| {
+            cx.hide();
+            false
+        });
+
         let prompt_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("Describe a task to route across Coordinators...")
@@ -325,18 +338,23 @@ impl BellonaApp {
             });
         }
 
-        let domains = vec![
-            DomainGroup {
-                name: "CORE ENGINE — CRATES/BELLONA-CORE",
-                count_label: "2",
-                worker_indices: vec![0, 1],
-            },
-            DomainGroup {
-                name: "UI SHELL — CRATES/BELLONA-UI",
-                count_label: "2",
-                worker_indices: vec![2, 3],
-            },
-        ];
+        let domains: Vec<DomainGroup> = engine
+            .domains
+            .iter()
+            .enumerate()
+            .map(|(idx, d)| {
+                let worker_indices = match idx {
+                    0 => vec![0, 1],
+                    1 => vec![2, 3],
+                    _ => vec![],
+                };
+                DomainGroup {
+                    name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
+                    count_label: format!("{}", worker_indices.len()).into(),
+                    worker_indices,
+                }
+            })
+            .collect();
 
         let app_icon = Arc::new(Image::from_bytes(
             ImageFormat::Png,
@@ -345,6 +363,7 @@ impl BellonaApp {
 
         let workers = Arc::new(workers);
         let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), cx));
+        let ide_view = cx.new(|cx| IdeWorkspace::new(engine.clone(), window, cx));
         let orch_sub = cx.subscribe(&orch_view, |this, _, ev: &OpenWorkerEvent, cx| {
             this.active_rail = RailTab::Orchestrator;
             this.main_view = MainView::WorkerDetail(ev.0);
@@ -359,27 +378,111 @@ impl BellonaApp {
         });
 
         Self {
-            _bus: bus,
+            engine,
             app_icon,
             active_rail: RailTab::Command,
             sidebar_collapsed: false,
             main_view: MainView::Home,
             detail_tab: DetailTab::Diff,
-            expanded_domains: vec![true, true],
+            expanded_domains: vec![true; domains.len()],
             workers,
             domains,
             prompt_input,
             orch_view,
+            ide_view,
             current_fps: 60,
+            live_pty_log: Vec::new(),
+            live_tokens_saved: None,
+            live_running: false,
             conflict_resolved: false,
             evidence_approved: false,
             _subscriptions: vec![sub, orch_sub, fps_sub],
         }
     }
 
+    fn run_live_worker_check(&mut self, worker_code: String, cx: &mut Context<Self>) {
+        if self.live_running {
+            return;
+        }
+        self.live_running = true;
+        self.detail_tab = DetailTab::Pty;
+        self.live_pty_log.clear();
+        self.live_pty_log
+            .push(format!("$ cargo test -p bellona-core  # [{worker_code}]").into());
+        self.live_tokens_saved = None;
+        cx.notify();
+
+        let engine = self.engine.clone();
+        cx.spawn(async move |this, cx| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<WorkerEvent>(64);
+            let eng_task = engine.clone();
+            let code_clone = worker_code.clone();
+            std::thread::spawn(move || {
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("tokio rt");
+                let _ = rt.block_on(eng_task.run_live_check(
+                    &code_clone,
+                    vec![
+                        "cargo".into(),
+                        "test".into(),
+                        "-p".into(),
+                        "bellona-core".into(),
+                    ],
+                    tx,
+                ));
+            });
+
+            while let Some(ev) = rx.recv().await {
+                let cont = this
+                    .update(cx, |app, cx| {
+                        match ev {
+                            WorkerEvent::PtyLine(line) => {
+                                app.live_pty_log.push(line.into());
+                            }
+                            WorkerEvent::CompressedSummary { tokens_saved, .. } => {
+                                app.live_tokens_saved = Some(tokens_saved);
+                                let _ = app.engine.store.record_token_usage(
+                                    &app.engine.active_epic_id,
+                                    &worker_code,
+                                    "local-cli",
+                                    0,
+                                    0,
+                                    tokens_saved,
+                                    0.0,
+                                );
+                            }
+                            WorkerEvent::Completed { summary } => {
+                                app.live_pty_log.push(format!("[done] {summary}").into());
+                                app.live_running = false;
+                            }
+                            WorkerEvent::Failed { error } => {
+                                app.live_pty_log.push(format!("[err] {error}").into());
+                                app.live_running = false;
+                            }
+                            _ => {}
+                        }
+                        cx.notify();
+                        true
+                    })
+                    .unwrap_or(false);
+                if !cont {
+                    break;
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                app.live_running = false;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn dispatch_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.prompt_input.read(cx).value().trim().to_string();
         if !text.is_empty() {
+            let _ = self.engine.dispatch_epic(&text);
             self.prompt_input.update(cx, |input, cx| {
                 input.set_value("", window, cx);
             });
@@ -439,6 +542,15 @@ impl BellonaApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.active_rail = RailTab::Orchestrator;
                                 this.main_view = MainView::OrchestratorMap;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        RailButton::new("rail-editor", IconName::Code)
+                            .active(self.active_rail == RailTab::Editor)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Editor;
+                                this.main_view = MainView::Ide;
                                 cx.notify();
                             })),
                     ),
@@ -583,8 +695,8 @@ impl BellonaApp {
                             .child(
                                 DomainHeader::new(
                                     ("dom-row", d_idx),
-                                    dom.name,
-                                    dom.count_label,
+                                    dom.name.clone(),
+                                    dom.count_label.clone(),
                                     expanded,
                                     if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
                                 )
@@ -1662,33 +1774,65 @@ impl BellonaApp {
                             ),
                     )
                     .child(
-                        div()
-                            .id("action-approve")
-                            .px(px(14.0))
-                            .py(px(7.0))
-                            .rounded(radius::PILL)
-                            .bg(if s.is_conflict && !self.conflict_resolved {
-                                colors::signal_crimson()
-                            } else {
-                                rgb(0x2563eb)
-                            })
-                            .cursor_pointer()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors::text_primary())
-                            .child(if s.is_conflict && !self.conflict_resolved {
-                                "Rebase onto worker-03"
-                            } else {
-                                "Approve & Queue to Epic"
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if idx == 3 {
-                                    this.conflict_resolved = true;
-                                } else {
-                                    this.evidence_approved = true;
-                                }
-                                cx.notify();
-                            })),
+                        h_flex()
+                            .gap(px(8.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .id("run-live-check")
+                                    .px(px(12.0))
+                                    .py(px(7.0))
+                                    .rounded(radius::PILL)
+                                    .bg(colors::bg_elevated())
+                                    .border_1()
+                                    .border_color(colors::border_card())
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(colors::bg_hover()))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::text_primary())
+                                    .child(if self.live_running {
+                                        "Running Check..."
+                                    } else {
+                                        "Run Live Check"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let code = this.workers[idx].code.to_string();
+                                        this.run_live_worker_check(code, cx);
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("action-approve")
+                                    .px(px(14.0))
+                                    .py(px(7.0))
+                                    .rounded(radius::PILL)
+                                    .bg(if s.is_conflict && !self.conflict_resolved {
+                                        colors::signal_crimson()
+                                    } else {
+                                        rgb(0x2563eb)
+                                    })
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors::text_primary())
+                                    .child(if s.is_conflict && !self.conflict_resolved {
+                                        "Rebase onto worker-03"
+                                    } else {
+                                        "Approve & Queue to Epic"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let code = this.workers[idx].code.to_string();
+                                        if idx == 3 {
+                                            this.conflict_resolved = true;
+                                            let _ = this.engine.resolve_conflict(&code);
+                                        } else {
+                                            this.evidence_approved = true;
+                                            let _ = this.engine.approve_worker(&code);
+                                        }
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
             .child(
@@ -1748,21 +1892,47 @@ impl BellonaApp {
                                             .child(*line)
                                     }))
                                     .into_any_element(),
-                                DetailTab::Pty => v_flex()
-                                    .w_full()
-                                    .p(px(14.0))
-                                    .gap(px(5.0))
-                                    .children(s.pty_lines.iter().map(|line| {
-                                        let fg = if line.contains("ok") {
-                                            colors::signal_green()
-                                        } else if line.contains("overlap") || line.contains("DependencyRequest") {
-                                            colors::signal_amber()
-                                        } else {
-                                            colors::text_secondary()
-                                        };
-                                        div().text_xs().text_color(fg).child(*line)
-                                    }))
-                                    .into_any_element(),
+                                DetailTab::Pty => {
+                                    let lines: Vec<SharedString> = if self.live_pty_log.is_empty() {
+                                        s.pty_lines.iter().map(|&l| SharedString::from(l)).collect()
+                                    } else {
+                                        self.live_pty_log.clone()
+                                    };
+                                    v_flex()
+                                        .w_full()
+                                        .p(px(14.0))
+                                        .gap(px(5.0))
+                                        .when_some(self.live_tokens_saved, |this, saved| {
+                                            this.child(
+                                                div()
+                                                    .px(px(10.0))
+                                                    .py(px(5.0))
+                                                    .mb(px(4.0))
+                                                    .rounded(radius::BADGE)
+                                                    .bg(colors::signal_green_bg())
+                                                    .text_xs()
+                                                    .text_color(colors::signal_green())
+                                                    .child(format!(
+                                                        "bellona-filter compressed LLM context: ~{} tokens saved",
+                                                        saved
+                                                    )),
+                                            )
+                                        })
+                                        .children(lines.into_iter().map(|line| {
+                                            let fg = if line.contains("ok") || line.contains("[done]") {
+                                                colors::signal_green()
+                                            } else if line.contains("overlap")
+                                                || line.contains("DependencyRequest")
+                                                || line.contains("[err]")
+                                            {
+                                                colors::signal_amber()
+                                            } else {
+                                                colors::text_secondary()
+                                            };
+                                            div().text_xs().text_color(fg).child(line)
+                                        }))
+                                        .into_any_element()
+                                }
                                 DetailTab::Evidence => v_flex()
                                     .w_full()
                                     .p(px(16.0))
@@ -1817,6 +1987,7 @@ impl Render for BellonaApp {
             MainView::Home => "New Epic".to_string(),
             MainView::OrchestratorMap => "Orchestrator · bellona/epic/cow-worktrees".to_string(),
             MainView::WorkerDetail(i) => format!("{} — {}", self.workers[i].code, self.workers[i].domain),
+            MainView::Ide => "IDE · bellona (main)".to_string(),
         };
 
         v_flex()
@@ -1875,7 +2046,32 @@ impl Render for BellonaApp {
                                             .child(format!("{} FPS", self.current_fps)),
                                     ),
                             )
-                            .child(div().text_xs().text_color(colors::text_muted()).child("Orchestrator: claude-opus")),
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(div().text_xs().text_color(colors::text_muted()).child("Orchestrator: claude-opus"))
+                                    .child(
+                                        div()
+                                            .id("quit-bellona-btn")
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(radius::BADGE)
+                                            .bg(colors::bg_card())
+                                            .border_1()
+                                            .border_color(colors::border_subtle())
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors::text_secondary())
+                                            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
+                                            .child("Quit")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let _ = this.engine.store.checkpoint_wal();
+                                                cx.quit();
+                                            })),
+                                    ),
+                            ),
                     ),
             )
             // Floating Squircle Islands Layout (CodeRabbit-style)
@@ -1888,7 +2084,9 @@ impl Render for BellonaApp {
                     .pb(px(8.0))
                     .overflow_hidden()
                     .child(self.render_rail(cx))
-                    .when(!self.sidebar_collapsed, |this| this.child(self.render_sidebar(cx)))
+                    .when(!self.sidebar_collapsed && self.main_view != MainView::Ide, |this| {
+                        this.child(self.render_sidebar(cx))
+                    })
                     .child(
                         div()
                             .relative()
@@ -1904,6 +2102,7 @@ impl Render for BellonaApp {
                                 MainView::Home => self.render_home_view(cx).into_any_element(),
                                 MainView::OrchestratorMap => self.orch_view.clone().into_any_element(),
                                 MainView::WorkerDetail(i) => self.render_worker_detail(i, cx).into_any_element(),
+                                MainView::Ide => self.ide_view.clone().into_any_element(),
                             }),
                     ),
             )
@@ -1911,7 +2110,11 @@ impl Render for BellonaApp {
 }
 
 fn main() {
-    let bus = HierarchyBus::new(256);
+    let repo_root = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let engine = Arc::new(
+        CoreEngine::open_workspace(&repo_root).expect("failed to initialize bellona-core engine"),
+    );
+
     gpui_kit::application()
         .with_assets(AllAssets)
         .run(move |cx| {
@@ -1928,8 +2131,9 @@ fn main() {
                 cx,
             )));
 
+            let engine_for_win = engine.clone();
             gpui_kit::open_window(opts, cx, |window, cx| {
-                cx.new(|cx| BellonaApp::new(bus, window, cx))
+                cx.new(|cx| BellonaApp::new(engine_for_win, window, cx))
             })
             .expect("failed to open Bellona window");
         });

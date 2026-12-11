@@ -1,7 +1,22 @@
+pub mod backends;
+pub mod broker;
+pub mod compressor;
+pub mod discovery;
 pub mod hierarchy;
+pub mod mcp;
+pub mod sandbox;
 pub mod state;
 pub mod worktree;
 
+pub use backends::{
+    BackendKind, CodeRabbitBackend, LocalCliBackend, NativeRustBackend, SshHostConfig,
+    SshRemoteBackend, WorkerBackend, WorkerEvent, WorkerTaskSpec,
+};
+pub use broker::{CoordinatorRpcEnvelope, CoreEngine, RpcKind};
+pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
+pub use discovery::{DiscoveredDomain, discover_workspace_domains};
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
-pub use state::StateStore;
-pub use worktree::WorktreeManager;
+pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};
+pub use sandbox::{GlobGate, generate_macos_seatbelt_profile};
+pub use state::{StateStore, WorkerRecord};
+pub use worktree::{MergeCheckResult, WorktreeDiffStats, WorktreeManager};

@@ -296,7 +296,7 @@ impl OnboardingView {
                 .background_executor()
                 .spawn(async move {
                     let mut map = HashMap::new();
-                    for pid in ["anthropic", "openai", "gemini", "ollama"] {
+                    for pid in ["anthropic", "openai", "gemini", "coderabbit", "ollama"] {
                         map.insert(pid, probe_provider(pid));
                     }
                     map
@@ -851,18 +851,26 @@ impl OnboardingView {
                             .flex_wrap()
                             .gap(px(6.0))
                             .children(PROVIDERS.iter().enumerate().map(|(idx, p)| {
-                                let on = self.connected.iter().any(|c| c == p.id);
+                                let available = self
+                                    .detected_providers
+                                    .get(p.id)
+                                    .map(|(ok, _)| *ok)
+                                    .unwrap_or(false);
+                                let on = available && self.connected.iter().any(|c| c == p.id);
                                 let pid = p.id;
                                 Self::ob_pill(
                                     ("conn-prov", idx),
-                                    format!("{} {}", p.short, if on { "✓" } else { "+" }),
+                                    format!("{} {}", p.short, if on { "✓" } else if available { "+" } else { "· unavailable" }),
                                     on,
-                                    Some(provider_accent(p.id)),
+                                    Some(if available { provider_accent(p.id) } else { colors::text_dim() }),
                                 )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_connected(pid);
-                                    cx.notify();
-                                }))
+                                .when(!available, |el| el.opacity(0.38).cursor_default())
+                                .when(available, |el| {
+                                    el.on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_connected(pid);
+                                        cx.notify();
+                                    }))
+                                })
                             })),
                     )
                     .child(
@@ -1771,6 +1779,7 @@ fn probe_provider(pid: &str) -> (bool, SharedString) {
         "anthropic" => probe_cli_or_env("claude", "ANTHROPIC_API_KEY", "Claude CLI"),
         "openai" => probe_cli_or_env("codex", "OPENAI_API_KEY", "Codex CLI"),
         "gemini" => probe_cli_or_env("gemini", "GEMINI_API_KEY", "Gemini CLI"),
+        "coderabbit" => probe_cli_or_env("coderabbit", "CODERABBIT_API_KEY", "CodeRabbit CLI"),
         "ollama" => {
             let addr: SocketAddr = "127.0.0.1:11434".parse().unwrap();
             if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {

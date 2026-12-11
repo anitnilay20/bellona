@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
-    ai_discover_workspace_domains_sync, discover_workspace_domains,
+    ai_discover_workspace_domains_sync, discover_workspace_domains, restyle_svg_with_ai_sync,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -130,6 +130,8 @@ pub struct OnboardingView {
     role_worker_name: String,
     svg_paths: RoleSvgPaths,
     svg_restyled: [bool; 3],
+    svg_restyling: Option<usize>,
+    svg_restyle_note: Option<SharedString>,
 
     pulse_phase: f32,
     last_tick: Instant,
@@ -276,6 +278,8 @@ impl OnboardingView {
             role_worker_name: "Worker".into(),
             svg_paths: RoleSvgPaths::default(),
             svg_restyled: [false, false, false],
+            svg_restyling: None,
+            svg_restyle_note: None,
             pulse_phase: 0.0,
             last_tick: Instant::now(),
             _subscriptions: vec![sub_orch, sub_coord, sub_worker],
@@ -459,10 +463,60 @@ impl OnboardingView {
                         1 => view.svg_paths.coordinator = Some(path),
                         _ => view.svg_paths.worker = Some(path),
                     }
-                    view.svg_restyled[role_idx] = true;
+                    view.svg_restyled[role_idx] = false;
+                    view.svg_restyle_note = None;
                     cx.notify();
                 });
             }
+        })
+        .detach();
+    }
+
+    fn restyle_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
+        let src_path = match role_idx {
+            0 => self.svg_paths.orchestrator.clone(),
+            1 => self.svg_paths.coordinator.clone(),
+            _ => self.svg_paths.worker.clone(),
+        };
+        let Some(src) = src_path else { return };
+        let (role_key, role_name) = match role_idx {
+            0 => ("orchestrator", self.role_orch_name.clone()),
+            1 => ("coordinator", self.role_coord_name.clone()),
+            _ => ("worker", self.role_worker_name.clone()),
+        };
+        let prov = self.initial_provider;
+        let path_str = self.project_path_input.read(cx).value().to_string();
+        let out_dir = PathBuf::from(path_str.trim()).join(".bellona").join("icons");
+
+        self.svg_restyling = Some(role_idx);
+        self.svg_restyle_note = Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
+
+        let role_name_for_task = role_name.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    restyle_svg_with_ai_sync(&src, role_key, &role_name_for_task, prov, &out_dir)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.svg_restyling = None;
+                match res {
+                    Ok(dest) => {
+                        match role_idx {
+                            0 => view.svg_paths.orchestrator = Some(dest),
+                            1 => view.svg_paths.coordinator = Some(dest),
+                            _ => view.svg_paths.worker = Some(dest),
+                        }
+                        view.svg_restyled[role_idx] = true;
+                        view.svg_restyle_note = Some(format!("Restyled {role_name} SVG via {} ✓", provider_short(prov)).into());
+                    }
+                    Err(e) => {
+                        view.svg_restyle_note = Some(format!("Restyle failed: {e}").into());
+                    }
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -1148,7 +1202,14 @@ impl OnboardingView {
                                                     .items_center()
                                                     .justify_center()
                                                     .text_color(colors::signal_amber())
-                                                    .child(icon),
+                                                    .child(match svg_path {
+                                                        Some(p) => svg()
+                                                            .external_path(p.display().to_string())
+                                                            .size(px(22.0))
+                                                            .text_color(colors::signal_amber())
+                                                            .into_any_element(),
+                                                        None => icon.into_any_element(),
+                                                    }),
                                             )
                                             .child(div().flex_1().min_w_0().child(Input::new(input_ent)))
                                             .child(
@@ -1156,7 +1217,7 @@ impl OnboardingView {
                                                     .id(("upload-svg", idx))
                                                     .flex_shrink_0()
                                                     .cursor_pointer()
-                                                    .px(px(12.0))
+                                                    .px(px(10.0))
                                                     .py(px(7.0))
                                                     .rounded(radius::CONTROL)
                                                     .bg(colors::bg_card())
@@ -1165,14 +1226,44 @@ impl OnboardingView {
                                                     .text_xs()
                                                     .text_color(colors::text_primary())
                                                     .hover(|s| s.bg(colors::bg_hover()))
-                                                    .child(if restyled { "Restyled ✓" } else { "Upload .svg" })
+                                                    .child(if svg_path.is_some() { "Replace .svg" } else { "Upload .svg" })
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         this.pick_svg_for_role(idx, cx);
                                                     })),
-                                            ),
+                                            )
+                                            .when(svg_path.is_some(), |this| {
+                                                let busy = self.svg_restyling == Some(idx);
+                                                this.child(
+                                                    div()
+                                                        .id(("restyle-svg", idx))
+                                                        .flex_shrink_0()
+                                                        .cursor_pointer()
+                                                        .px(px(10.0))
+                                                        .py(px(7.0))
+                                                        .rounded(radius::CONTROL)
+                                                        .bg(if restyled { colors::signal_green_bg() } else { colors::text_primary() })
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(if restyled { colors::signal_green() } else { colors::bg_frame() })
+                                                        .child(if busy {
+                                                            "Restyling..."
+                                                        } else if restyled {
+                                                            "Restyled ✓"
+                                                        } else {
+                                                            "Restyle AI"
+                                                        })
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.restyle_svg_for_role(idx, cx);
+                                                            cx.notify();
+                                                        })),
+                                                )
+                                            }),
                                     )
                             })),
-                    ),
+                    )
+                    .when_some(self.svg_restyle_note.clone(), |this, note| {
+                        this.child(div().text_xs().text_color(colors::text_muted()).child(note))
+                    }),
             )
     }
 
@@ -1262,6 +1353,16 @@ impl OnboardingView {
         let orch_label = self.role_orch_name.clone();
         let worker_label = self.role_worker_name.clone();
         let plate_fill = colors::bg_elevated();
+        let orch_svg = self.svg_paths.orchestrator.clone();
+        let coord_svg = self.svg_paths.coordinator.clone();
+        let worker_svg = self.svg_paths.worker.clone();
+        let pluralize = |s: &str| -> String {
+            if s.ends_with('s') || s.ends_with('S') {
+                s.to_string()
+            } else {
+                format!("{s}s")
+            }
+        };
 
         v_flex()
             .flex_1()
@@ -1286,12 +1387,12 @@ impl OnboardingView {
                             .items_center()
                             .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(colors::signal_green()))
                             .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(format!(
-                                "Live Preview · {} ({} {}s · {} {}s)",
+                                "Live Preview · {} ({} {} · {} {})",
                                 self.role_orch_name,
                                 coord_count,
-                                self.role_coord_name,
+                                pluralize(&self.role_coord_name),
                                 if show_workers { total_workers } else { 0 },
-                                self.role_worker_name
+                                pluralize(&self.role_worker_name)
                             ))),
                     )
                     .when(self.compression_enabled && step_idx >= 3, |this| {
@@ -1330,8 +1431,8 @@ impl OnboardingView {
                                     for (i, (_, accent, w_count)) in coords.iter().enumerate() {
                                         let row = i / cols;
                                         let col = i % cols;
-                                        let spread = (w * 0.28).min(170.0);
-                                        let stagger = if row % 2 == 1 { 24.0 } else { -24.0 };
+                                        let spread = 155.0_f32;
+                                        let stagger = if row % 2 == 1 { 22.0 } else { -22.0 };
                                         let cx = root_x + (col as f32 - (cols as f32 - 1.0) * 0.5) * spread + stagger;
                                         let cy = oy + 185.0 + (row as f32) * 125.0;
 
@@ -1384,11 +1485,105 @@ impl OnboardingView {
                         )
                         .size_full(),
                     )
-                    // Text label overlays for Root + Coordinators
+                    // Unit SVG / Icon overlays for Root, Coordinators, and Workers
                     .child(
                         div()
                             .absolute()
-                            .top(px(56.0))
+                            .top(px(50.0))
+                            .left(relative(0.5))
+                            .ml(px(-12.0))
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(match orch_svg.as_ref() {
+                                Some(p) => svg()
+                                    .external_path(p.display().to_string())
+                                    .size(px(22.0))
+                                    .text_color(root_accent)
+                                    .into_any_element(),
+                                None => div()
+                                    .text_size(px(16.0))
+                                    .text_color(root_accent)
+                                    .child(IconName::Sparkles)
+                                    .into_any_element(),
+                            }),
+                    )
+                    .when(show_domains && !preview_coords.is_empty(), |this| {
+                        let cols = preview_coords.len().clamp(1, 3);
+                        let mut el = this;
+                        for (i, (_, accent, w_count)) in preview_coords.iter().enumerate() {
+                            let row = i / cols;
+                            let col = i % cols;
+                            let stagger = if row % 2 == 1 { 22.0 } else { -22.0 };
+                            let offset_x = (col as f32 - (cols as f32 - 1.0) * 0.5) * 155.0 + stagger;
+                            let cy = 185.0 + (row as f32) * 125.0;
+                            let col_accent = *accent;
+
+                            el = el.child(
+                                div()
+                                    .absolute()
+                                    .top(px(cy - 11.0))
+                                    .left(relative(0.5))
+                                    .ml(px(offset_x - 10.0))
+                                    .w(px(20.0))
+                                    .h(px(20.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(match coord_svg.as_ref() {
+                                        Some(p) => svg()
+                                            .external_path(p.display().to_string())
+                                            .size(px(18.0))
+                                            .text_color(col_accent)
+                                            .into_any_element(),
+                                        None => div()
+                                            .text_size(px(13.0))
+                                            .text_color(col_accent)
+                                            .child(IconName::ShieldCheck)
+                                            .into_any_element(),
+                                    }),
+                            );
+
+                            if show_workers {
+                                for wi in 0..*w_count {
+                                    let w_off_x = offset_x + (wi as f32 - (*w_count as f32 - 1.0) * 0.5) * 44.0;
+                                    let wy = cy + 52.0;
+                                    el = el.child(
+                                        div()
+                                            .absolute()
+                                            .top(px(wy - 7.0))
+                                            .left(relative(0.5))
+                                            .ml(px(w_off_x - 7.0))
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(match worker_svg.as_ref() {
+                                                Some(p) => svg()
+                                                    .external_path(p.display().to_string())
+                                                    .size(px(13.0))
+                                                    .text_color(col_accent)
+                                                    .into_any_element(),
+                                                None => div()
+                                                    .text_size(px(10.0))
+                                                    .text_color(col_accent)
+                                                    .child(IconName::Bot)
+                                                    .into_any_element(),
+                                            }),
+                                    );
+                                }
+                            }
+                        }
+                        el
+                    })
+                    // Text label overlay for Root
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(84.0))
                             .left(px(0.0))
                             .right(px(0.0))
                             .flex()

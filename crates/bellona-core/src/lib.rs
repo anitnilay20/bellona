@@ -18,7 +18,10 @@ pub use broker::{
     WorkerRunOutcome,
 };
 pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
-pub use config::{ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule, store_provider_api_key};
+pub use config::{
+    ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule, restyle_svg_with_ai_sync,
+    store_provider_api_key,
+};
 pub use discovery::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, OUTPUT_SCHEMA_INSTRUCTION,
     ai_discover_workspace_domains_sync, discover_workspace_domains,

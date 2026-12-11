@@ -1,6 +1,7 @@
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::Command as StdCommand;
 
 use crate::discovery::DiscoveredDomain;
 
@@ -89,6 +90,63 @@ pub fn store_provider_api_key(provider: &str, api_key: &str) -> Result<()> {
     let entry = keyring::Entry::new("bellona", account)?;
     entry.set_password(api_key)?;
     Ok(())
+}
+
+/// Sends an uploaded `.svg` icon to the user's connected AI provider to restyle
+/// into a clean 64x64 2.5D command-map token, saving the result under `out_dir`.
+pub fn restyle_svg_with_ai_sync(
+    svg_path: &Path,
+    role_key: &str,
+    role_name: &str,
+    provider: &str,
+    out_dir: &Path,
+) -> Result<PathBuf> {
+    let raw_svg = std::fs::read_to_string(svg_path)?;
+    let prompt = format!(
+        "Restyle this SVG icon for a 2.5D dark tactical command-map unit representing '{role_name}'. \
+         Use viewBox=\"0 0 64 64\", clean bold geometric silhouette, crisp 2px strokes, and high-contrast \
+         dark/amber/steel styling. Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
+    );
+
+    let path_env = format!(
+        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
+        std::env::var("HOME").unwrap_or_default(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let (bin, args): (&str, Vec<&str>) = match provider {
+        "anthropic" => ("claude", vec!["-p", &prompt, "--output-format", "text"]),
+        "openai" => ("codex", vec!["exec", &prompt]),
+        "gemini" => ("gemini", vec!["-p", &prompt]),
+        "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
+        _ => return Err(anyhow!("Unsupported provider for SVG restyling: {provider}")),
+    };
+
+    let out = StdCommand::new(bin)
+        .args(&args)
+        .env("PATH", path_env)
+        .output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{bin} exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let start = stdout
+        .find("<svg")
+        .ok_or_else(|| anyhow!("AI response did not contain <svg>"))?;
+    let end = stdout
+        .rfind("</svg>")
+        .ok_or_else(|| anyhow!("AI response did not contain </svg>"))?;
+    let cleaned = &stdout[start..end + "</svg>".len()];
+
+    std::fs::create_dir_all(out_dir)?;
+    let dest = out_dir.join(format!("{role_key}_restyled.svg"));
+    std::fs::write(&dest, cleaned)?;
+    Ok(dest)
 }
 
 #[cfg(test)]

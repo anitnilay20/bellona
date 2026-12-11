@@ -704,10 +704,10 @@ pub fn render_minimap(orch: &OrchestratorState) -> impl IntoElement {
     let vis_x_world = -orch.cam_x / orch.cam_scale;
     let vis_y_world = -orch.cam_y / orch.cam_scale;
 
-    let vp_x = ((vis_x_world / world_w) * map_w).clamp(2.0, map_w - 18.0);
-    let vp_y = ((vis_y_world / world_h) * map_h).clamp(2.0, map_h - 14.0);
-    let vp_w = ((vis_w_world / world_w) * map_w).clamp(16.0, map_w - vp_x - 2.0);
-    let vp_h = ((vis_h_world / world_h) * map_h).clamp(14.0, map_h - vp_y - 2.0);
+    let vp_x = ((vis_x_world / world_w) * map_w).clamp(2.0, (map_w - 18.0).max(2.0));
+    let vp_y = ((vis_y_world / world_h) * map_h).clamp(2.0, (map_h - 16.0).max(2.0));
+    let vp_w = ((vis_w_world / world_w) * map_w).clamp(16.0, (map_w - vp_x - 2.0).max(16.0));
+    let vp_h = ((vis_h_world / world_h) * map_h).clamp(14.0, (map_h - vp_y - 2.0).max(14.0));
 
     let cluster_dots: Vec<(f32, f32, Rgba)> = orch
         .clusters

@@ -114,7 +114,8 @@ pub struct OnboardingView {
 
     routing_rules: Vec<RoutingRule>,
     rule_input: Entity<InputState>,
-    new_rule_provider: &'static str,
+    new_rule_provider: String,
+    rule_provider_dropdown_open: bool,
 
     compression_enabled: bool,
     seatbelt_enabled: bool,
@@ -261,7 +262,8 @@ impl OnboardingView {
                 },
             ],
             rule_input,
-            new_rule_provider: "anthropic",
+            new_rule_provider: "anthropic".into(),
+            rule_provider_dropdown_open: false,
             compression_enabled: true,
             seatbelt_enabled: true,
             cow_enabled: true,
@@ -380,6 +382,13 @@ impl OnboardingView {
         }
         if let Some(pos) = self.connected.iter().position(|p| p == id) {
             self.connected.remove(pos);
+            if self.new_rule_provider == id {
+                self.new_rule_provider = self
+                    .connected
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| self.initial_provider.to_string());
+            }
         } else {
             self.connected.push(id.to_string());
         }
@@ -880,27 +889,70 @@ impl OnboardingView {
                             .child(div().flex_1().child(Input::new(&self.rule_input)))
                             .child(
                                 div()
-                                    .id("cycle-rule-prov")
-                                    .cursor_pointer()
-                                    .px(px(10.0))
-                                    .py(px(8.0))
-                                    .rounded(radius::CONTROL)
-                                    .bg(colors::bg_base())
-                                    .border_1()
-                                    .border_color(colors::border_card())
-                                    .text_xs()
-                                    .text_color(colors::text_primary())
-                                    .child(provider_short(self.new_rule_provider))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.new_rule_provider = match this.new_rule_provider {
-                                            "anthropic" => "openai",
-                                            "openai" => "coderabbit",
-                                            "coderabbit" => "gemini",
-                                            "gemini" => "ollama",
-                                            _ => "anthropic",
-                                        };
-                                        cx.notify();
-                                    })),
+                                    .relative()
+                                    .child(
+                                        h_flex()
+                                            .id("rule-prov-dropdown")
+                                            .cursor_pointer()
+                                            .gap(px(6.0))
+                                            .items_center()
+                                            .px(px(10.0))
+                                            .py(px(8.0))
+                                            .rounded(radius::CONTROL)
+                                            .bg(colors::bg_base())
+                                            .border_1()
+                                            .border_color(if self.rule_provider_dropdown_open {
+                                                colors::text_primary()
+                                            } else {
+                                                colors::border_card()
+                                            })
+                                            .text_xs()
+                                            .text_color(colors::text_primary())
+                                            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&self.new_rule_provider)))
+                                            .child(provider_short(&self.new_rule_provider))
+                                            .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ChevronDown))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.rule_provider_dropdown_open = !this.rule_provider_dropdown_open;
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .when(self.rule_provider_dropdown_open, |this| {
+                                        this.child(
+                                            v_flex()
+                                                .absolute()
+                                                .bottom(px(38.0))
+                                                .right(px(0.0))
+                                                .min_w(px(150.0))
+                                                .p(px(4.0))
+                                                .gap(px(2.0))
+                                                .rounded(radius::CONTROL)
+                                                .bg(colors::bg_elevated())
+                                                .border_1()
+                                                .border_color(colors::border_card())
+                                                .shadow_lg()
+                                                .children(self.connected.iter().enumerate().map(|(idx, pid)| {
+                                                    let pid_owned = pid.clone();
+                                                    let active = self.new_rule_provider == *pid;
+                                                    h_flex()
+                                                        .id(("rule-prov-opt", idx))
+                                                        .cursor_pointer()
+                                                        .gap(px(8.0))
+                                                        .items_center()
+                                                        .px(px(10.0))
+                                                        .py(px(6.0))
+                                                        .rounded(radius::PILL)
+                                                        .when(active, |el| el.bg(colors::bg_card()))
+                                                        .hover(|s| s.bg(colors::bg_hover()))
+                                                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(pid)))
+                                                        .child(div().text_xs().text_color(colors::text_primary()).child(provider_short(pid)))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.new_rule_provider = pid_owned.clone();
+                                                            this.rule_provider_dropdown_open = false;
+                                                            cx.notify();
+                                                        }))
+                                                })),
+                                        )
+                                    }),
                             )
                             .child(
                                 div()
@@ -917,15 +969,13 @@ impl OnboardingView {
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let txt = this.rule_input.read(cx).value().to_string();
                                         if !txt.trim().is_empty() {
-                                            if !this.connected.iter().any(|p| p == this.new_rule_provider) {
-                                                this.connected.push(this.new_rule_provider.to_string());
-                                            }
                                             this.routing_rules.push(RoutingRule {
                                                 tag: "Custom".into(),
                                                 instruction: txt.trim().to_string(),
-                                                provider: this.new_rule_provider.into(),
+                                                provider: this.new_rule_provider.clone(),
                                             });
                                             this.rule_input.update(cx, |st, cx| st.set_value("", window, cx));
+                                            this.rule_provider_dropdown_open = false;
                                             cx.notify();
                                         }
                                     })),

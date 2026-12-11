@@ -240,7 +240,7 @@ impl OrchestratorState {
         let clusters = Self::layout_clusters(domains);
         Self {
             root_x: 680.0,
-            root_y: 95.0,
+            root_y: 440.0,
             root_avatar: UnitAvatar::Crown,
             clusters,
             expanded_cluster: None,
@@ -248,8 +248,8 @@ impl OrchestratorState {
             hover_progress: 0.0,
             pulse_phase: 0.0,
             last_tick: Instant::now(),
-            cam_x: 110.0,
-            cam_y: 18.0,
+            cam_x: 100.0,
+            cam_y: 40.0,
             cam_scale: 0.72,
             zoom_label: "72%".into(),
             drag: None,
@@ -263,15 +263,27 @@ impl OrchestratorState {
     }
 
     fn cluster_coords(idx: usize, total: usize) -> (f32, f32) {
-        let cols = total.clamp(1, 5);
-        let row = idx / cols;
-        let col = idx % cols;
-        let stagger = if row % 2 == 1 { 42.0 } else { -42.0 };
-        let total_w = ((cols - 1) as f32) * 245.0;
-        let start_x = 680.0 - total_w * 0.5;
-        let x = start_x + (col as f32) * 245.0 + stagger;
-        let y = 260.0 + (row as f32) * 165.0;
-        (x, y)
+        let center_x = 680.0_f32;
+        let center_y = 440.0_f32;
+        // Arrange Coordinators in concentric radial orbits around the centered Orchestrator.
+        let mut ring = 0usize;
+        let mut start = 0usize;
+        loop {
+            let cap = 8 + ring * 8;
+            if idx < start + cap {
+                let in_ring = idx - start;
+                let count_in_ring = (total - start).min(cap).max(1);
+                let angle = (in_ring as f32 / count_in_ring as f32) * std::f32::consts::TAU
+                    - std::f32::consts::FRAC_PI_2
+                    + (ring as f32) * 0.22;
+                let base_r = 250.0 + (ring as f32) * 185.0;
+                let x = center_x + angle.cos() * base_r * 1.28;
+                let y = center_y + angle.sin() * base_r * 0.86;
+                return (x, y);
+            }
+            start += cap;
+            ring += 1;
+        }
     }
 
     fn layout_clusters(domains: &[DiscoveredDomain]) -> Vec<CoordinatorCluster> {
@@ -382,7 +394,7 @@ impl OrchestratorState {
 
     pub fn auto_align(&mut self) -> u64 {
         self.root_x = 680.0;
-        self.root_y = 95.0;
+        self.root_y = 440.0;
         let total = self.clusters.len();
         for (i, c) in self.clusters.iter_mut().enumerate() {
             let (x, y) = Self::cluster_coords(i, total);
@@ -394,7 +406,7 @@ impl OrchestratorState {
     }
 
     pub fn reset_camera(&mut self) -> u64 {
-        self.start_anim(110.0, 18.0, 0.72, 260.0)
+        self.start_anim(100.0, 40.0, 0.72, 260.0)
     }
 
     pub fn semantic_zoom_to(&mut self, idx: usize) -> u64 {

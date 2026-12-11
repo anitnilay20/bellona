@@ -653,7 +653,8 @@ impl Render for OrchestratorView {
         for (i, c) in self.orch.clusters.iter().enumerate() {
             let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
             let is_exp = self.orch.expanded_cluster == Some(i);
-            let dimmed = self.orch.expanded_cluster.is_some() && !is_exp;
+            let is_inactive = c.worker_indices.is_empty();
+            let dimmed = (self.orch.expanded_cluster.is_some() && !is_exp) || (is_inactive && !is_exp);
             cmd_edges.push((dx, dy, cx_s, cy_s, c.accent, dimmed));
             if self.orch.is_visible(cx_s, cy_s, 140.0) {
                 let is_hov = self.orch.hovered == Some(HoveredUnit::Coordinator(i));
@@ -802,40 +803,29 @@ impl Render for OrchestratorView {
                         let oy: f32 = bounds.origin.y.into();
 
                         for (idx_e, (x1, y1, x2, y2, accent, dimmed)) in cmd_edges.iter().enumerate() {
-                            let mut pb = PathBuilder::stroke(px(1.6));
+                            let mut pb = PathBuilder::stroke(if *dimmed { px(1.0) } else { px(1.6) });
                             let sx = ox + *x1;
                             let sy = oy + *y1;
                             let ex = ox + *x2;
                             let ey = oy + *y2;
-                            let mid_y = (sy + ey) * 0.5;
                             pb.move_to(point(px(sx), px(sy)));
-                            pb.cubic_bezier_to(
-                                point(px(ex), px(ey)),
-                                point(px(sx), px(mid_y)),
-                                point(px(ex), px(mid_y)),
-                            );
+                            pb.line_to(point(px(ex), px(ey)));
                             if let Ok(path) = pb.build() {
                                 let col: Hsla = if *dimmed {
-                                    hsla(0.0, 0.0, 1.0, 0.10)
+                                    hsla(0.0, 0.0, 1.0, 0.06)
                                 } else {
                                     let mut h: Hsla = (*accent).into();
-                                    h.a = 0.42;
+                                    h.a = 0.45;
                                     h
                                 };
                                 window.paint_path(path, col);
                             }
 
+                            // Only animate bidirectional particles on active Coordinator edges
                             if !*dimmed {
                                 let t_dn = (pulse_t + (idx_e as f32) * 0.19) % 1.0;
-                                let u = 1.0 - t_dn;
-                                let px_dn = u * u * u * sx
-                                    + 3.0 * u * u * t_dn * sx
-                                    + 3.0 * u * t_dn * t_dn * ex
-                                    + t_dn * t_dn * t_dn * ex;
-                                let py_dn = u * u * u * sy
-                                    + 3.0 * u * u * t_dn * mid_y
-                                    + 3.0 * u * t_dn * t_dn * mid_y
-                                    + t_dn * t_dn * t_dn * ey;
+                                let px_dn = sx + (ex - sx) * t_dn;
+                                let py_dn = sy + (ey - sy) * t_dn;
                                 let mut glow: Hsla = (*accent).into();
                                 glow.a = 0.92;
                                 window.paint_quad(fill(
@@ -847,15 +837,8 @@ impl Render for OrchestratorView {
                                 ));
 
                                 let t_up = 1.0 - ((pulse_t + 0.5 + (idx_e as f32) * 0.19) % 1.0);
-                                let v = 1.0 - t_up;
-                                let px_up = v * v * v * sx
-                                    + 3.0 * v * v * t_up * sx
-                                    + 3.0 * v * t_up * t_up * ex
-                                    + t_up * t_up * t_up * ex;
-                                let py_up = v * v * v * sy
-                                    + 3.0 * v * v * t_up * mid_y
-                                    + 3.0 * v * t_up * t_up * mid_y
-                                    + t_up * t_up * t_up * ey;
+                                let px_up = sx + (ex - sx) * t_up;
+                                let py_up = sy + (ey - sy) * t_up;
                                 window.paint_quad(fill(
                                     Bounds::new(
                                         point(px(px_up - 2.5), px(py_up - 2.5)),
@@ -1010,7 +993,8 @@ impl Render for OrchestratorView {
                 let c = &self.orch.clusters[c_idx];
                 let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
                 let is_exp = self.orch.expanded_cluster == Some(c_idx);
-                let dimmed = self.orch.expanded_cluster.is_some() && !is_exp;
+                let is_inactive = c.worker_indices.is_empty();
+                let dimmed = (self.orch.expanded_cluster.is_some() && !is_exp) || (is_inactive && !is_exp);
                 let is_hov = self.orch.hovered == Some(HoveredUnit::Coordinator(c_idx));
                 let orig_x = c.x;
                 let orig_y = c.y;

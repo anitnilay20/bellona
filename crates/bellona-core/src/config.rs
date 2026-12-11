@@ -149,6 +149,51 @@ pub fn restyle_svg_with_ai_sync(
     Ok(dest)
 }
 
+/// Uses the connected AI provider to propose tailored `RoutingRule` suggestions
+/// for the scanned repository domains and connected providers.
+pub fn generate_rule_suggestions_sync(
+    provider: &str,
+    connected: &[String],
+    domains: &[String],
+) -> Vec<RoutingRule> {
+    let prompt = format!(
+        "Given these connected AI providers: {:?}\nAnd these repository domains: {:?}\n\
+         Propose 4 concise, practical routing rules assigning different kinds of tasks \
+         (e.g. UI, deep architecture, backend, tests/review) across ONLY the connected providers.\n\
+         Return ONLY a raw JSON array: [{{\"tag\":\"Short Tag\",\"instruction\":\"Clear routing rule\",\"provider\":\"provider_id\"}}].",
+        connected, domains
+    );
+
+    let path_env = format!(
+        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
+        std::env::var("HOME").unwrap_or_default(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let (bin, args): (&str, Vec<&str>) = match provider {
+        "anthropic" => ("claude", vec!["-p", &prompt, "--output-format", "text"]),
+        "openai" => ("codex", vec!["exec", &prompt]),
+        "gemini" => ("gemini", vec!["-p", &prompt]),
+        "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
+        _ => return Vec::new(),
+    };
+
+    if let Ok(out) = StdCommand::new(bin).args(&args).env("PATH", path_env).output()
+        && out.status.success()
+    {
+        let raw = String::from_utf8_lossy(&out.stdout);
+        if let (Some(s), Some(e)) = (raw.find('['), raw.rfind(']'))
+            && let Ok(parsed) = serde_json::from_str::<Vec<RoutingRule>>(&raw[s..=e])
+        {
+            return parsed
+                .into_iter()
+                .filter(|r| connected.iter().any(|c| c == &r.provider))
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

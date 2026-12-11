@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
-    ai_discover_workspace_domains_sync, discover_workspace_domains, restyle_svg_with_ai_sync,
+    ai_discover_workspace_domains_sync, discover_workspace_domains, generate_rule_suggestions_sync,
+    restyle_svg_with_ai_sync,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -113,6 +114,8 @@ pub struct OnboardingView {
     scan_status: SharedString,
 
     routing_rules: Vec<RoutingRule>,
+    suggested_rules: Vec<RoutingRule>,
+    suggesting_rules: bool,
     rule_input: Entity<InputState>,
     new_rule_provider: String,
     rule_provider_dropdown_open: bool,
@@ -246,10 +249,11 @@ impl OnboardingView {
             show_prompt_editor: false,
             domains: initial_domains,
             scan_status,
-            routing_rules: vec![
+            routing_rules: Vec::new(),
+            suggested_rules: vec![
                 RoutingRule {
                     tag: "UI & Layout".into(),
-                    instruction: "All UI-only tasks (GPUI components, styling, animations) -> Claude".into(),
+                    instruction: "All UI-only tasks (components, styling, animations) -> Claude".into(),
                     provider: "anthropic".into(),
                 },
                 RoutingRule {
@@ -258,11 +262,12 @@ impl OnboardingView {
                     provider: "openai".into(),
                 },
                 RoutingRule {
-                    tag: "Quick & Review".into(),
+                    tag: "Easy / Review".into(),
                     instruction: "Easy tasks, boilerplate & PR review gates -> CodeRabbit".into(),
                     provider: "coderabbit".into(),
                 },
             ],
+            suggesting_rules: false,
             rule_input,
             new_rule_provider: "anthropic".into(),
             rule_provider_dropdown_open: false,
@@ -828,12 +833,51 @@ impl OnboardingView {
             )
     }
 
+    fn suggest_rules_with_ai(&mut self, cx: &mut Context<Self>) {
+        if self.suggesting_rules {
+            return;
+        }
+        self.suggesting_rules = true;
+        let prov = self.initial_provider;
+        let connected = self.connected.clone();
+        let domain_list: Vec<String> = self
+            .domains
+            .iter()
+            .take(25)
+            .map(|d| format!("{} ({})", d.name, d.glob_scope))
+            .collect();
+
+        cx.spawn(async move |this, cx| {
+            let generated = cx
+                .background_executor()
+                .spawn(async move { generate_rule_suggestions_sync(prov, &connected, &domain_list) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                view.suggesting_rules = false;
+                if !generated.is_empty() {
+                    view.suggested_rules = generated;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn render_step_3(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let presets = [
-            ("UI Only", "All UI-only tasks (components, styling, animations) -> Claude", "anthropic"),
-            ("Deep Thinking", "Complex architecture, concurrency & state -> Codex", "openai"),
-            ("Easy / Review", "Easy tasks, boilerplate & PR review gates -> CodeRabbit", "coderabbit"),
-        ];
+        let available_suggestions: Vec<(usize, RoutingRule)> = self
+            .suggested_rules
+            .iter()
+            .enumerate()
+            .filter(|(_, sug)| {
+                let is_conn = self.connected.iter().any(|c| c == &sug.provider);
+                let already_added = self
+                    .routing_rules
+                    .iter()
+                    .any(|r| r.instruction == sug.instruction);
+                is_conn && !already_added
+            })
+            .map(|(i, s)| (i, s.clone()))
+            .collect();
 
         SquircleCard::new()
             .padding(px(18.0))
@@ -876,8 +920,38 @@ impl OnboardingView {
                     .child(
                         h_flex()
                             .flex_wrap()
+                            .items_center()
                             .gap(px(6.0))
-                            .children(presets.into_iter().enumerate().map(|(idx, (tag, text, prov))| {
+                            .child(
+                                div()
+                                    .id("ai-suggest-rules")
+                                    .cursor_pointer()
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(radius::PILL)
+                                    .bg(colors::bg_elevated())
+                                    .border_1()
+                                    .border_color(colors::border_card())
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors::signal_amber())
+                                    .child(IconName::Sparkles)
+                                    .child(if self.suggesting_rules {
+                                        "Suggesting..."
+                                    } else {
+                                        "Suggest with AI"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.suggest_rules_with_ai(cx);
+                                        cx.notify();
+                                    })),
+                            )
+                            .children(available_suggestions.into_iter().map(|(idx, sug)| {
+                                let tag = sug.tag.clone();
+                                let prov_short = provider_short(&sug.provider);
                                 div()
                                     .id(("preset-rule", idx))
                                     .cursor_pointer()
@@ -890,22 +964,24 @@ impl OnboardingView {
                                     .text_size(px(11.0))
                                     .text_color(colors::text_secondary())
                                     .hover(|s| s.border_color(colors::border_card()).text_color(colors::text_primary()))
-                                    .child(format!("+ {tag} → {}", provider_short(prov)))
+                                    .child(format!("+ {tag} → {prov_short}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.connected.iter().any(|p| p == prov) {
-                                            this.connected.push(prov.to_string());
+                                        if !this
+                                            .routing_rules
+                                            .iter()
+                                            .any(|r| r.instruction == sug.instruction)
+                                        {
+                                            this.routing_rules.push(sug.clone());
+                                            cx.notify();
                                         }
-                                        this.routing_rules.push(RoutingRule {
-                                            tag: tag.into(),
-                                            instruction: text.into(),
-                                            provider: prov.into(),
-                                        });
-                                        cx.notify();
                                     }))
                             })),
                     )
                     .child(
                         v_flex()
+                            .id("rules-scroll")
+                            .max_h(px(190.0))
+                            .overflow_y_scroll()
                             .gap(px(6.0))
                             .children(self.routing_rules.iter().enumerate().map(|(idx, r)| {
                                 h_flex()

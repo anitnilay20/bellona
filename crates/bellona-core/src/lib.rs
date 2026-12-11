@@ -1,6 +1,7 @@
 pub mod backends;
 pub mod broker;
 pub mod compressor;
+pub mod config;
 pub mod discovery;
 pub mod hierarchy;
 pub mod mcp;
@@ -17,6 +18,7 @@ pub use broker::{
     WorkerRunOutcome,
 };
 pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
+pub use config::{ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule, store_provider_api_key};
 pub use discovery::{DiscoveredDomain, discover_workspace_domains};
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};

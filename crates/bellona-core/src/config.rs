@@ -1,0 +1,134 @@
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+use crate::discovery::DiscoveredDomain;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoutingRule {
+    pub tag: String,
+    pub instruction: String,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoleNames {
+    pub orchestrator: String,
+    pub coordinator: String,
+    pub worker: String,
+}
+
+impl Default for RoleNames {
+    fn default() -> Self {
+        Self {
+            orchestrator: "Orchestrator".into(),
+            coordinator: "Coordinator".into(),
+            worker: "Worker".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RoleSvgPaths {
+    pub orchestrator: Option<PathBuf>,
+    pub coordinator: Option<PathBuf>,
+    pub worker: Option<PathBuf>,
+}
+
+/// Per-project configuration created by the Project Onboarding flow
+/// and persisted at `<repo_root>/.bellona/project.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectConfig {
+    pub project_path: PathBuf,
+    pub initial_provider: String,
+    pub connected_providers: Vec<String>,
+    pub domains: Vec<DiscoveredDomain>,
+    pub routing_rules: Vec<RoutingRule>,
+    pub compression_enabled: bool,
+    pub seatbelt_enabled: bool,
+    pub cow_worktrees_enabled: bool,
+    pub roles: RoleNames,
+    pub custom_svg_paths: RoleSvgPaths,
+}
+
+impl ProjectConfig {
+    pub fn config_path(repo_root: impl AsRef<Path>) -> PathBuf {
+        repo_root.as_ref().join(".bellona").join("project.json")
+    }
+
+    pub fn exists(repo_root: impl AsRef<Path>) -> bool {
+        Self::config_path(repo_root).is_file()
+    }
+
+    pub fn load(repo_root: impl AsRef<Path>) -> Result<Self> {
+        let path = Self::config_path(repo_root);
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn save(&self, repo_root: impl AsRef<Path>) -> Result<()> {
+        let path = Self::config_path(repo_root);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let raw = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, raw)?;
+        Ok(())
+    }
+}
+
+/// Stores a provider API key in the OS Keychain (`bellona` service).
+pub fn store_provider_api_key(provider: &str, api_key: &str) -> Result<()> {
+    let account = match provider {
+        "anthropic" => "anthropic_api_key",
+        "openai" => "openai_api_key",
+        "gemini" => "gemini_api_key",
+        "coderabbit" => "coderabbit_api_key",
+        other => other,
+    };
+    let entry = keyring::Entry::new("bellona", account)?;
+    entry.set_password(api_key)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[test]
+    fn project_config_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("bellona-cfg-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!ProjectConfig::exists(&dir));
+
+        let cfg = ProjectConfig {
+            project_path: dir.clone(),
+            initial_provider: "anthropic".into(),
+            connected_providers: vec!["anthropic".into(), "openai".into()],
+            domains: vec![DiscoveredDomain {
+                id: "core".into(),
+                name: "Core".into(),
+                glob_scope: "crates/core/**".into(),
+                source: "ai-scan".into(),
+            }],
+            routing_rules: vec![RoutingRule {
+                tag: "UI".into(),
+                instruction: "All UI tasks -> Claude".into(),
+                provider: "anthropic".into(),
+            }],
+            compression_enabled: true,
+            seatbelt_enabled: true,
+            cow_worktrees_enabled: true,
+            roles: RoleNames::default(),
+            custom_svg_paths: RoleSvgPaths::default(),
+        };
+
+        cfg.save(&dir).unwrap();
+        assert!(ProjectConfig::exists(&dir));
+        let loaded = ProjectConfig::load(&dir).unwrap();
+        assert_eq!(loaded, cfg);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

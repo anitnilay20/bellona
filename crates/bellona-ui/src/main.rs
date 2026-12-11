@@ -1,11 +1,13 @@
 mod components;
 mod ide;
+mod onboarding;
 mod orchestrator;
+mod theme;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bellona_core::{CoreEngine, WorkerEvent};
+use bellona_core::{CoreEngine, ProjectConfig, WorkerEvent};
 use components::{
     ActionCard, DomainHeader, DotGridCanvas, PillChip, RailButton, SidebarRow, SquircleCard,
     colors, radius,
@@ -16,6 +18,7 @@ use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ide::IdeWorkspace;
+use onboarding::{OnboardingCompletedEvent, OnboardingView};
 use orchestrator::{
     DragMode, HoveredUnit, IsoGridCanvas, OrchestratorState, UnitAvatar, render_iso_plate,
     render_minimap,
@@ -32,6 +35,7 @@ enum RailTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainView {
     Home,
+    Onboarding,
     OrchestratorMap,
     WorkerDetail(usize),
     Ide,
@@ -154,8 +158,10 @@ struct BellonaApp {
     workers: Arc<Vec<WorkerItem>>,
     domains: Vec<DomainGroup>,
     prompt_input: Entity<InputState>,
+    onboarding_view: Entity<OnboardingView>,
     orch_view: Entity<OrchestratorView>,
     ide_view: Entity<IdeWorkspace>,
+    project_config: Option<ProjectConfig>,
     current_fps: u32,
     live_pty_log: Vec<SharedString>,
     live_tokens_saved: Option<u64>,
@@ -202,6 +208,32 @@ impl BellonaApp {
 
         let workers = Arc::new(workers);
         let orch_view = cx.new(|cx| OrchestratorView::new(workers.clone(), &engine.domains, cx));
+        let project_config = ProjectConfig::load(&engine.repo_root).ok();
+        let start_in_onboarding = project_config.is_none();
+        let onboarding_view =
+            cx.new(|cx| OnboardingView::new(engine.repo_root.clone(), window, cx));
+        let ob_sub = cx.subscribe(&onboarding_view, |this, _, ev: &OnboardingCompletedEvent, cx| {
+            this.project_config = Some(ev.0.clone());
+            this.domains = ev
+                .0
+                .domains
+                .iter()
+                .map(|d| DomainGroup {
+                    name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
+                    count_label: "0".into(),
+                    worker_indices: Vec::new(),
+                })
+                .collect();
+            this.expanded_domains = vec![true; this.domains.len()];
+            this.orch_view.update(cx, |view, cx| {
+                view.orch = OrchestratorState::from_domains(&ev.0.domains);
+                cx.notify();
+            });
+            this.active_rail = RailTab::Orchestrator;
+            this.main_view = MainView::OrchestratorMap;
+            cx.notify();
+        });
+
         let ide_view = cx.new(|cx| IdeWorkspace::new(engine.clone(), window, cx));
         let orch_sub = cx.subscribe(&orch_view, |this, _, ev: &OpenWorkerEvent, cx| {
             this.active_rail = RailTab::Orchestrator;
@@ -221,21 +253,27 @@ impl BellonaApp {
             app_icon,
             active_rail: RailTab::Command,
             sidebar_collapsed: false,
-            main_view: MainView::Home,
+            main_view: if start_in_onboarding {
+                MainView::Onboarding
+            } else {
+                MainView::Home
+            },
             detail_tab: DetailTab::Diff,
             expanded_domains: vec![true; domains.len()],
             workers,
             domains,
             prompt_input,
+            onboarding_view,
             orch_view,
             ide_view,
+            project_config,
             current_fps: 60,
             live_pty_log: Vec::new(),
             live_tokens_saved: None,
             live_running: false,
             conflict_resolved: false,
             evidence_approved: false,
-            _subscriptions: vec![sub, orch_sub, fps_sub],
+            _subscriptions: vec![sub, orch_sub, fps_sub, ob_sub],
         }
     }
 
@@ -1822,8 +1860,20 @@ impl Render for BellonaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title_text = match self.main_view {
             MainView::Home => "New Epic".to_string(),
-            MainView::OrchestratorMap => "Orchestrator · bellona/epic/cow-worktrees".to_string(),
-            MainView::WorkerDetail(i) => format!("{} — {}", self.workers[i].code, self.workers[i].domain),
+            MainView::Onboarding => "Project Onboarding".to_string(),
+            MainView::OrchestratorMap => {
+                let role = self
+                    .project_config
+                    .as_ref()
+                    .map(|c| c.roles.orchestrator.as_str())
+                    .unwrap_or("Orchestrator");
+                format!("{role} · bellona/epic/cow-worktrees")
+            }
+            MainView::WorkerDetail(i) => self
+                .workers
+                .get(i)
+                .map(|w| format!("{} — {}", w.code, w.domain))
+                .unwrap_or_else(|| "Worker".to_string()),
             MainView::Ide => "IDE · bellona (main)".to_string(),
         };
 
@@ -1887,7 +1937,44 @@ impl Render for BellonaApp {
                                 h_flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .child(div().text_xs().text_color(colors::text_muted()).child("Orchestrator: claude-opus"))
+                                    .child(
+                                        div()
+                                            .id("theme-cycle-btn")
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(radius::BADGE)
+                                            .bg(colors::bg_card())
+                                            .border_1()
+                                            .border_color(colors::border_subtle())
+                                            .text_size(px(11.0))
+                                            .text_color(colors::text_secondary())
+                                            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
+                                            .child(format!("Theme: {}", theme::active_theme().label()))
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                theme::set_theme(theme::active_theme().next());
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("open-onboarding-btn")
+                                            .cursor_pointer()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(radius::BADGE)
+                                            .bg(colors::bg_card())
+                                            .border_1()
+                                            .border_color(colors::border_subtle())
+                                            .text_size(px(11.0))
+                                            .text_color(colors::text_secondary())
+                                            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
+                                            .child("Setup")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.main_view = MainView::Onboarding;
+                                                cx.notify();
+                                            })),
+                                    )
                                     .child(
                                         div()
                                             .id("quit-bellona-btn")
@@ -1921,9 +2008,12 @@ impl Render for BellonaApp {
                     .pb(px(8.0))
                     .overflow_hidden()
                     .child(self.render_rail(cx))
-                    .when(!self.sidebar_collapsed && self.main_view != MainView::Ide, |this| {
-                        this.child(self.render_sidebar(cx))
-                    })
+                    .when(
+                        !self.sidebar_collapsed
+                            && self.main_view != MainView::Ide
+                            && self.main_view != MainView::Onboarding,
+                        |this| this.child(self.render_sidebar(cx)),
+                    )
                     .child(
                         div()
                             .relative()
@@ -1937,6 +2027,7 @@ impl Render for BellonaApp {
                             .child(DotGridCanvas)
                             .child(match self.main_view {
                                 MainView::Home => self.render_home_view(cx).into_any_element(),
+                                MainView::Onboarding => self.onboarding_view.clone().into_any_element(),
                                 MainView::OrchestratorMap => self.orch_view.clone().into_any_element(),
                                 MainView::WorkerDetail(i) => self.render_worker_detail(i, cx).into_any_element(),
                                 MainView::Ide => self.ide_view.clone().into_any_element(),

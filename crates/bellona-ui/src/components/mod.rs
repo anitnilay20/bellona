@@ -10,7 +10,7 @@ pub use rail_button::RailButton;
 pub use sidebar_row::{DomainHeader, SidebarRow};
 pub use squircle::{DotGridCanvas, IconSquircle, SquircleCard};
 
-use gpui_kit::{Pixels, Rgba, px, rgb};
+use gpui_kit::{Pixels, Rgba, px};
 
 /// Concentric Apple-style squircle corner radii across the Bellona shell.
 pub mod radius {
@@ -23,62 +23,65 @@ pub mod radius {
     pub const BADGE: Pixels = px(6.0);
 }
 
-/// Shared dark neutral surface & semantic signal tokens matching the shell reference.
+/// Shared surface & semantic signal tokens sourced from the active `crate::theme::ThemePalette`.
 pub mod colors {
     use super::*;
 
     pub fn bg_frame() -> Rgba {
-        rgb(0x09090b)
+        crate::theme::palette().bg_frame
     }
     pub fn bg_base() -> Rgba {
-        rgb(0x121215)
+        crate::theme::palette().bg_base
     }
     pub fn bg_sidebar() -> Rgba {
-        rgb(0x141417)
+        crate::theme::palette().bg_sidebar
     }
     pub fn bg_card() -> Rgba {
-        rgb(0x19191d)
+        crate::theme::palette().bg_card
     }
     pub fn bg_elevated() -> Rgba {
-        rgb(0x212127)
+        crate::theme::palette().bg_elevated
     }
     pub fn bg_hover() -> Rgba {
-        rgb(0x1e1e24)
+        crate::theme::palette().bg_hover
     }
     pub fn border_subtle() -> Rgba {
-        rgb(0x222228)
+        crate::theme::palette().border_subtle
     }
     pub fn border_card() -> Rgba {
-        rgb(0x2b2b33)
+        crate::theme::palette().border_card
     }
     pub fn text_primary() -> Rgba {
-        rgb(0xf4f4f5)
+        crate::theme::palette().text_primary
     }
     pub fn text_secondary() -> Rgba {
-        rgb(0xa1a1aa)
+        crate::theme::palette().text_secondary
     }
     pub fn text_muted() -> Rgba {
-        rgb(0x71717a)
+        crate::theme::palette().text_muted
     }
     pub fn text_dim() -> Rgba {
-        rgb(0x52525b)
+        crate::theme::palette().text_dim
     }
     pub fn signal_crimson() -> Rgba {
-        rgb(0xb8405e)
+        crate::theme::palette().signal_crimson
     }
     pub fn signal_crimson_fg() -> Rgba {
-        rgb(0xf43f5e)
+        crate::theme::palette().signal_crimson_fg
     }
     pub fn signal_crimson_bg() -> Rgba {
-        rgb(0x331b22)
+        crate::theme::palette().signal_crimson_bg
     }
     pub fn signal_green() -> Rgba {
-        rgb(0x4ade80)
+        crate::theme::palette().signal_green
     }
     pub fn signal_green_bg() -> Rgba {
-        rgb(0x16291e)
+        crate::theme::palette().signal_green_bg
     }
     pub fn signal_amber() -> Rgba {
-        rgb(0xfbbf24)
+        crate::theme::palette().signal_amber
+    }
+    pub fn accent_blue() -> Rgba {
+        crate::theme::palette().accent_blue
     }
 }

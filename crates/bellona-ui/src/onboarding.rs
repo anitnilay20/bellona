@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
     ai_discover_workspace_domains_streaming, discover_workspace_domains,
-    generate_rule_suggestions_sync, restyle_svg_with_ai_sync,
+    generate_rule_suggestions_streaming, restyle_svg_with_ai_streaming,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -113,8 +113,8 @@ pub struct OnboardingView {
     domains: Vec<DiscoveredDomain>,
     scan_status: SharedString,
     scanning: bool,
-    show_scan_modal: bool,
-    scan_logs: Vec<SharedString>,
+    show_terminal: bool,
+    terminal_logs: Vec<SharedString>,
 
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
@@ -254,8 +254,8 @@ impl OnboardingView {
             domains: initial_domains,
             scan_status,
             scanning: false,
-            show_scan_modal: false,
-            scan_logs: Vec::new(),
+            show_terminal: false,
+            terminal_logs: Vec::new(),
             routing_rules: Vec::new(),
             suggested_rules: vec![
                 RoutingRule {
@@ -411,9 +411,16 @@ impl OnboardingView {
         }
     }
 
+    fn push_terminal_line(&mut self, line: impl Into<SharedString>) {
+        self.terminal_logs.push(line.into());
+        if self.terminal_logs.len() > 400 {
+            self.terminal_logs.remove(0);
+        }
+    }
+
     fn scan_project(&mut self, cx: &mut Context<Self>) {
         if self.scanning {
-            self.show_scan_modal = true;
+            self.show_terminal = true;
             return;
         }
         let path_str = self.project_path_input.read(cx).value().to_string();
@@ -421,8 +428,8 @@ impl OnboardingView {
         let path = PathBuf::from(path_str.trim());
         let prov = self.initial_provider;
         self.scanning = true;
-        self.show_scan_modal = true;
-        self.scan_logs.clear();
+        self.show_terminal = true;
+        self.push_terminal_line(format!("── Scan Project ({}) ──", provider_short(prov)));
         self.scan_status = format!(
             "Scanning {} with {}...",
             path.display(),
@@ -461,10 +468,7 @@ impl OnboardingView {
                             changed = true;
                             match msg {
                                 ScanMsg::Line(l) => {
-                                    view.scan_logs.push(l.into());
-                                    if view.scan_logs.len() > 250 {
-                                        view.scan_logs.remove(0);
-                                    }
+                                    view.push_terminal_line(l);
                                 }
                                 ScanMsg::Done(domains, source) => {
                                     let via = if source.starts_with("ai:") {
@@ -554,34 +558,80 @@ impl OnboardingView {
         let out_dir = PathBuf::from(path_str.trim()).join(".bellona").join("icons");
 
         self.svg_restyling[role_idx] = true;
+        self.show_terminal = true;
+        self.push_terminal_line(format!(
+            "── Restyle {} SVG ({}) ──",
+            role_name,
+            provider_short(prov)
+        ));
         self.svg_restyle_note = Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
 
+        enum RestyleMsg {
+            Line(String),
+            Done(Result<PathBuf, String>),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<RestyleMsg>();
         let role_name_for_task = role_name.clone();
+        std::thread::spawn(move || {
+            let res = restyle_svg_with_ai_streaming(
+                &src,
+                role_key,
+                &role_name_for_task,
+                prov,
+                &out_dir,
+                |line| {
+                    let _ = tx.send(RestyleMsg::Line(line.to_string()));
+                },
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(RestyleMsg::Done(res));
+        });
+
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move {
-                    restyle_svg_with_ai_sync(&src, role_key, &role_name_for_task, prov, &out_dir)
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.svg_restyling[role_idx] = false;
-                match res {
-                    Ok(dest) => {
-                        match role_idx {
-                            0 => view.svg_paths.orchestrator = Some(dest),
-                            1 => view.svg_paths.coordinator = Some(dest),
-                            _ => view.svg_paths.worker = Some(dest),
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let mut finished = false;
+                let alive = this
+                    .update(cx, |view, cx| {
+                        let mut changed = false;
+                        while let Ok(msg) = rx.try_recv() {
+                            changed = true;
+                            match msg {
+                                RestyleMsg::Line(l) => view.push_terminal_line(l),
+                                RestyleMsg::Done(res) => {
+                                    view.svg_restyling[role_idx] = false;
+                                    match res {
+                                        Ok(dest) => {
+                                            match role_idx {
+                                                0 => view.svg_paths.orchestrator = Some(dest),
+                                                1 => view.svg_paths.coordinator = Some(dest),
+                                                _ => view.svg_paths.worker = Some(dest),
+                                            }
+                                            view.svg_restyled[role_idx] = true;
+                                            view.svg_restyle_note = Some(
+                                                format!("Restyled {role_name} SVG via {} ✓", provider_short(prov)).into(),
+                                            );
+                                        }
+                                        Err(e) => {
+                                            view.push_terminal_line(format!("error: {e}"));
+                                            view.svg_restyle_note = Some(format!("Restyle failed: {e}").into());
+                                        }
+                                    }
+                                    finished = true;
+                                }
+                            }
                         }
-                        view.svg_restyled[role_idx] = true;
-                        view.svg_restyle_note = Some(format!("Restyled {role_name} SVG via {} ✓", provider_short(prov)).into());
-                    }
-                    Err(e) => {
-                        view.svg_restyle_note = Some(format!("Restyle failed: {e}").into());
-                    }
+                        if changed {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive || finished {
+                    break;
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
     }
@@ -806,7 +856,7 @@ impl OnboardingView {
                                 h_flex()
                                     .gap(px(6.0))
                                     .items_center()
-                                    .when(!self.scan_logs.is_empty(), |this| {
+                                    .when(!self.terminal_logs.is_empty(), |this| {
                                         this.child(
                                             div()
                                                 .id("open-scan-log-btn")
@@ -821,7 +871,7 @@ impl OnboardingView {
                                                 .text_color(colors::text_secondary())
                                                 .child("View Output")
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.show_scan_modal = true;
+                                                    this.show_terminal = true;
                                                     cx.notify();
                                                 })),
                                         )
@@ -915,11 +965,17 @@ impl OnboardingView {
 
     fn suggest_rules_with_ai(&mut self, cx: &mut Context<Self>) {
         if self.suggesting_rules {
+            self.show_terminal = true;
             return;
         }
         self.suggesting_rules = true;
-        self.suggest_status = Some(format!("Generating suggestions via {}...", provider_short(self.initial_provider)).into());
+        self.show_terminal = true;
         let prov = self.initial_provider;
+        self.push_terminal_line(format!(
+            "── Suggest Routing Rules ({}) ──",
+            provider_short(prov)
+        ));
+        self.suggest_status = Some(format!("Generating suggestions via {}...", provider_short(prov)).into());
         let connected = self.connected.clone();
         let domain_list: Vec<String> = self
             .domains
@@ -928,27 +984,62 @@ impl OnboardingView {
             .map(|d| format!("{} ({})", d.name, d.glob_scope))
             .collect();
 
+        enum SuggestMsg {
+            Line(String),
+            Done(Result<Vec<RoutingRule>, String>),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<SuggestMsg>();
+        std::thread::spawn(move || {
+            let res = generate_rule_suggestions_streaming(prov, &connected, &domain_list, |line| {
+                let _ = tx.send(SuggestMsg::Line(line.to_string()));
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(SuggestMsg::Done(res));
+        });
+
         cx.spawn(async move |this, cx| {
-            let res = cx
-                .background_executor()
-                .spawn(async move { generate_rule_suggestions_sync(prov, &connected, &domain_list) })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                view.suggesting_rules = false;
-                match res {
-                    Ok(generated) if !generated.is_empty() => {
-                        view.suggest_status = Some(format!("Generated {} suggestions ✓", generated.len()).into());
-                        view.suggested_rules = generated;
-                    }
-                    Ok(_) => {
-                        view.suggest_status = Some("AI returned 0 suggestions".into());
-                    }
-                    Err(e) => {
-                        view.suggest_status = Some(format!("Suggest failed: {e}").into());
-                    }
+            loop {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let mut finished = false;
+                let alive = this
+                    .update(cx, |view, cx| {
+                        let mut changed = false;
+                        while let Ok(msg) = rx.try_recv() {
+                            changed = true;
+                            match msg {
+                                SuggestMsg::Line(l) => view.push_terminal_line(l),
+                                SuggestMsg::Done(res) => {
+                                    view.suggesting_rules = false;
+                                    match res {
+                                        Ok(generated) if !generated.is_empty() => {
+                                            view.suggest_status = Some(
+                                                format!("Generated {} suggestions ✓", generated.len()).into(),
+                                            );
+                                            view.suggested_rules = generated;
+                                        }
+                                        Ok(_) => {
+                                            view.suggest_status = Some("AI returned 0 suggestions".into());
+                                        }
+                                        Err(e) => {
+                                            view.push_terminal_line(format!("error: {e}"));
+                                            view.suggest_status = Some(format!("Suggest failed: {e}").into());
+                                        }
+                                    }
+                                    finished = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive || finished {
+                    break;
                 }
-                cx.notify();
-            });
+            }
         })
         .detach();
     }
@@ -1882,7 +1973,36 @@ impl Render for OnboardingView {
                                                 }
                                             })),
                                     )
-                                    .child(div().text_xs().text_color(colors::text_muted()).child(format!("Step {} / 6", idx + 1)))
+                                    .child(
+                                        h_flex()
+                                            .gap(px(10.0))
+                                            .items_center()
+                                            .child(div().text_xs().text_color(colors::text_muted()).child(format!("Step {} / 6", idx + 1)))
+                                            .child(
+                                                div()
+                                                    .id("ob-terminal-toggle")
+                                                    .cursor_pointer()
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(radius::PILL)
+                                                    .bg(if self.show_terminal { colors::bg_elevated() } else { colors::bg_card() })
+                                                    .border_1()
+                                                    .border_color(if self.show_terminal { colors::border_card() } else { colors::border_subtle() })
+                                                    .text_size(px(11.0))
+                                                    .text_color(colors::text_secondary())
+                                                    .child(if self.show_terminal {
+                                                        "Hide Terminal".to_string()
+                                                    } else if self.terminal_logs.is_empty() {
+                                                        "Terminal".to_string()
+                                                    } else {
+                                                        format!("Terminal ({})", self.terminal_logs.len())
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_terminal = !this.show_terminal;
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    )
                                     .child(
                                         div()
                                             .id("ob-next")
@@ -1908,84 +2028,124 @@ impl Render for OnboardingView {
                     )
                     .child(self.render_live_preview()),
             )
-            .when(self.show_scan_modal, |this| {
+            .when(self.show_terminal, |this| {
+                let is_busy = self.scanning
+                    || self.suggesting_rules
+                    || self.svg_restyling.iter().any(|&b| b);
                 this.child(
-                    div()
-                        .id("scan-modal-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .bg(rgba(0x00000099))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .p(px(24.0))
+                    v_flex()
+                        .id("onboarding-terminal-drawer")
+                        .w_full()
+                        .h(px(180.0))
+                        .flex_shrink_0()
+                        .rounded(radius::CARD)
+                        .bg(colors::bg_card())
+                        .border_1()
+                        .border_color(colors::border_card())
+                        .p(px(12.0))
+                        .gap(px(8.0))
                         .child(
-                            v_flex()
-                                .id("scan-modal-card")
-                                .w(px(640.0))
-                                .max_w_full()
-                                .rounded(radius::ISLAND)
-                                .bg(colors::bg_card())
-                                .border_1()
-                                .border_color(colors::border_card())
-                                .shadow_lg()
-                                .p(px(18.0))
-                                .gap(px(12.0))
+                            h_flex()
+                                .justify_between()
+                                .items_center()
                                 .child(
                                     h_flex()
-                                        .justify_between()
+                                        .gap(px(8.0))
                                         .items_center()
                                         .child(
-                                            h_flex()
-                                                .gap(px(8.0))
-                                                .items_center()
-                                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(if self.scanning { colors::signal_amber() } else { colors::signal_green() }))
-                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(if self.scanning {
-                                                    format!("{} Agent Scanning...", provider_short(self.initial_provider))
+                                            div()
+                                                .w(px(8.0))
+                                                .h(px(8.0))
+                                                .rounded_full()
+                                                .bg(if is_busy {
+                                                    colors::signal_amber()
                                                 } else {
-                                                    "Scan Output".to_string()
+                                                    colors::signal_green()
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors::text_primary())
+                                                .child(if is_busy {
+                                                    "Agent Terminal · Running..."
+                                                } else {
+                                                    "Agent Terminal"
+                                                }),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .gap(px(6.0))
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .id("clear-terminal-btn")
+                                                .cursor_pointer()
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(radius::CONTROL)
+                                                .bg(colors::bg_base())
+                                                .border_1()
+                                                .border_color(colors::border_subtle())
+                                                .text_size(px(11.0))
+                                                .text_color(colors::text_muted())
+                                                .child("Clear")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.terminal_logs.clear();
+                                                    cx.notify();
                                                 })),
                                         )
                                         .child(
                                             div()
-                                                .id("close-scan-modal")
+                                                .id("hide-terminal-btn")
                                                 .cursor_pointer()
-                                                .px(px(10.0))
-                                                .py(px(5.0))
+                                                .px(px(8.0))
+                                                .py(px(4.0))
                                                 .rounded(radius::CONTROL)
                                                 .bg(colors::bg_elevated())
                                                 .border_1()
                                                 .border_color(colors::border_subtle())
-                                                .text_xs()
+                                                .text_size(px(11.0))
                                                 .text_color(colors::text_primary())
-                                                .child(if self.scanning { "Hide" } else { "Close" })
+                                                .child("Hide")
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.show_scan_modal = false;
+                                                    this.show_terminal = false;
                                                     cx.notify();
                                                 })),
                                         ),
-                                )
-                                .child(div().text_xs().text_color(colors::text_muted()).child(self.scan_status.clone()))
-                                .child(
-                                    v_flex()
-                                        .id("scan-log-scroll")
-                                        .w_full()
-                                        .h(px(280.0))
-                                        .overflow_y_scroll()
-                                        .p(px(12.0))
-                                        .gap(px(4.0))
-                                        .rounded(radius::CONTROL)
-                                        .bg(colors::bg_base())
-                                        .border_1()
-                                        .border_color(colors::border_subtle())
-                                        .children(self.scan_logs.iter().map(|line| {
-                                            div()
-                                                .text_xs()
-                                                .font_family("Menlo")
-                                                .text_color(colors::text_secondary())
-                                                .child(line.clone())
-                                        })),
                                 ),
+                        )
+                        .child(
+                            v_flex()
+                                .id("onboarding-terminal-scroll")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_y_scroll()
+                                .p(px(10.0))
+                                .gap(px(3.0))
+                                .rounded(radius::CONTROL)
+                                .bg(colors::bg_base())
+                                .border_1()
+                                .border_color(colors::border_subtle())
+                                .when(self.terminal_logs.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family("Menlo")
+                                            .text_color(colors::text_dim())
+                                            .child("No agent output yet."),
+                                    )
+                                })
+                                .children(self.terminal_logs.iter().map(|line| {
+                                    div()
+                                        .text_xs()
+                                        .font_family("Menlo")
+                                        .text_color(colors::text_secondary())
+                                        .child(line.clone())
+                                })),
                         ),
                 )
             })

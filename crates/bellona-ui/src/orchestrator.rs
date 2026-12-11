@@ -620,10 +620,9 @@ pub fn render_iso_plate(
                         .bg(rgba(0x00000075)),
                 )
                 .child(match custom_svg {
-                    Some(path) => svg()
-                        .external_path(path.display().to_string())
-                        .size(px(38.0 * s))
-                        .text_color(accent)
+                    Some(path) => img(path.to_path_buf())
+                        .size(px(40.0 * s))
+                        .object_fit(ObjectFit::Contain)
                         .into_any_element(),
                     None => div()
                         .text_color(accent)

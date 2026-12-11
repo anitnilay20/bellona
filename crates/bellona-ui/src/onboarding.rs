@@ -1287,10 +1287,9 @@ impl OnboardingView {
                                                     .justify_center()
                                                     .text_color(colors::signal_amber())
                                                     .child(match svg_path {
-                                                        Some(p) => svg()
-                                                            .external_path(p.display().to_string())
-                                                            .size(px(22.0))
-                                                            .text_color(colors::signal_amber())
+                                                        Some(p) => img(p.to_path_buf())
+                                                            .size(px(24.0))
+                                                            .object_fit(ObjectFit::Contain)
                                                             .into_any_element(),
                                                         None => icon.into_any_element(),
                                                     }),
@@ -1591,10 +1590,9 @@ impl OnboardingView {
                             .items_center()
                             .justify_center()
                             .child(match orch_svg.as_ref() {
-                                Some(p) => svg()
-                                    .external_path(p.display().to_string())
-                                    .size(px(22.0))
-                                    .text_color(root_accent)
+                                Some(p) => img(p.to_path_buf())
+                                    .size(px(24.0))
+                                    .object_fit(ObjectFit::Contain)
                                     .into_any_element(),
                                 None => div()
                                     .text_size(px(16.0))
@@ -1626,10 +1624,9 @@ impl OnboardingView {
                                     .items_center()
                                     .justify_center()
                                     .child(match coord_svg.as_ref() {
-                                        Some(p) => svg()
-                                            .external_path(p.display().to_string())
-                                            .size(px(18.0))
-                                            .text_color(col_accent)
+                                        Some(p) => img(p.to_path_buf())
+                                            .size(px(20.0))
+                                            .object_fit(ObjectFit::Contain)
                                             .into_any_element(),
                                         None => div()
                                             .text_size(px(13.0))
@@ -1655,10 +1652,9 @@ impl OnboardingView {
                                             .items_center()
                                             .justify_center()
                                             .child(match worker_svg.as_ref() {
-                                                Some(p) => svg()
-                                                    .external_path(p.display().to_string())
-                                                    .size(px(13.0))
-                                                    .text_color(col_accent)
+                                                Some(p) => img(p.to_path_buf())
+                                                    .size(px(14.0))
+                                                    .object_fit(ObjectFit::Contain)
                                                     .into_any_element(),
                                                 None => div()
                                                     .text_size(px(10.0))

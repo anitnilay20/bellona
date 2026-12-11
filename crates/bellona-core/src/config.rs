@@ -103,9 +103,11 @@ pub fn restyle_svg_with_ai_sync(
 ) -> Result<PathBuf> {
     let raw_svg = std::fs::read_to_string(svg_path)?;
     let prompt = format!(
-        "Restyle this SVG icon for a 2.5D dark tactical command-map unit representing '{role_name}'. \
-         Use viewBox=\"0 0 64 64\", clean bold geometric silhouette, crisp 2px strokes, and high-contrast \
-         dark/amber/steel styling. Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
+        "Enhance this SVG icon for '{role_name}' so it looks like a 2.5D isometric tactical unit figure rather than a flat icon:\n\
+         - PRESERVE the original SVG's actual color palette and recognizable silhouette (do NOT turn it monochrome).\n\
+         - Add 2.5D depth: <defs> linearGradient/radialGradient shading (top-left highlight, bottom-right shadow), bevel/rim highlights, and layered depth.\n\
+         - Add a soft dark oval ground shadow beneath the unit's base.\n\
+         - Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
     );
 
     let path_env = format!(

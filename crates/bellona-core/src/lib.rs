@@ -24,7 +24,8 @@ pub use config::{
 };
 pub use discovery::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, OUTPUT_SCHEMA_INSTRUCTION,
-    ai_discover_workspace_domains_sync, discover_workspace_domains,
+    ai_discover_workspace_domains_streaming, ai_discover_workspace_domains_sync,
+    discover_workspace_domains,
 };
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};

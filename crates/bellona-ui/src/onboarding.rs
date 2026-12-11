@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
-    ai_discover_workspace_domains_sync, discover_workspace_domains, generate_rule_suggestions_sync,
-    restyle_svg_with_ai_sync,
+    ai_discover_workspace_domains_streaming, discover_workspace_domains,
+    generate_rule_suggestions_sync, restyle_svg_with_ai_sync,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -112,6 +112,9 @@ pub struct OnboardingView {
     show_prompt_editor: bool,
     domains: Vec<DiscoveredDomain>,
     scan_status: SharedString,
+    scanning: bool,
+    show_scan_modal: bool,
+    scan_logs: Vec<SharedString>,
 
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
@@ -250,6 +253,9 @@ impl OnboardingView {
             show_prompt_editor: false,
             domains: initial_domains,
             scan_status,
+            scanning: false,
+            show_scan_modal: false,
+            scan_logs: Vec::new(),
             routing_rules: Vec::new(),
             suggested_rules: vec![
                 RoutingRule {
@@ -406,10 +412,17 @@ impl OnboardingView {
     }
 
     fn scan_project(&mut self, cx: &mut Context<Self>) {
+        if self.scanning {
+            self.show_scan_modal = true;
+            return;
+        }
         let path_str = self.project_path_input.read(cx).value().to_string();
         let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
         let path = PathBuf::from(path_str.trim());
         let prov = self.initial_provider;
+        self.scanning = true;
+        self.show_scan_modal = true;
+        self.scan_logs.clear();
         self.scan_status = format!(
             "Scanning {} with {}...",
             path.display(),
@@ -417,27 +430,69 @@ impl OnboardingView {
         )
         .into();
 
+        enum ScanMsg {
+            Line(String),
+            Done(Vec<DiscoveredDomain>, String),
+        }
+
+        let (tx, rx) = std::sync::mpsc::channel::<ScanMsg>();
+        std::thread::spawn(move || {
+            let (domains, source) = ai_discover_workspace_domains_streaming(
+                &path,
+                prov,
+                Some(&custom_prompt),
+                |line| {
+                    let _ = tx.send(ScanMsg::Line(line.to_string()));
+                },
+            );
+            let _ = tx.send(ScanMsg::Done(domains, source));
+        });
+
         cx.spawn(async move |this, cx| {
-            let (domains, source) = cx
-                .background_executor()
-                .spawn(async move {
-                    ai_discover_workspace_domains_sync(&path, prov, Some(&custom_prompt))
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                let via = if source.starts_with("ai:") {
-                    provider_short(prov)
-                } else {
-                    "Manifest scan"
-                };
-                view.scan_status = format!(
-                    "Scan complete ({via}) · {} domains discovered",
-                    domains.len()
-                )
-                .into();
-                view.domains = domains;
-                cx.notify();
-            });
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let mut finished = false;
+                let alive = this
+                    .update(cx, |view, cx| {
+                        let mut changed = false;
+                        while let Ok(msg) = rx.try_recv() {
+                            changed = true;
+                            match msg {
+                                ScanMsg::Line(l) => {
+                                    view.scan_logs.push(l.into());
+                                    if view.scan_logs.len() > 250 {
+                                        view.scan_logs.remove(0);
+                                    }
+                                }
+                                ScanMsg::Done(domains, source) => {
+                                    let via = if source.starts_with("ai:") {
+                                        provider_short(prov)
+                                    } else {
+                                        "Manifest scan"
+                                    };
+                                    view.scanning = false;
+                                    view.scan_status = format!(
+                                        "Scan complete ({via}) · {} domains discovered",
+                                        domains.len()
+                                    )
+                                    .into();
+                                    view.domains = domains;
+                                    finished = true;
+                                }
+                            }
+                        }
+                        if changed {
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !alive || finished {
+                    break;
+                }
+            }
         })
         .detach();
     }
@@ -748,6 +803,26 @@ impl OnboardingView {
                                 h_flex()
                                     .gap(px(6.0))
                                     .items_center()
+                                    .when(!self.scan_logs.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .id("open-scan-log-btn")
+                                                .cursor_pointer()
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(radius::PILL)
+                                                .bg(colors::bg_base())
+                                                .border_1()
+                                                .border_color(colors::border_subtle())
+                                                .text_size(px(11.0))
+                                                .text_color(colors::text_secondary())
+                                                .child("View Output")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_scan_modal = true;
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
                                     .when(self.show_prompt_editor, |this| {
                                         this.child(
                                             div()
@@ -1728,6 +1803,7 @@ impl Render for OnboardingView {
         let is_last = idx == OnboardingStep::all().len() - 1;
 
         v_flex()
+            .relative()
             .size_full()
             .p(px(20.0))
             .gap(px(16.0))
@@ -1766,10 +1842,19 @@ impl Render for OnboardingView {
                         v_flex()
                             .flex_1()
                             .min_w_0()
+                            .min_h_0()
                             .overflow_hidden()
                             .justify_between()
                             .gap(px(12.0))
-                            .child(self.render_step_body(cx))
+                            .child(
+                                div()
+                                    .id("ob-step-scroll")
+                                    .flex_1()
+                                    .min_h_0()
+                                    .overflow_y_scroll()
+                                    .pr(px(4.0))
+                                    .child(self.render_step_body(cx)),
+                            )
                             .child(
                                 h_flex()
                                     .justify_between()
@@ -1820,6 +1905,87 @@ impl Render for OnboardingView {
                     )
                     .child(self.render_live_preview()),
             )
+            .when(self.show_scan_modal, |this| {
+                this.child(
+                    div()
+                        .id("scan-modal-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .bg(rgba(0x00000099))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(px(24.0))
+                        .child(
+                            v_flex()
+                                .id("scan-modal-card")
+                                .w(px(640.0))
+                                .max_w_full()
+                                .rounded(radius::ISLAND)
+                                .bg(colors::bg_card())
+                                .border_1()
+                                .border_color(colors::border_card())
+                                .shadow_lg()
+                                .p(px(18.0))
+                                .gap(px(12.0))
+                                .child(
+                                    h_flex()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(
+                                            h_flex()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(div().w(px(8.0)).h(px(8.0)).rounded_full().bg(if self.scanning { colors::signal_amber() } else { colors::signal_green() }))
+                                                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(if self.scanning {
+                                                    format!("{} Agent Scanning...", provider_short(self.initial_provider))
+                                                } else {
+                                                    "Scan Output".to_string()
+                                                })),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("close-scan-modal")
+                                                .cursor_pointer()
+                                                .px(px(10.0))
+                                                .py(px(5.0))
+                                                .rounded(radius::CONTROL)
+                                                .bg(colors::bg_elevated())
+                                                .border_1()
+                                                .border_color(colors::border_subtle())
+                                                .text_xs()
+                                                .text_color(colors::text_primary())
+                                                .child(if self.scanning { "Hide" } else { "Close" })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.show_scan_modal = false;
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                )
+                                .child(div().text_xs().text_color(colors::text_muted()).child(self.scan_status.clone()))
+                                .child(
+                                    v_flex()
+                                        .id("scan-log-scroll")
+                                        .w_full()
+                                        .h(px(280.0))
+                                        .overflow_y_scroll()
+                                        .p(px(12.0))
+                                        .gap(px(4.0))
+                                        .rounded(radius::CONTROL)
+                                        .bg(colors::bg_base())
+                                        .border_1()
+                                        .border_color(colors::border_subtle())
+                                        .children(self.scan_logs.iter().map(|line| {
+                                            div()
+                                                .text_xs()
+                                                .font_family("Menlo")
+                                                .text_color(colors::text_secondary())
+                                                .child(line.clone())
+                                        })),
+                                ),
+                        ),
+                )
+            })
     }
 }
 

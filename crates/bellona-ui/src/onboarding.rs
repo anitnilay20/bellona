@@ -1872,42 +1872,72 @@ fn paint_preview_diamond(
 
 fn probe_provider(pid: &str) -> (bool, SharedString) {
     match pid {
-        "anthropic" => probe_cli_or_env("claude", "ANTHROPIC_API_KEY", "Claude CLI"),
-        "openai" => probe_cli_or_env("codex", "OPENAI_API_KEY", "Codex CLI"),
-        "gemini" => probe_cli_or_env("gemini", "GEMINI_API_KEY", "Gemini CLI"),
-        "coderabbit" => probe_cli_or_env("coderabbit", "CODERABBIT_API_KEY", "CodeRabbit CLI"),
+        "anthropic" => probe_model_cmd(
+            "claude",
+            &["-p", "Reply OK", "--output-format", "text"],
+            "ANTHROPIC_API_KEY",
+            "Claude",
+        ),
+        "openai" => probe_model_cmd("codex", &["login", "status"], "OPENAI_API_KEY", "Codex"),
+        "gemini" => probe_model_cmd("gemini", &["-p", "Reply OK"], "GEMINI_API_KEY", "Gemini"),
+        "coderabbit" => probe_model_cmd(
+            "coderabbit",
+            &["auth", "status", "--agent"],
+            "CODERABBIT_API_KEY",
+            "CodeRabbit",
+        ),
         "ollama" => {
             let addr: SocketAddr = "127.0.0.1:11434".parse().unwrap();
             if TcpStream::connect_timeout(&addr, Duration::from_millis(350)).is_ok() {
                 (true, "Ollama running on :11434 ✓".into())
             } else {
-                probe_cli_or_env("ollama", "OLLAMA_HOST", "Ollama")
+                (false, "Ollama not running on :11434".into())
             }
         }
         _ => (false, "Unknown provider".into()),
     }
 }
 
-fn probe_cli_or_env(bin: &str, env_var: &str, label: &str) -> (bool, SharedString) {
-    let cmd = format!("export PATH=\"$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH\"; {bin} --version");
-    if let Ok(out) = StdCommand::new("sh").args(["-c", &cmd]).output()
-        && out.status.success()
-    {
-        let ver = String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let msg = if ver.is_empty() {
-            format!("Detected {label} ✓")
-        } else {
-            format!("Connected: {ver} ✓")
-        };
-        return (true, msg.into());
+fn probe_model_cmd(
+    bin: &str,
+    args: &[&str],
+    env_var: &str,
+    label: &str,
+) -> (bool, SharedString) {
+    let path_env = format!(
+        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
+        std::env::var("HOME").unwrap_or_default(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    match StdCommand::new(bin).args(args).env("PATH", path_env).output() {
+        Ok(out) if out.status.success() => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if bin == "coderabbit" && stdout.contains("\"authenticated\":false") {
+                return (false, "CodeRabbit not authenticated".into());
+            }
+            let summary = stdout.lines().next().unwrap_or("").trim();
+            if bin == "codex" && !summary.is_empty() {
+                (true, format!("{summary} ✓").into())
+            } else {
+                (true, format!("{label} ready ✓").into())
+            }
+        }
+        Ok(out) => {
+            if std::env::var(env_var).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                return (true, format!("{env_var} set ✓").into());
+            }
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let detail = if !stderr.is_empty() { stderr } else { stdout };
+            let short: String = detail.lines().next().unwrap_or("Auth required").chars().take(48).collect();
+            (false, short.into())
+        }
+        Err(_) => {
+            if std::env::var(env_var).map(|v| !v.trim().is_empty()).unwrap_or(false) {
+                (true, format!("{env_var} set ✓").into())
+            } else {
+                (false, format!("{label} CLI not installed").into())
+            }
+        }
     }
-    if std::env::var(env_var).map(|v| !v.trim().is_empty()).unwrap_or(false) {
-        return (true, format!("{env_var} set ✓").into());
-    }
-    (false, format!("{label} not detected").into())
 }

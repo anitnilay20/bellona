@@ -147,7 +147,7 @@ impl OnboardingView {
         });
         let scan_prompt_input = cx.new(|cx| {
             let mut st = TextareaState::new(window, cx)
-                .auto_grow(6, 12)
+                .auto_grow(4, 7)
                 .placeholder("Enter repository mapping prompt...");
             st.set_value(AI_DOMAIN_SCAN_PROMPT, window, cx);
             st
@@ -723,11 +723,16 @@ impl OnboardingView {
                     .when(self.show_prompt_editor, |this| {
                         this.child(
                             v_flex()
+                                .w_full()
+                                .flex_shrink_0()
                                 .gap(px(6.0))
                                 .child(
                                     div()
-                                        .h(px(170.0))
-                                        .child(Textarea::new(&self.scan_prompt_input)),
+                                        .w_full()
+                                        .h(px(148.0))
+                                        .overflow_hidden()
+                                        .rounded(radius::CONTROL)
+                                        .child(Textarea::new(&self.scan_prompt_input).h_full()),
                                 )
                                 .child(
                                     div()

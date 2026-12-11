@@ -1,5 +1,7 @@
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
+use std::process::Command as StdCommand;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredDomain {
@@ -9,8 +11,18 @@ pub struct DiscoveredDomain {
     pub source: String,
 }
 
+pub const AI_DOMAIN_SCAN_PROMPT: &str = "\
+You are Bellona's repository architect. Given this repository's directory layout and manifests, \
+identify all distinct sub-projects / Coordinator domains (apps, packages, services, crates, libs). \
+Return ONLY a valid JSON array of objects with exact fields:\n\
+[{\"id\":\"short-kebab-id\",\"name\":\"Human Readable Name\",\"glob_scope\":\"relative/path/**\"}]\n\
+Rules:\n\
+- List every sub-project / package / service / crate individually (do not collapse monorepo packages).\n\
+- Keep glob_scope non-overlapping.\n\
+- Output raw JSON array only (no markdown fences, no commentary).";
+
 /// Auto-discovers non-overlapping Coordinator domains from workspace manifests
-/// (`Cargo.toml`, `package.json`, `CODEOWNERS`) and always includes `Verify Gate`.
+/// (`Cargo.toml`, `package.json`, `pnpm-workspace.yaml`, monorepo dirs) and includes `Verify Gate`.
 pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<DiscoveredDomain> {
     let root = repo_root.as_ref();
     let mut domains = Vec::new();
@@ -29,23 +41,47 @@ pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<Discovered
                 if trimmed.starts_with(']') {
                     break;
                 }
-                let member = trimmed.trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c.is_whitespace());
+                let member = trimmed
+                    .trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c.is_whitespace());
                 if !member.is_empty() {
-                    let short = member.rsplit('/').next().unwrap_or(member);
-                    let id = short.to_string();
-                    let name = title_case_slug(short);
-                    domains.push(DiscoveredDomain {
-                        id,
-                        name,
-                        glob_scope: format!("{member}/**"),
-                        source: "Cargo.toml".into(),
-                    });
+                    push_glob_pattern(root, member, "Cargo.toml", &mut domains);
                 }
             }
         }
     }
 
-    // 2. Fallback: scan top-level src/ or packages/ if no Cargo workspace members found
+    // 2. Scan package.json workspaces
+    let pkg_json = root.join("package.json");
+    if let Ok(content) = std::fs::read_to_string(&pkg_json)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
+    {
+        let patterns: Vec<String> = if let Some(arr) = val["workspaces"].as_array() {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        } else if let Some(arr) = val["workspaces"]["packages"].as_array() {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for pat in patterns {
+            push_glob_pattern(root, &pat, "package.json", &mut domains);
+        }
+    }
+
+    // 3. Scan common monorepo parent folders (apps/, packages/, services/, libs/, crates/)
+    if domains.is_empty() {
+        for container in ["apps", "packages", "services", "libs", "crates", "modules"] {
+            let dir = root.join(container);
+            if dir.is_dir() {
+                push_glob_pattern(root, &format!("{container}/*"), "monorepo-dir", &mut domains);
+            }
+        }
+    }
+
+    // 4. Fallback: scan top-level src/ if still empty
     if domains.is_empty() && root.join("src").is_dir() {
         domains.push(DiscoveredDomain {
             id: "app".into(),
@@ -55,15 +91,218 @@ pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<Discovered
         });
     }
 
-    // 3. Always include built-in Verify Gate Coordinator
-    domains.push(DiscoveredDomain {
-        id: "verify".into(),
-        name: "Verify Gate".into(),
-        glob_scope: "tests/**".into(),
-        source: "builtin".into(),
-    });
+    // 5. Always include built-in Verify Gate Coordinator
+    if !domains.iter().any(|d| d.id == "verify") {
+        domains.push(DiscoveredDomain {
+            id: "verify".into(),
+            name: "Verify Gate".into(),
+            glob_scope: "tests/**".into(),
+            source: "builtin".into(),
+        });
+    }
 
     domains
+}
+
+/// Uses the user's connected AI provider CLI/endpoint to scan the repository structure
+/// and propose Coordinator domains, falling back to `discover_workspace_domains` on error.
+pub async fn ai_discover_workspace_domains(
+    repo_root: impl AsRef<Path>,
+    provider: &str,
+) -> (Vec<DiscoveredDomain>, String) {
+    let root = repo_root.as_ref().to_path_buf();
+    let snapshot = build_repo_snapshot(&root);
+    let full_prompt = format!("{AI_DOMAIN_SCAN_PROMPT}\n\nRepository Snapshot:\n{snapshot}");
+    let prov = provider.to_string();
+
+    let ai_result = tokio::task::spawn_blocking(move || invoke_provider_scan(&prov, &full_prompt))
+        .await
+        .ok()
+        .and_then(|r| r.ok());
+
+    if let Some(parsed) = ai_result
+        && !parsed.is_empty()
+    {
+        return (parsed, format!("ai:{provider}"));
+    }
+
+    (discover_workspace_domains(&root), "manifest-fallback".into())
+}
+
+/// Blocking variant of `ai_discover_workspace_domains` for non-Tokio UI background threads.
+pub fn ai_discover_workspace_domains_sync(
+    repo_root: impl AsRef<Path>,
+    provider: &str,
+) -> (Vec<DiscoveredDomain>, String) {
+    let root = repo_root.as_ref();
+    let snapshot = build_repo_snapshot(root);
+    let full_prompt = format!("{AI_DOMAIN_SCAN_PROMPT}\n\nRepository Snapshot:\n{snapshot}");
+    if let Ok(parsed) = invoke_provider_scan(provider, &full_prompt)
+        && !parsed.is_empty()
+    {
+        return (parsed, format!("ai:{provider}"));
+    }
+    (discover_workspace_domains(root), "manifest-fallback".into())
+}
+
+fn invoke_provider_scan(provider: &str, prompt: &str) -> Result<Vec<DiscoveredDomain>> {
+    let raw_output = match provider {
+        "anthropic" => run_cli_prompt("claude", &["-p", prompt, "--output-format", "text"])?,
+        "openai" => run_cli_prompt("codex", &["exec", prompt])?,
+        "gemini" => run_cli_prompt("gemini", &["-p", prompt])?,
+        "ollama" => run_cli_prompt("ollama", &["run", "qwen2.5-coder", prompt])?,
+        _ => return Err(anyhow!("Unsupported scan provider: {provider}")),
+    };
+
+    parse_domains_json(&raw_output, provider)
+}
+
+fn run_cli_prompt(bin: &str, args: &[&str]) -> Result<String> {
+    let path_env = format!(
+        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
+        std::env::var("HOME").unwrap_or_default(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let out = StdCommand::new(bin)
+        .args(args)
+        .env("PATH", path_env)
+        .output()?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "{bin} exited with {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn parse_domains_json(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>> {
+    let start = raw.find('[').ok_or_else(|| anyhow!("No JSON array in AI output"))?;
+    let end = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
+    let slice = &raw[start..=end];
+
+    #[derive(Deserialize)]
+    struct RawDom {
+        id: String,
+        name: String,
+        glob_scope: String,
+    }
+
+    let items: Vec<RawDom> = serde_json::from_str(slice)?;
+    Ok(items
+        .into_iter()
+        .map(|d| DiscoveredDomain {
+            id: d.id,
+            name: d.name,
+            glob_scope: d.glob_scope,
+            source: format!("ai:{provider}"),
+        })
+        .collect())
+}
+
+fn build_repo_snapshot(root: &Path) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("Root: {}\nTop-level & sub-project directories:\n", root.display()));
+
+    if let Ok(entries) = std::fs::read_dir(root) {
+        let mut names: Vec<_> = entries
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                if matches!(name.as_str(), ".git" | "node_modules" | "target" | ".bellona" | "dist" | "build") {
+                    return None;
+                }
+                Some((name, e.path()))
+            })
+            .collect();
+        names.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (name, path) in names {
+            if path.is_dir() {
+                out.push_str(&format!("- {name}/\n"));
+                if let Ok(sub) = std::fs::read_dir(&path) {
+                    let mut sub_names: Vec<String> = sub
+                        .filter_map(|e| e.ok())
+                        .filter(|e| e.path().is_dir())
+                        .map(|e| e.file_name().to_string_lossy().to_string())
+                        .filter(|n| !n.starts_with('.') && n != "node_modules" && n != "target")
+                        .collect();
+                    sub_names.sort();
+                    for sn in sub_names.into_iter().take(40) {
+                        out.push_str(&format!("  - {name}/{sn}/\n"));
+                    }
+                }
+            } else {
+                out.push_str(&format!("- {name}\n"));
+            }
+        }
+    }
+
+    for manifest in [
+        "package.json",
+        "pnpm-workspace.yaml",
+        "Cargo.toml",
+        "turbo.json",
+        "nx.json",
+        "go.work",
+        "pyproject.toml",
+    ] {
+        let p = root.join(manifest);
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            let truncated: String = text.chars().take(2500).collect();
+            out.push_str(&format!("\n--- {manifest} ---\n{truncated}\n"));
+        }
+    }
+
+    out
+}
+
+fn push_glob_pattern(
+    root: &Path,
+    pattern: &str,
+    source: &str,
+    domains: &mut Vec<DiscoveredDomain>,
+) {
+    let clean = pattern.trim().trim_end_matches('/');
+    if clean.is_empty() || clean.starts_with('!') {
+        return;
+    }
+
+    if let Some(prefix) = clean.strip_suffix("/*") {
+        let parent = root.join(prefix);
+        if let Ok(entries) = std::fs::read_dir(&parent) {
+            let mut dirs: Vec<String> = entries
+                .filter_map(|e| e.ok())
+                .filter(|e| e.path().is_dir())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            dirs.sort();
+            for d in dirs {
+                let id = d.clone();
+                if !domains.iter().any(|x| x.id == id) {
+                    domains.push(DiscoveredDomain {
+                        id,
+                        name: title_case_slug(&d),
+                        glob_scope: format!("{prefix}/{d}/**"),
+                        source: source.into(),
+                    });
+                }
+            }
+        }
+    } else if !clean.contains('*') {
+        let short = clean.rsplit('/').next().unwrap_or(clean);
+        let id = short.to_string();
+        if !domains.iter().any(|x| x.id == id) {
+            domains.push(DiscoveredDomain {
+                id,
+                name: title_case_slug(short),
+                glob_scope: format!("{clean}/**"),
+                source: source.into(),
+            });
+        }
+    }
 }
 
 fn title_case_slug(slug: &str) -> String {
@@ -95,5 +334,14 @@ mod tests {
         assert!(ids.contains(&"bellona-core"), "missing bellona-core in {ids:?}");
         assert!(ids.contains(&"bellona-ui"), "missing bellona-ui in {ids:?}");
         assert!(ids.contains(&"verify"), "missing verify in {ids:?}");
+    }
+
+    #[test]
+    fn parses_ai_json_array_even_with_fences() {
+        let raw = "Here are the domains:\n```json\n[{\"id\":\"web\",\"name\":\"Web App\",\"glob_scope\":\"apps/web/**\"}]\n```";
+        let parsed = parse_domains_json(raw, "anthropic").unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "web");
+        assert_eq!(parsed[0].source, "ai:anthropic");
     }
 }

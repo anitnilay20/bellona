@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{
     DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
-    discover_workspace_domains,
+    ai_discover_workspace_domains_sync, discover_workspace_domains,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -377,13 +377,35 @@ impl OnboardingView {
     fn scan_project(&mut self, cx: &mut Context<Self>) {
         let path_str = self.project_path_input.read(cx).value().to_string();
         let path = PathBuf::from(path_str.trim());
-        self.domains = discover_workspace_domains(&path);
+        let prov = self.initial_provider;
         self.scan_status = format!(
-            "AI scan complete ({}) · {} domains discovered",
-            provider_short(self.initial_provider),
-            self.domains.len()
+            "Scanning {} with {}...",
+            path.display(),
+            provider_short(prov)
         )
         .into();
+
+        cx.spawn(async move |this, cx| {
+            let (domains, source) = cx
+                .background_executor()
+                .spawn(async move { ai_discover_workspace_domains_sync(&path, prov) })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                let via = if source.starts_with("ai:") {
+                    provider_short(prov)
+                } else {
+                    "Manifest scan"
+                };
+                view.scan_status = format!(
+                    "Scan complete ({via}) · {} domains discovered",
+                    domains.len()
+                )
+                .into();
+                view.domains = domains;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn pick_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
@@ -635,6 +657,9 @@ impl OnboardingView {
                     .child(div().text_xs().text_color(colors::signal_green()).child(self.scan_status.clone()))
                     .child(
                         div()
+                            .id("ob-domains-scroll")
+                            .max_h(px(250.0))
+                            .overflow_y_scroll()
                             .grid()
                             .grid_cols(2)
                             .gap(px(8.0))

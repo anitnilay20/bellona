@@ -5,11 +5,11 @@ use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
 use bellona_core::{
-    DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
+    AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule,
     ai_discover_workspace_domains_sync, discover_workspace_domains,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -107,6 +107,8 @@ pub struct OnboardingView {
     conn_test_status: SharedString,
 
     project_path_input: Entity<InputState>,
+    scan_prompt_input: Entity<TextareaState>,
+    show_prompt_editor: bool,
     domains: Vec<DiscoveredDomain>,
     scan_status: SharedString,
 
@@ -141,6 +143,13 @@ impl OnboardingView {
         let project_path_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("/path/to/your/project");
             st.set_value(repo_root.display().to_string(), window, cx);
+            st
+        });
+        let scan_prompt_input = cx.new(|cx| {
+            let mut st = TextareaState::new(window, cx)
+                .auto_grow(6, 12)
+                .placeholder("Enter repository mapping prompt...");
+            st.set_value(AI_DOMAIN_SCAN_PROMPT, window, cx);
             st
         });
         let rule_input = cx.new(|cx| {
@@ -230,6 +239,8 @@ impl OnboardingView {
             conn_test_ok: None,
             conn_test_status: "Detecting installed providers...".into(),
             project_path_input,
+            scan_prompt_input,
+            show_prompt_editor: false,
             domains: initial_domains,
             scan_status,
             routing_rules: vec![
@@ -376,6 +387,7 @@ impl OnboardingView {
 
     fn scan_project(&mut self, cx: &mut Context<Self>) {
         let path_str = self.project_path_input.read(cx).value().to_string();
+        let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
         let path = PathBuf::from(path_str.trim());
         let prov = self.initial_provider;
         self.scan_status = format!(
@@ -388,7 +400,9 @@ impl OnboardingView {
         cx.spawn(async move |this, cx| {
             let (domains, source) = cx
                 .background_executor()
-                .spawn(async move { ai_discover_workspace_domains_sync(&path, prov) })
+                .spawn(async move {
+                    ai_discover_workspace_domains_sync(&path, prov, Some(&custom_prompt))
+                })
                 .await;
             let _ = this.update(cx, |view, cx| {
                 let via = if source.starts_with("ai:") {
@@ -654,7 +668,75 @@ impl OnboardingView {
                                     })),
                             ),
                     )
-                    .child(div().text_xs().text_color(colors::signal_green()).child(self.scan_status.clone()))
+                    .child(
+                        h_flex()
+                            .justify_between()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(div().text_xs().text_color(colors::signal_green()).child(self.scan_status.clone()))
+                            .child(
+                                h_flex()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .when(self.show_prompt_editor, |this| {
+                                        this.child(
+                                            div()
+                                                .id("reset-scan-prompt")
+                                                .cursor_pointer()
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .rounded(radius::PILL)
+                                                .bg(colors::bg_base())
+                                                .border_1()
+                                                .border_color(colors::border_subtle())
+                                                .text_size(px(11.0))
+                                                .text_color(colors::text_muted())
+                                                .child("Reset")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.scan_prompt_input.update(cx, |st, cx| {
+                                                        st.set_value(AI_DOMAIN_SCAN_PROMPT, window, cx);
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id("toggle-scan-prompt")
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(radius::PILL)
+                                            .bg(colors::bg_base())
+                                            .border_1()
+                                            .border_color(if self.show_prompt_editor { colors::text_primary() } else { colors::border_subtle() })
+                                            .text_size(px(11.0))
+                                            .text_color(colors::text_secondary())
+                                            .child(if self.show_prompt_editor { "Hide Prompt" } else { "Edit Scan Prompt" })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_prompt_editor = !this.show_prompt_editor;
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    )
+                    .when(self.show_prompt_editor, |this| {
+                        this.child(
+                            v_flex()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .h(px(170.0))
+                                        .child(Textarea::new(&self.scan_prompt_input)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(colors::text_muted())
+                                        .child("+ Structured JSON output instruction is appended automatically at scan time."),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("ob-domains-scroll")

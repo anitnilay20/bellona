@@ -11,15 +11,67 @@ pub struct DiscoveredDomain {
     pub source: String,
 }
 
+/// Default editable prompt shown to the user in Project Onboarding Step 2.
 pub const AI_DOMAIN_SCAN_PROMPT: &str = "\
-You are Bellona's repository architect. Given this repository's directory layout and manifests, \
-identify all distinct sub-projects / Coordinator domains (apps, packages, services, crates, libs). \
-Return ONLY a valid JSON array of objects with exact fields:\n\
-[{\"id\":\"short-kebab-id\",\"name\":\"Human Readable Name\",\"glob_scope\":\"relative/path/**\"}]\n\
-Rules:\n\
-- List every sub-project / package / service / crate individually (do not collapse monorepo packages).\n\
-- Keep glob_scope non-overlapping.\n\
-- Output raw JSON array only (no markdown fences, no commentary).";
+# Task: Map every project and sub-project in this repository
+
+Build a complete, evidence-backed map of what this codebase contains. Work only
+from the files in the repository. Do not guess from names alone, and do not
+change anything.
+
+## What counts as a \"project\"
+
+Classify everything you find into these layers. One area can appear in more
+than one layer.
+
+1. **Deployables**: things that run on their own: apps, services, workers,
+   CLIs, desktop or mobile apps, browser extensions, cron jobs, serverless
+   functions, Docker images.
+2. **Libraries and shared packages**: code that other parts import but that
+   never runs by itself.
+3. **Infrastructure and delivery**: IaC (Terraform, Pulumi, CDK, Helm,
+   k8s manifests), CI/CD pipelines, release tooling, deploy scripts, DB
+   schemas and migrations.
+4. **Product features and domains**: user-facing capabilities, or business
+   domains that span several folders (e.g. auth/SSO, billing, a named product
+   feature). Many of these have no single folder. Find them through repeated
+   names in code, routes, feature flags, docs, config keys, and module names.
+5. **Internal tooling**: devtools, scripts, eval harnesses, admin dashboards,
+   codegen, test infrastructure.
+
+## How to find them (use every source, not just the folder tree)
+
+- Workspace and build manifests: package.json workspaces, pnpm-workspace.yaml,
+  turbo.json, nx.json, lerna.json, Cargo.toml workspaces, go.work, go.mod,
+  pyproject.toml, settings.gradle, pom.xml, *.sln, BUILD/WORKSPACE (Bazel),
+  Makefile targets.
+- Deploy signals: Dockerfiles, docker-compose, Procfiles, Helm charts,
+  k8s/Cloud Run/ECS/Lambda configs, serverless.yml, vercel.json, fly.toml,
+  CI workflow files (.github/workflows, .circleci, .gitlab-ci.yml), and
+  anything that tells you what gets built and shipped.
+- Docs and ownership: README*, AGENTS.md / CLAUDE.md, CODEOWNERS,
+  architecture/ or docs/ folders, ADRs.
+- Cross-cutting domains: grep for recurring domain words in directory names,
+  route paths, DB table/model names, feature-flag keys, env var prefixes,
+  and import paths.
+- Git history: `git log --format='%s' -n 200` and churn by directory, to find
+  active areas and named initiatives.
+
+## Rules
+- Every claim needs a file path.
+- Prefer the codebase's own names over names you make up.
+- Do not stop at the first level. If a sub-project has meaningful parts of its
+  own, list them.
+- Skip vendored code, generated output, node_modules, build artifacts, and
+  fixtures, except to note that they exist.";
+
+/// Appended automatically after the user's editable prompt so the output parses
+/// cleanly into Coordinator domains.
+pub const OUTPUT_SCHEMA_INSTRUCTION: &str = "\
+\n\n## Required Output Format (Strict JSON)
+Return ONLY a valid JSON array (no markdown fences, no prose) of every project, sub-project, and domain you found, each with:
+[{\"id\":\"short-kebab-id\",\"name\":\"Codebase Name (Layer)\",\"glob_scope\":\"relative/path/**\",\"evidence\":\"exact/file/path\"}]
+Do not collapse multiple sub-projects into one entry.";
 
 /// Auto-discovers non-overlapping Coordinator domains from workspace manifests
 /// (`Cargo.toml`, `package.json`, `pnpm-workspace.yaml`, monorepo dirs) and includes `Verify Gate`.
@@ -104,40 +156,23 @@ pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<Discovered
     domains
 }
 
-/// Uses the user's connected AI provider CLI/endpoint to scan the repository structure
-/// and propose Coordinator domains, falling back to `discover_workspace_domains` on error.
-pub async fn ai_discover_workspace_domains(
-    repo_root: impl AsRef<Path>,
-    provider: &str,
-) -> (Vec<DiscoveredDomain>, String) {
-    let root = repo_root.as_ref().to_path_buf();
-    let snapshot = build_repo_snapshot(&root);
-    let full_prompt = format!("{AI_DOMAIN_SCAN_PROMPT}\n\nRepository Snapshot:\n{snapshot}");
-    let prov = provider.to_string();
-
-    let ai_result = tokio::task::spawn_blocking(move || invoke_provider_scan(&prov, &full_prompt))
-        .await
-        .ok()
-        .and_then(|r| r.ok());
-
-    if let Some(parsed) = ai_result
-        && !parsed.is_empty()
-    {
-        return (parsed, format!("ai:{provider}"));
-    }
-
-    (discover_workspace_domains(&root), "manifest-fallback".into())
-}
-
-/// Blocking variant of `ai_discover_workspace_domains` for non-Tokio UI background threads.
+/// Blocking AI domain scan for UI background threads. Uses `custom_prompt` if provided
+/// (defaulting to `AI_DOMAIN_SCAN_PROMPT`), always appending `OUTPUT_SCHEMA_INSTRUCTION`.
 pub fn ai_discover_workspace_domains_sync(
     repo_root: impl AsRef<Path>,
     provider: &str,
+    custom_prompt: Option<&str>,
 ) -> (Vec<DiscoveredDomain>, String) {
     let root = repo_root.as_ref();
+    let base_prompt = custom_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
     let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!("{AI_DOMAIN_SCAN_PROMPT}\n\nRepository Snapshot:\n{snapshot}");
-    if let Ok(parsed) = invoke_provider_scan(provider, &full_prompt)
+    let full_prompt = format!(
+        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
+    );
+    if let Ok(parsed) = invoke_provider_scan(root, provider, &full_prompt)
         && !parsed.is_empty()
     {
         return (parsed, format!("ai:{provider}"));
@@ -145,25 +180,34 @@ pub fn ai_discover_workspace_domains_sync(
     (discover_workspace_domains(root), "manifest-fallback".into())
 }
 
-fn invoke_provider_scan(provider: &str, prompt: &str) -> Result<Vec<DiscoveredDomain>> {
+fn invoke_provider_scan(
+    repo_root: &Path,
+    provider: &str,
+    prompt: &str,
+) -> Result<Vec<DiscoveredDomain>> {
     let raw_output = match provider {
-        "anthropic" => run_cli_prompt("claude", &["-p", prompt, "--output-format", "text"])?,
-        "openai" => run_cli_prompt("codex", &["exec", prompt])?,
-        "gemini" => run_cli_prompt("gemini", &["-p", prompt])?,
-        "ollama" => run_cli_prompt("ollama", &["run", "qwen2.5-coder", prompt])?,
+        "anthropic" => run_cli_prompt(
+            repo_root,
+            "claude",
+            &["-p", prompt, "--output-format", "text"],
+        )?,
+        "openai" => run_cli_prompt(repo_root, "codex", &["exec", prompt])?,
+        "gemini" => run_cli_prompt(repo_root, "gemini", &["-p", prompt])?,
+        "ollama" => run_cli_prompt(repo_root, "ollama", &["run", "qwen2.5-coder", prompt])?,
         _ => return Err(anyhow!("Unsupported scan provider: {provider}")),
     };
 
     parse_domains_json(&raw_output, provider)
 }
 
-fn run_cli_prompt(bin: &str, args: &[&str]) -> Result<String> {
+fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> {
     let path_env = format!(
         "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("HOME").unwrap_or_default(),
         std::env::var("PATH").unwrap_or_default()
     );
     let out = StdCommand::new(bin)
+        .current_dir(repo_root)
         .args(args)
         .env("PATH", path_env)
         .output()?;

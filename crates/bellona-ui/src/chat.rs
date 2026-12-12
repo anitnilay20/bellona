@@ -778,6 +778,7 @@ impl ChatWorkspace {
 
 impl Render for ChatWorkspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composer_empty = self.composer.read(cx).value().trim().is_empty();
         let active_thread = self
             .active_thread_id
             .as_deref()
@@ -1120,16 +1121,22 @@ impl Render for ChatWorkspace {
                                 v_flex()
                                     .relative()
                                     .w_full()
-                                    .max_w(px(760.0))
-                                    .px(px(14.0))
-                                    .py(px(10.0))
-                                    .gap(px(8.0))
-                                    .rounded(radius::ISLAND)
+                                    .max_w(px(740.0))
+                                    .px(px(16.0))
+                                    .pt(px(10.0))
+                                    .pb(px(9.0))
+                                    .gap(px(4.0))
+                                    .rounded(px(22.0))
                                     .bg(colors::bg_card())
                                     .border_1()
                                     .border_color(colors::border_card())
                                     .shadow_lg()
-                                    .child(Textarea::new(&self.composer).h(px(56.0)))
+                                    .child(
+                                        Textarea::new(&self.composer)
+                                            .appearance(false)
+                                            .bordered(false)
+                                            .h(px(44.0)),
+                                    )
                                     .when_some(self.dictation_hint.clone(), |c, hint| {
                                         c.child(div().text_size(px(10.5)).text_color(colors::text_dim()).child(hint))
                                     })
@@ -1363,7 +1370,7 @@ impl Render for ChatWorkspace {
                                                             }),
                                                     )
                                                     .child(
-                                                        IconButton::new("cmp-mic", IconName::Terminal, "Voice Dictation")
+                                                        IconButton::new("cmp-mic", IconName::Mic, "Voice Dictation")
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.trigger_dictation(cx);
                                                             })),
@@ -1371,12 +1378,16 @@ impl Render for ChatWorkspace {
                                                     .child(
                                                         Button::new("chat-send-btn")
                                                             .primary()
-                                                            .compact()
-                                                            .with_size(Size::Small)
+                                                            .w(px(30.0))
+                                                            .h(px(30.0))
                                                             .rounded(ButtonRounded::Size(px(999.0)))
                                                             .loading(is_running)
                                                             .tooltip("Send (Cmd+Enter)")
-                                                            .label(if is_running { "" } else { "↑" })
+                                                            .icon(if composer_empty {
+                                                                IconName::AudioLines
+                                                            } else {
+                                                                IconName::ArrowUp
+                                                            })
                                                             .on_click(cx.listener(|this, _, window, cx| {
                                                                 this.send_prompt(window, cx);
                                                             })),

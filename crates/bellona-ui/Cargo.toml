@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 bellona-core = { path = "../bellona-core" }
 tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 image = "0.25"
 
 # Production GPUI component kit (pins matching GPUI snapshot)

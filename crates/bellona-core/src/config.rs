@@ -73,12 +73,52 @@ impl ProjectConfig {
     }
 
     pub fn save(&self, repo_root: impl AsRef<Path>) -> Result<()> {
-        let path = Self::config_path(repo_root);
+        let path = Self::config_path(&repo_root);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let raw = serde_json::to_string_pretty(self)?;
         std::fs::write(path, raw)?;
+        let _ = ProjectRegistry::register(repo_root.as_ref());
+        Ok(())
+    }
+}
+
+/// Global list of onboarded project root paths stored in `~/.bellona/projects.json`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ProjectRegistry {
+    pub projects: Vec<PathBuf>,
+}
+
+impl ProjectRegistry {
+    pub fn registry_path() -> PathBuf {
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+        PathBuf::from(home).join(".bellona").join("projects.json")
+    }
+
+    pub fn load() -> Self {
+        let path = Self::registry_path();
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(reg) = serde_json::from_str::<Self>(&raw)
+        {
+            return reg;
+        }
+        Self::default()
+    }
+
+    pub fn register(repo_root: &Path) -> Result<()> {
+        let mut reg = Self::load();
+        let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        if !reg.projects.iter().any(|p| {
+            std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canonical
+        }) {
+            reg.projects.push(canonical);
+            let path = Self::registry_path();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(path, serde_json::to_string_pretty(&reg)?)?;
+        }
         Ok(())
     }
 }
@@ -314,7 +354,7 @@ fn run_provider_cli_streaming(
     run_provider_cli_in_dir_streaming(None, provider, prompt, on_line)
 }
 
-pub(crate) fn run_provider_cli_in_dir_streaming(
+pub fn run_provider_cli_in_dir_streaming(
     repo_root: Option<&Path>,
     provider: &str,
     prompt: &str,

@@ -1,13 +1,16 @@
+mod chat;
 mod components;
 mod ide;
 mod onboarding;
 mod orchestrator;
 mod theme;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bellona_core::{CoreEngine, ProjectConfig, RoleNames, RoleSvgPaths, WorkerEvent};
+use bellona_core::{CoreEngine, ProjectConfig, ProjectRegistry, RoleNames, RoleSvgPaths, WorkerEvent};
+use chat::{ChatEvent, ChatWorkspace, ThreadStatus};
 use components::{
     DomainHeader, DotGridCanvas, IconButton, RailButton, SidebarRow, SquircleCard, colors, radius,
 };
@@ -25,6 +28,7 @@ use orchestrator::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RailTab {
+    Chat,
     Orchestrator,
     Editor,
     Settings,
@@ -33,6 +37,7 @@ enum RailTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainView {
     Onboarding,
+    Chat,
     OrchestratorMap,
     WorkerDetail(usize),
     Ide,
@@ -164,8 +169,14 @@ struct BellonaApp {
     workers: Arc<Vec<WorkerItem>>,
     domains: Vec<DomainGroup>,
     onboarding_view: Entity<OnboardingView>,
+    chat_view: Entity<ChatWorkspace>,
     orch_view: Entity<OrchestratorView>,
     ide_view: Entity<IdeWorkspace>,
+    active_project_path: PathBuf,
+    registered_projects: Vec<PathBuf>,
+    projects_section_open: bool,
+    threads_section_open: bool,
+    coordinators_section_open: bool,
     project_config: Option<ProjectConfig>,
     current_fps: u32,
     live_pty_log: Vec<SharedString>,
@@ -184,7 +195,15 @@ impl BellonaApp {
         });
 
         let workers: Vec<WorkerItem> = Vec::new();
-        let project_config = ProjectConfig::load(&engine.repo_root).ok();
+        let active_project_path = engine.repo_root.clone();
+        let project_config = ProjectConfig::load(&active_project_path).ok();
+        if project_config.is_some() {
+            let _ = ProjectRegistry::register(&active_project_path);
+        }
+        let mut registered_projects = ProjectRegistry::load().projects;
+        if !registered_projects.contains(&active_project_path) {
+            registered_projects.insert(0, active_project_path.clone());
+        }
         let start_in_onboarding = project_config.is_none();
         let initial_domains: Vec<bellona_core::DiscoveredDomain> = project_config
             .as_ref()
@@ -209,29 +228,29 @@ impl BellonaApp {
         let orch_view = cx.new(|cx| {
             OrchestratorView::new(workers.clone(), &initial_domains, project_config.as_ref(), cx)
         });
+        let chat_view = cx.new(|cx| {
+            ChatWorkspace::new(active_project_path.clone(), project_config.as_ref(), window, cx)
+        });
         let onboarding_view =
-            cx.new(|cx| OnboardingView::new(engine.repo_root.clone(), window, cx));
+            cx.new(|cx| OnboardingView::new(active_project_path.clone(), window, cx));
         let ob_sub = cx.subscribe(&onboarding_view, |this, _, ev: &OnboardingCompletedEvent, cx| {
-            this.project_config = Some(ev.0.clone());
-            this.domains = ev
-                .0
-                .domains
-                .iter()
-                .map(|d| DomainGroup {
-                    name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
-                    count_label: "0".into(),
-                    worker_indices: Vec::new(),
-                })
-                .collect();
-            this.expanded_domains = vec![true; this.domains.len()];
-            this.orch_view.update(cx, |view, cx| {
-                view.orch = OrchestratorState::from_domains(&ev.0.domains);
-                view.role_names = ev.0.roles.clone();
-                view.custom_svg_paths = ev.0.custom_svg_paths.clone();
-                cx.notify();
-            });
+            this.apply_project_config(ev.0.project_path.clone(), Some(ev.0.clone()), cx);
             this.active_rail = RailTab::Orchestrator;
             this.main_view = MainView::OrchestratorMap;
+            cx.notify();
+        });
+        let chat_sub = cx.subscribe(&chat_view, |this, _, ev: &ChatEvent, cx| {
+            match ev {
+                ChatEvent::ThreadsChanged => {}
+                ChatEvent::OpenMap => {
+                    this.active_rail = RailTab::Orchestrator;
+                    this.main_view = MainView::OrchestratorMap;
+                }
+                ChatEvent::OpenIde => {
+                    this.active_rail = RailTab::Editor;
+                    this.main_view = MainView::Ide;
+                }
+            }
             cx.notify();
         });
 
@@ -268,8 +287,14 @@ impl BellonaApp {
             workers,
             domains,
             onboarding_view,
+            chat_view,
             orch_view,
             ide_view,
+            active_project_path,
+            registered_projects,
+            projects_section_open: true,
+            threads_section_open: true,
+            coordinators_section_open: true,
             project_config,
             current_fps: 60,
             live_pty_log: Vec::new(),
@@ -277,8 +302,49 @@ impl BellonaApp {
             live_running: false,
             conflict_resolved: false,
             evidence_approved: false,
-            _subscriptions: vec![orch_sub, fps_sub, ob_sub],
+            _subscriptions: vec![orch_sub, fps_sub, ob_sub, chat_sub],
         }
+    }
+
+    fn apply_project_config(
+        &mut self,
+        project_path: PathBuf,
+        cfg: Option<ProjectConfig>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.registered_projects.contains(&project_path) {
+            self.registered_projects.push(project_path.clone());
+        }
+        self.active_project_path = project_path.clone();
+        let raw_domains = cfg.as_ref().map(|c| c.domains.clone()).unwrap_or_default();
+        self.domains = raw_domains
+            .iter()
+            .map(|d| DomainGroup {
+                name: format!("{} — {}", d.name.to_uppercase(), d.glob_scope).into(),
+                count_label: "0".into(),
+                worker_indices: Vec::new(),
+            })
+            .collect();
+        self.expanded_domains = vec![true; self.domains.len()];
+        self.orch_view.update(cx, |view, cx| {
+            view.orch = OrchestratorState::from_domains(&raw_domains);
+            view.role_names = cfg.as_ref().map(|c| c.roles.clone()).unwrap_or_default();
+            view.custom_svg_paths = cfg
+                .as_ref()
+                .map(|c| c.custom_svg_paths.clone())
+                .unwrap_or_default();
+            cx.notify();
+        });
+        self.chat_view.update(cx, |chat, cx| {
+            chat.set_project(project_path, cfg.as_ref(), cx);
+        });
+        self.project_config = cfg;
+        cx.notify();
+    }
+
+    fn switch_project(&mut self, project_path: PathBuf, cx: &mut Context<Self>) {
+        let cfg = ProjectConfig::load(&project_path).ok();
+        self.apply_project_config(project_path, cfg, cx);
     }
 
     fn run_live_worker_check(&mut self, worker_code: String, cx: &mut Context<Self>) {
@@ -397,6 +463,16 @@ impl BellonaApp {
                     )
                     .child(div().h(px(4.0)))
                     .child(
+                        RailButton::new("rail-chat", IconName::Bot)
+                            .active(self.active_rail == RailTab::Chat)
+                            .tooltip("Chat & Threads")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Chat;
+                                this.main_view = MainView::Chat;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         RailButton::new("rail-orchestrator", IconName::Globe)
                             .active(self.active_rail == RailTab::Orchestrator)
                             .tooltip("Home · Command Map")
@@ -434,8 +510,20 @@ impl BellonaApp {
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let threads = self.chat_view.read(cx).threads_summary();
+        let active_thread_id = self
+            .chat_view
+            .read(cx)
+            .active_thread_id()
+            .map(|s| s.to_string());
+        let active_proj_name = self
+            .active_project_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "workspace".into());
+
         v_flex()
-            .w(px(264.0))
+            .w(px(272.0))
             .h_full()
             .flex_shrink_0()
             .rounded(radius::PANEL)
@@ -445,148 +533,252 @@ impl BellonaApp {
             .overflow_hidden()
             .justify_between()
             .child(
-                v_flex()
+                h_flex()
                     .w_full()
-                    .px(px(12.0))
+                    .justify_between()
+                    .items_center()
+                    .px(px(14.0))
                     .pt(px(12.0))
-                    .gap(px(4.0))
+                    .pb(px(8.0))
+                    .border_b_1()
+                    .border_color(colors::border_subtle())
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors::text_primary())
+                            .child("Bellona"),
+                    )
                     .child(
                         h_flex()
+                            .gap(px(4.0))
+                            .items_center()
+                            .child(
+                                IconButton::new("sb-new-thread", IconName::Plus, "New Chat Thread")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.chat_view.update(cx, |chat, cx| {
+                                            chat.create_thread(None, cx);
+                                        });
+                                        this.active_rail = RailTab::Chat;
+                                        this.main_view = MainView::Chat;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("sb-new-project", IconName::Folder, "Onboard Project")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_rail = RailTab::Settings;
+                                        this.main_view = MainView::Onboarding;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                IconButton::new("sb-collapse", IconName::PanelLeft, "Collapse Sidebar (Cmd+B)")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sidebar_collapsed = true;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scroll()
+                    .px(px(10.0))
+                    .py(px(10.0))
+                    .gap(px(4.0))
+                    // SECTIONS
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .pb(px(2.0))
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors::text_dim())
+                            .child("SECTIONS"),
+                    )
+                    .child(
+                        SidebarRow::new("sec-chat", IconName::Bot, "Chat Threads")
+                            .active(self.main_view == MainView::Chat)
+                            .trailing(format!("{}", threads.len()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Chat;
+                                this.main_view = MainView::Chat;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        SidebarRow::new("sec-map", IconName::Globe, "Command Map")
+                            .active(self.main_view == MainView::OrchestratorMap)
+                            .trailing(format!("{}", self.domains.len()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Orchestrator;
+                                this.main_view = MainView::OrchestratorMap;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        SidebarRow::new("sec-ide", IconName::Code, "Workspace IDE")
+                            .active(self.main_view == MainView::Ide)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Editor;
+                                this.main_view = MainView::Ide;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        SidebarRow::new("sec-setup", IconName::Settings, "Project Setup")
+                            .active(self.main_view == MainView::Onboarding)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.active_rail = RailTab::Settings;
+                                this.main_view = MainView::Onboarding;
+                                cx.notify();
+                            })),
+                    )
+                    // PROJECTS
+                    .child(
+                        h_flex()
+                            .id("sec-hdr-projects")
                             .w_full()
                             .justify_between()
                             .items_center()
-                            .pb(px(8.0))
-                            .px(px(4.0))
+                            .pt(px(12.0))
+                            .px(px(6.0))
+                            .cursor_pointer()
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(10.0))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::text_primary())
-                                    .child("Command"),
+                                    .text_color(colors::text_dim())
+                                    .child("PROJECTS"),
                             )
                             .child(
-                                h_flex()
-                                    .gap(px(4.0))
-                                    .items_center()
-                                    .child(
-                                        IconButton::new("sb-new", IconName::Plus, "Onboard New Project")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_rail = RailTab::Settings;
-                                                this.main_view = MainView::Onboarding;
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        IconButton::new("sb-collapse", IconName::PanelLeft, "Collapse Sidebar")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.sidebar_collapsed = true;
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(colors::text_dim())
+                                    .child(if self.projects_section_open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.projects_section_open = !this.projects_section_open;
+                                cx.notify();
+                            })),
                     )
-                    .child(
-                        SidebarRow::new("sb-running", IconName::Zap, "Running")
-                            .icon_color(colors::signal_green())
-                            .trailing(format!("{}", self.workers.len())),
-                    )
-                    .child(
-                        SidebarRow::new("sb-worktrees", IconName::GitBranch, "CoW Worktrees")
-                            .trailing(format!("{}", self.workers.len())),
-                    )
-                    .child(
-                        div()
-                            .pt(px(12.0))
-                            .px(px(6.0))
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors::text_dim())
-                            .child("WORKSPACE"),
-                    )
+                    .when(self.projects_section_open, |col| {
+                        col.children(self.registered_projects.iter().enumerate().map(|(p_idx, path)| {
+                            let is_active = *path == self.active_project_path;
+                            let name = path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().to_string())
+                                .unwrap_or_else(|| path.display().to_string());
+                            let path_clone = path.clone();
+                            SidebarRow::new(("sb-proj", p_idx), IconName::Folder, name)
+                                .active(is_active)
+                                .trailing(if is_active { "active".to_string() } else { String::new() })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.switch_project(path_clone.clone(), cx);
+                                }))
+                        }))
+                        .child(
+                            SidebarRow::new("sb-add-project", IconName::Plus, "Add Project")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_rail = RailTab::Settings;
+                                    this.main_view = MainView::Onboarding;
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    // THREADS
                     .child(
                         h_flex()
+                            .id("sec-hdr-threads")
                             .w_full()
                             .justify_between()
                             .items_center()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(radius::PILL)
-                            .bg(colors::bg_card())
-                            .border_1()
-                            .border_color(colors::border_subtle())
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(div().text_color(colors::text_muted()).text_size(px(13.0)).child(IconName::Folder))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(colors::text_primary())
-                                            .child(
-                                                self.engine
-                                                    .repo_root
-                                                    .file_name()
-                                                    .map(|n| n.to_string_lossy().to_string())
-                                                    .unwrap_or_else(|| "workspace".into()),
-                                            ),
-                                    ),
-                            )
-                            .child(div().text_xs().text_color(colors::text_muted()).child(format!("{} domains", self.domains.len()))),
-                    )
-                    .child(
-                        div()
                             .pt(px(12.0))
                             .px(px(6.0))
-                            .text_size(px(10.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(colors::text_dim())
-                            .child("COORDINATORS"),
-                    )
-                    .children(self.domains.iter().enumerate().map(|(d_idx, dom)| {
-                        let expanded = self.expanded_domains.get(d_idx).copied().unwrap_or(false);
-                        v_flex()
-                            .w_full()
-                            .gap(px(2.0))
+                            .cursor_pointer()
                             .child(
-                                DomainHeader::new(
-                                    ("dom-row", d_idx),
-                                    dom.name.clone(),
-                                    dom.count_label.clone(),
-                                    expanded,
-                                    if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(v) = this.expanded_domains.get_mut(d_idx) {
-                                        *v = !*v;
-                                    }
-                                    cx.notify();
-                                })),
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors::text_dim())
+                                    .child("THREADS"),
                             )
-                            .when(expanded, |col| {
-                                col.children(dom.worker_indices.iter().map(|&w_idx| {
-                                    let s = &self.workers[w_idx];
-                                    let selected = self.main_view == MainView::WorkerDetail(w_idx);
-                                    let dot_color = if s.is_conflict && !self.conflict_resolved {
-                                        colors::signal_crimson_fg()
-                                    } else if s.is_ready {
-                                        colors::signal_green()
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(colors::text_dim())
+                                    .child(if self.threads_section_open {
+                                        IconName::ChevronDown
                                     } else {
-                                        colors::signal_amber()
-                                    };
+                                        IconName::ChevronRight
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.threads_section_open = !this.threads_section_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.threads_section_open, |col| {
+                        col.when(threads.is_empty(), |c| {
+                            c.child(
+                                div()
+                                    .id("sb-empty-new-thread")
+                                    .cursor_pointer()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(radius::CONTROL)
+                                    .text_xs()
+                                    .text_color(colors::text_muted())
+                                    .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
+                                    .child("+ Start first thread")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.chat_view.update(cx, |chat, cx| {
+                                            chat.create_thread(None, cx);
+                                        });
+                                        this.active_rail = RailTab::Chat;
+                                        this.main_view = MainView::Chat;
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .children(threads.into_iter().enumerate().map(|(t_idx, thr)| {
+                            let selected = self.main_view == MainView::Chat
+                                && active_thread_id.as_deref() == Some(thr.id.as_str());
+                            let dot_color = match thr.status {
+                                ThreadStatus::Running => colors::signal_amber(),
+                                ThreadStatus::Done => colors::signal_green(),
+                                ThreadStatus::Error => colors::signal_crimson_fg(),
+                                ThreadStatus::Waiting => colors::signal_amber(),
+                                ThreadStatus::Idle => colors::text_dim(),
+                            };
+                            let tid = thr.id.clone();
+                            h_flex()
+                                .id(("sb-thread", t_idx))
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(8.0))
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(radius::PILL)
+                                .cursor_pointer()
+                                .when(selected, |this| this.bg(colors::bg_elevated()))
+                                .hover(|st| st.bg(colors::bg_hover()))
+                                .child(
                                     h_flex()
-                                        .id(("sb-worker", w_idx))
-                                        .w_full()
-                                        .items_center()
                                         .gap(px(8.0))
-                                        .pl(px(22.0))
-                                        .pr(px(8.0))
-                                        .py(px(5.0))
-                                        .rounded(radius::PILL)
-                                        .cursor_pointer()
-                                        .when(selected, |this| this.bg(colors::bg_elevated()))
-                                        .hover(|st| st.bg(colors::bg_hover()))
+                                        .items_center()
+                                        .min_w_0()
+                                        .flex_1()
                                         .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(dot_color).flex_shrink_0())
                                         .child(
                                             div()
@@ -597,16 +789,83 @@ impl BellonaApp {
                                                     colors::text_secondary()
                                                 })
                                                 .truncate()
-                                                .child(format!("{} · {}", s.code, s.backend)),
-                                        )
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.active_rail = RailTab::Orchestrator;
-                                            this.main_view = MainView::WorkerDetail(w_idx);
-                                            cx.notify();
-                                        }))
+                                                .child(thr.title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(colors::text_dim())
+                                        .child(thr.provider),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.chat_view.update(cx, |chat, cx| {
+                                        chat.select_thread(&tid, cx);
+                                    });
+                                    this.active_rail = RailTab::Chat;
+                                    this.main_view = MainView::Chat;
+                                    cx.notify();
                                 }))
-                            })
-                    })),
+                        }))
+                    })
+                    // COORDINATORS
+                    .child(
+                        h_flex()
+                            .id("sec-hdr-coordinators")
+                            .w_full()
+                            .justify_between()
+                            .items_center()
+                            .pt(px(12.0))
+                            .px(px(6.0))
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors::text_dim())
+                                    .child(format!("COORDINATORS ({})", self.domains.len())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(colors::text_dim())
+                                    .child(if self.coordinators_section_open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    }),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.coordinators_section_open = !this.coordinators_section_open;
+                                cx.notify();
+                            })),
+                    )
+                    .when(self.coordinators_section_open, |col| {
+                        col.children(self.domains.iter().enumerate().map(|(d_idx, dom)| {
+                            let expanded = self.expanded_domains.get(d_idx).copied().unwrap_or(false);
+                            let dom_label = dom.name.clone();
+                            v_flex()
+                                .w_full()
+                                .gap(px(2.0))
+                                .child(
+                                    DomainHeader::new(
+                                        ("dom-row", d_idx),
+                                        dom.name.clone(),
+                                        dom.count_label.clone(),
+                                        expanded,
+                                        if expanded { IconName::ChevronDown } else { IconName::ChevronRight },
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.chat_view.update(cx, |chat, cx| {
+                                            chat.create_thread(Some(dom_label.to_string()), cx);
+                                        });
+                                        this.active_rail = RailTab::Chat;
+                                        this.main_view = MainView::Chat;
+                                        cx.notify();
+                                    })),
+                                )
+                        }))
+                    }),
             )
             .child(
                 h_flex()
@@ -617,8 +876,8 @@ impl BellonaApp {
                     .py(px(10.0))
                     .border_t_1()
                     .border_color(colors::border_subtle())
-                    .child(div().text_xs().text_color(colors::text_muted()).child(self.engine.active_epic_branch.clone()))
-                    .child(div().text_xs().text_color(colors::text_dim()).child(format!("{} workers", self.workers.len()))),
+                    .child(div().text_xs().text_color(colors::text_muted()).child(active_proj_name))
+                    .child(div().text_xs().text_color(colors::text_dim()).child(format!("{} domains", self.domains.len()))),
             )
     }
 
@@ -1669,28 +1928,46 @@ impl BellonaApp {
 
 impl Render for BellonaApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let proj_name = self
+            .active_project_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "workspace".into());
         let title_text = match self.main_view {
-            MainView::Onboarding => "Project Onboarding".to_string(),
+            MainView::Onboarding => format!("{proj_name} / Project Setup"),
+            MainView::Chat => {
+                if let Some(t) = self.chat_view.read(cx).active_thread_title() {
+                    format!("{proj_name} / Chat / {t}")
+                } else {
+                    format!("{proj_name} / Chat")
+                }
+            }
             MainView::OrchestratorMap => {
                 let role = self
                     .project_config
                     .as_ref()
                     .map(|c| c.roles.orchestrator.as_str())
                     .unwrap_or("Orchestrator");
-                format!("{role} · {}", self.engine.active_epic_branch)
+                format!("{proj_name} / {role}")
             }
             MainView::WorkerDetail(i) => self
                 .workers
                 .get(i)
-                .map(|w| format!("{} — {}", w.code, w.domain))
-                .unwrap_or_else(|| "Worker".to_string()),
-            MainView::Ide => "IDE · bellona (main)".to_string(),
+                .map(|w| format!("{proj_name} / {} — {}", w.code, w.domain))
+                .unwrap_or_else(|| format!("{proj_name} / Worker")),
+            MainView::Ide => format!("{proj_name} / IDE"),
         };
 
         v_flex()
             .size_full()
             .bg(colors::bg_frame())
             .text_color(colors::text_primary())
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                if ev.keystroke.modifiers.platform && ev.keystroke.key == "b" {
+                    this.sidebar_collapsed = !this.sidebar_collapsed;
+                    cx.notify();
+                }
+            }))
             .child(
                 TitleBar::new()
                     .bg(colors::bg_frame())
@@ -1829,6 +2106,7 @@ impl Render for BellonaApp {
                             .child(DotGridCanvas)
                             .child(match self.main_view {
                                 MainView::Onboarding => self.onboarding_view.clone().into_any_element(),
+                                MainView::Chat => self.chat_view.clone().into_any_element(),
                                 MainView::OrchestratorMap => self.orch_view.clone().into_any_element(),
                                 MainView::WorkerDetail(i) => self.render_worker_detail(i, cx).into_any_element(),
                                 MainView::Ide => self.ide_view.clone().into_any_element(),

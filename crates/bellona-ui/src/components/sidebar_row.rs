@@ -14,6 +14,8 @@ pub struct SidebarRow {
     icon_color: Rgba,
     label: SharedString,
     trailing: Option<SharedString>,
+    active: bool,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
 impl SidebarRow {
@@ -24,6 +26,8 @@ impl SidebarRow {
             icon_color: colors::text_muted(),
             label: label.into(),
             trailing: None,
+            active: false,
+            on_click: None,
         }
     }
 
@@ -36,10 +40,22 @@ impl SidebarRow {
         self.trailing = Some(text.into());
         self
     }
+
+    pub fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
 }
 
 impl RenderOnce for SidebarRow {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let active = self.active;
+        let on_click = self.on_click;
         h_flex()
             .id(self.id)
             .w_full()
@@ -48,16 +64,34 @@ impl RenderOnce for SidebarRow {
             .px(px(8.0))
             .py(px(5.0))
             .rounded(radius::PILL)
+            .cursor_pointer()
+            .when(active, |s| s.bg(colors::bg_elevated()))
             .hover(|s| s.bg(colors::bg_hover()))
             .child(
                 h_flex()
                     .gap(px(8.0))
                     .items_center()
-                    .child(div().text_color(self.icon_color).text_size(px(13.0)).child(self.icon))
-                    .child(div().text_xs().text_color(colors::text_secondary()).child(self.label)),
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .text_color(if active { colors::text_primary() } else { self.icon_color })
+                            .text_size(px(13.0))
+                            .child(self.icon),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(if active { colors::text_primary() } else { colors::text_secondary() })
+                            .truncate()
+                            .child(self.label),
+                    ),
             )
-            .when_some(self.trailing, |this, val| {
+            .when_some(self.trailing.filter(|t| !t.is_empty()), |this, val| {
                 this.child(div().text_xs().text_color(colors::text_muted()).child(val))
+            })
+            .when_some(on_click, |this, cb| {
+                this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })
     }
 }

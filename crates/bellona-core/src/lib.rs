@@ -19,8 +19,9 @@ pub use broker::{
 };
 pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
 pub use config::{
-    ProjectConfig, RoleNames, RoleSvgPaths, RoutingRule, generate_rule_suggestions_streaming,
-    generate_rule_suggestions_sync, restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync,
+    ProjectConfig, ProjectRegistry, RoleNames, RoleSvgPaths, RoutingRule,
+    generate_rule_suggestions_streaming, generate_rule_suggestions_sync,
+    restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync, run_provider_cli_in_dir_streaming,
     store_provider_api_key,
 };
 pub use discovery::{

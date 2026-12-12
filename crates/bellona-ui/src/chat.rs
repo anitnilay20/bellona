@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 use bellona_core::{ProjectConfig, run_provider_cli_in_dir_streaming};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::separator::Separator;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{Selectable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{Icon, Selectable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,8 @@ pub struct ChatMessage {
     pub tool_events: Vec<String>,
     #[serde(default)]
     pub duration_secs: Option<u64>,
+    #[serde(default)]
+    pub changed_files_count: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -70,10 +73,29 @@ pub enum ChatEvent {
     OpenIde,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CompletionMode {
+    Mention(String),
+    Slash(String),
+}
+
+const SLASH_COMMANDS: &[(&str, &str)] = &[
+    ("/plan", "Switch to Read-Only Plan mode"),
+    ("/turbo", "Switch to Turbo execution mode"),
+    ("/ask", "Switch to Ask Before Edits mode"),
+    ("/compact", "Compact older messages in this thread"),
+    ("/new", "Start a new conversation"),
+    ("/map", "Open 2.5D Command Map"),
+    ("/ide", "Open Workspace IDE"),
+    ("/clear", "Clear messages in active thread"),
+];
+
 pub struct ChatWorkspace {
     project_path: PathBuf,
     available_providers: Vec<String>,
     domains: Vec<String>,
+    project_files: Vec<String>,
+    git_changed_files: Vec<String>,
     threads: Vec<ChatThread>,
     active_thread_id: Option<String>,
     composer: Entity<TextareaState>,
@@ -87,6 +109,8 @@ pub struct ChatWorkspace {
     expanded_traces: HashSet<String>,
     copied_msg_id: Option<String>,
     dictation_hint: Option<String>,
+    active_completion: Option<CompletionMode>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl EventEmitter<ChatEvent> for ChatWorkspace {}
@@ -102,8 +126,19 @@ impl ChatWorkspace {
             TextareaState::new(window, cx)
                 .placeholder("Ask anything, @ to mention, / for actions")
         });
+        let sub_composer = cx.subscribe(&composer, |this, ent, ev: &InputEvent, cx| {
+            if matches!(ev, InputEvent::Change) {
+                let val = ent.read(cx).value().to_string();
+                this.active_completion = detect_completion(&val);
+                this.dictation_hint = None;
+                cx.notify();
+            }
+        });
+
         let available_providers = Self::extract_providers(config);
         let domains = Self::extract_domains(config);
+        let project_files = collect_project_files(&project_path);
+        let git_changed_files = collect_git_changed_files(&project_path);
         let selected_provider = available_providers
             .first()
             .cloned()
@@ -115,6 +150,8 @@ impl ChatWorkspace {
             project_path,
             available_providers,
             domains,
+            project_files,
+            git_changed_files,
             threads,
             active_thread_id,
             composer,
@@ -128,6 +165,8 @@ impl ChatWorkspace {
             expanded_traces: HashSet::new(),
             copied_msg_id: None,
             dictation_hint: None,
+            active_completion: None,
+            _subscriptions: vec![sub_composer],
         }
     }
 
@@ -185,6 +224,8 @@ impl ChatWorkspace {
         self.project_path = project_path;
         self.available_providers = Self::extract_providers(config);
         self.domains = Self::extract_domains(config);
+        self.project_files = collect_project_files(&self.project_path);
+        self.git_changed_files = collect_git_changed_files(&self.project_path);
         if !self.available_providers.contains(&self.selected_provider) {
             self.selected_provider = self
                 .available_providers
@@ -197,6 +238,7 @@ impl ChatWorkspace {
         self.live_stream_lines.clear();
         self.running_started = None;
         self.expanded_traces.clear();
+        self.active_completion = None;
         cx.emit(ChatEvent::ThreadsChanged);
         cx.notify();
     }
@@ -303,7 +345,98 @@ impl ChatWorkspace {
         self.composer.update(cx, |state, cx| {
             state.set_value(&next, window, cx);
         });
+        self.active_completion = None;
         cx.notify();
+    }
+
+    fn apply_mention(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.composer.read(cx).value().to_string();
+        let next = if let Some(pos) = current.rfind('@') {
+            format!("{}@{} ", &current[..pos], target)
+        } else {
+            format!("{current} @{target} ")
+        };
+        self.composer.update(cx, |state, cx| {
+            state.set_value(&next, window, cx);
+        });
+        self.active_completion = None;
+        cx.notify();
+    }
+
+    fn execute_slash_command(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let normalized = cmd.trim().to_ascii_lowercase();
+        let handled = match normalized.as_str() {
+            "/plan" => {
+                self.set_mode("Plan", cx);
+                true
+            }
+            "/turbo" => {
+                self.set_mode("Turbo", cx);
+                true
+            }
+            "/ask" => {
+                self.set_mode("Ask", cx);
+                true
+            }
+            "/new" => {
+                self.create_thread(None, cx);
+                true
+            }
+            "/map" => {
+                cx.emit(ChatEvent::OpenMap);
+                true
+            }
+            "/ide" => {
+                cx.emit(ChatEvent::OpenIde);
+                true
+            }
+            "/clear" => {
+                if let Some(id) = self.active_thread_id.clone()
+                    && let Some(t) = self.threads.iter_mut().find(|t| t.id == id)
+                {
+                    t.messages.clear();
+                    t.status = ThreadStatus::Idle;
+                    self.save_threads();
+                    cx.emit(ChatEvent::ThreadsChanged);
+                }
+                true
+            }
+            "/compact" => {
+                if let Some(id) = self.active_thread_id.clone()
+                    && let Some(t) = self.threads.iter_mut().find(|t| t.id == id)
+                    && t.messages.len() > 2
+                {
+                    let count = t.messages.len();
+                    let last = t.messages.pop();
+                    t.messages.clear();
+                    t.messages.push(ChatMessage {
+                        id: format!("msg-compact-{count}"),
+                        role: ChatRole::Assistant,
+                        author: "Bellona".to_string(),
+                        provider: None,
+                        content: format!("Compacted {count} earlier messages into thread context."),
+                        tool_events: Vec::new(),
+                        duration_secs: None,
+                        changed_files_count: None,
+                    });
+                    if let Some(m) = last {
+                        t.messages.push(m);
+                    }
+                    self.save_threads();
+                    cx.emit(ChatEvent::ThreadsChanged);
+                }
+                true
+            }
+            _ => false,
+        };
+        if handled {
+            self.composer.update(cx, |state, cx| {
+                state.set_value("", window, cx);
+            });
+            self.active_completion = None;
+            cx.notify();
+        }
+        handled
     }
 
     fn attach_file_to_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -344,10 +477,7 @@ impl ChatWorkspace {
         cx.notify();
         std::thread::spawn(|| {
             let _ = std::process::Command::new("osascript")
-                .args([
-                    "-e",
-                    "tell application \"System Events\" to key code 63",
-                ])
+                .args(["-e", "tell application \"System Events\" to key code 63"])
                 .output();
         });
     }
@@ -357,9 +487,13 @@ impl ChatWorkspace {
         if prompt.is_empty() || self.running_started.is_some() {
             return;
         }
+        if prompt.starts_with('/') && self.execute_slash_command(&prompt, window, cx) {
+            return;
+        }
         self.composer.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
+        self.active_completion = None;
         self.dispatch_prompt_text(prompt, cx);
     }
 
@@ -414,6 +548,7 @@ impl ChatWorkspace {
                 content: prompt.clone(),
                 tool_events: Vec::new(),
                 duration_secs: None,
+                changed_files_count: None,
             });
         }
         self.save_threads();
@@ -445,7 +580,7 @@ impl ChatWorkspace {
 
         enum StreamMsg {
             Line(String),
-            Done(Result<String, String>),
+            Done(Result<String, String>, Vec<String>),
         }
 
         let (tx, rx) = std::sync::mpsc::channel::<StreamMsg>();
@@ -462,7 +597,8 @@ impl ChatWorkspace {
                 },
             )
             .map_err(|e| e.to_string());
-            let _ = tx.send(StreamMsg::Done(res));
+            let changed = collect_git_changed_files(&repo_root);
+            let _ = tx.send(StreamMsg::Done(res, changed));
         });
 
         let tid = thread_id;
@@ -490,12 +626,18 @@ impl ChatWorkspace {
                                     }
                                     view.scroll_handle.scroll_to_bottom();
                                 }
-                                StreamMsg::Done(res) => {
+                                StreamMsg::Done(res, changed_files) => {
                                     let elapsed = view
                                         .running_started
                                         .map(|s| s.elapsed().as_secs())
                                         .unwrap_or(0);
                                     view.running_started = None;
+                                    view.git_changed_files = changed_files;
+                                    let changed_count = if view.git_changed_files.is_empty() {
+                                        None
+                                    } else {
+                                        Some(view.git_changed_files.len())
+                                    };
                                     let events = std::mem::take(&mut view.live_stream_lines);
                                     if let Some(t) = view.threads.iter_mut().find(|t| t.id == tid) {
                                         match res {
@@ -509,6 +651,7 @@ impl ChatWorkspace {
                                                     content: reply.trim().to_string(),
                                                     tool_events: events,
                                                     duration_secs: Some(elapsed),
+                                                    changed_files_count: changed_count,
                                                 });
                                             }
                                             Err(err) => {
@@ -521,6 +664,7 @@ impl ChatWorkspace {
                                                     content: format!("Error: {err}"),
                                                     tool_events: events,
                                                     duration_secs: Some(elapsed),
+                                                    changed_files_count: None,
                                                 });
                                             }
                                         }
@@ -565,7 +709,7 @@ impl ChatWorkspace {
             .h_full()
             .flex_shrink_0()
             .p(px(12.0))
-            .gap(px(14.0))
+            .gap(px(12.0))
             .rounded(radius::PANEL)
             .bg(colors::bg_card())
             .border_1()
@@ -595,80 +739,94 @@ impl ChatWorkspace {
             // Quick Links
             .child(
                 v_flex()
-                    .gap(px(4.0))
+                    .gap(px(2.0))
                     .child(
-                        h_flex()
-                            .id("ov-map")
-                            .cursor_pointer()
-                            .justify_between()
-                            .items_center()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(radius::CONTROL)
-                            .hover(|s| s.bg(colors::bg_hover()))
+                        Button::new("ov-review")
+                            .ghost()
+                            .compact()
+                            .with_size(Size::Small)
+                            .w_full()
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .w_full()
+                                    .justify_between()
                                     .items_center()
-                                    .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::Globe))
-                                    .child(div().text_xs().text_color(colors::text_primary()).child("Command Map")),
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(Icon::new(IconName::GitBranch).size(px(13.0)))
+                                            .child("Review"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if self.git_changed_files.is_empty() {
+                                                colors::text_dim()
+                                            } else {
+                                                colors::signal_green()
+                                            })
+                                            .child(format!("{} files", self.git_changed_files.len())),
+                                    ),
                             )
-                            .child(div().text_xs().text_color(colors::text_dim()).child(format!("{}", self.domains.len())))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(ChatEvent::OpenMap);
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .id("ov-ide")
-                            .cursor_pointer()
-                            .justify_between()
-                            .items_center()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(radius::CONTROL)
-                            .hover(|s| s.bg(colors::bg_hover()))
-                            .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::Code))
-                                    .child(div().text_xs().text_color(colors::text_primary()).child("Open IDE")),
-                            )
-                            .child(div().text_xs().text_color(colors::text_dim()).child("›"))
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.emit(ChatEvent::OpenIde);
                             })),
                     )
                     .child(
-                        h_flex()
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .justify_between()
-                            .items_center()
+                        Button::new("ov-map")
+                            .ghost()
+                            .compact()
+                            .with_size(Size::Small)
+                            .w_full()
                             .child(
                                 h_flex()
-                                    .gap(px(8.0))
+                                    .w_full()
+                                    .justify_between()
                                     .items_center()
-                                    .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::Terminal))
-                                    .child(div().text_xs().text_color(colors::text_secondary()).child("Provider")),
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(Icon::new(IconName::Globe).size(px(13.0)))
+                                            .child("Command Map"),
+                                    )
+                                    .child(div().text_xs().text_color(colors::text_dim()).child(format!("{}", self.domains.len()))),
                             )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ChatEvent::OpenMap);
+                            })),
+                    )
+                    .child(
+                        Button::new("ov-ide")
+                            .ghost()
+                            .compact()
+                            .with_size(Size::Small)
+                            .w_full()
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(colors::text_muted())
-                                    .child(provider_label(&self.selected_provider)),
-                            ),
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        h_flex()
+                                            .gap(px(8.0))
+                                            .items_center()
+                                            .child(Icon::new(IconName::Code).size(px(13.0)))
+                                            .child("Files & IDE"),
+                                    )
+                                    .child(Icon::new(IconName::ChevronRight).size(px(12.0))),
+                            )
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(ChatEvent::OpenIde);
+                            })),
                     ),
             )
             .child(Separator::horizontal())
             // Coordinators
             .child(
                 v_flex()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(colors::border_subtle())
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(
                         h_flex()
                             .justify_between()
@@ -697,29 +855,29 @@ impl ChatWorkspace {
                     })
                     .children(self.domains.iter().take(6).enumerate().map(|(i, dom)| {
                         let dom_name = dom.clone();
-                        h_flex()
-                            .id(("ov-dom", i))
-                            .cursor_pointer()
-                            .gap(px(6.0))
-                            .items_center()
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .rounded(radius::CONTROL)
-                            .hover(|s| s.bg(colors::bg_hover()))
-                            .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(colors::text_dim()))
-                            .child(div().text_xs().text_color(colors::text_secondary()).truncate().child(dom.clone()))
+                        Button::new(("ov-dom", i))
+                            .ghost()
+                            .compact()
+                            .with_size(Size::Small)
+                            .w_full()
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .gap(px(6.0))
+                                    .items_center()
+                                    .child(div().w(px(5.0)).h(px(5.0)).rounded_full().bg(colors::text_dim()).flex_shrink_0())
+                                    .child(div().text_xs().text_color(colors::text_secondary()).truncate().child(dom.clone())),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.create_thread(Some(dom_name.clone()), cx);
                             }))
                     })),
             )
+            .child(Separator::horizontal())
             // Background Tasks
             .child(
                 v_flex()
-                    .pt(px(10.0))
-                    .border_t_1()
-                    .border_color(colors::border_subtle())
-                    .gap(px(6.0))
+                    .gap(px(4.0))
                     .child(
                         h_flex()
                             .justify_between()
@@ -739,24 +897,29 @@ impl ChatWorkspace {
                             ),
                     )
                     .child(if is_running {
-                        div()
-                            .text_xs()
-                            .text_color(colors::signal_amber())
-                            .child(format!(">_ {} turn ({elapsed_secs}s)", provider_label(&self.selected_provider)))
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .child(Spinner::new().small())
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(colors::signal_amber())
+                                    .child(format!("{} turn ({elapsed_secs}s)", provider_label(&self.selected_provider))),
+                            )
+                            .into_any_element()
                     } else {
                         div()
                             .text_xs()
                             .text_color(colors::text_dim())
                             .child("Idle")
+                            .into_any_element()
                     }),
             )
             // Thread Details
             .when_some(active_thread, |el, thr| {
-                el.child(
+                el.child(Separator::horizontal()).child(
                     v_flex()
-                        .pt(px(10.0))
-                        .border_t_1()
-                        .border_color(colors::border_subtle())
                         .gap(px(4.0))
                         .child(
                             div()
@@ -769,10 +932,140 @@ impl ChatWorkspace {
                             div()
                                 .text_xs()
                                 .text_color(colors::text_secondary())
-                                .child(format!("{} messages · {} mode", thr.messages.len(), thr.mode)),
+                                .child(format!(
+                                    "{} messages · {} ({})",
+                                    thr.messages.len(),
+                                    thr.mode,
+                                    self.selected_effort
+                                )),
                         ),
                 )
             })
+    }
+
+    fn render_completion_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let mode = self.active_completion.as_ref()?;
+        match mode {
+            CompletionMode::Slash(q) => {
+                let q_low = q.to_ascii_lowercase();
+                let matches: Vec<(&'static str, &'static str)> = SLASH_COMMANDS
+                    .iter()
+                    .copied()
+                    .filter(|(cmd, desc)| {
+                        q_low.is_empty()
+                            || cmd.contains(&q_low)
+                            || desc.to_ascii_lowercase().contains(&q_low)
+                    })
+                    .collect();
+                if matches.is_empty() {
+                    return None;
+                }
+                Some(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(740.0))
+                        .p(px(6.0))
+                        .gap(px(2.0))
+                        .rounded(radius::CARD)
+                        .bg(colors::bg_elevated())
+                        .border_1()
+                        .border_color(colors::border_card())
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors::text_dim())
+                                .child("SLASH ACTIONS"),
+                        )
+                        .children(matches.into_iter().enumerate().map(|(i, (cmd, desc))| {
+                            Button::new(("slash-item", i))
+                                .ghost()
+                                .compact()
+                                .with_size(Size::Small)
+                                .w_full()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(cmd))
+                                        .child(div().text_xs().text_color(colors::text_muted()).child(desc)),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.execute_slash_command(cmd, window, cx);
+                                }))
+                        }))
+                        .into_any_element(),
+                )
+            }
+            CompletionMode::Mention(q) => {
+                let q_low = q.to_ascii_lowercase();
+                let mut items: Vec<(String, &'static str)> = Vec::new();
+                for d in &self.domains {
+                    if q_low.is_empty() || d.to_ascii_lowercase().contains(&q_low) {
+                        items.push((d.clone(), "Domain"));
+                    }
+                    if items.len() >= 4 {
+                        break;
+                    }
+                }
+                for f in &self.project_files {
+                    if q_low.is_empty() || f.to_ascii_lowercase().contains(&q_low) {
+                        items.push((f.clone(), "File"));
+                    }
+                    if items.len() >= 10 {
+                        break;
+                    }
+                }
+                if items.is_empty() {
+                    return None;
+                }
+                Some(
+                    v_flex()
+                        .w_full()
+                        .max_w(px(740.0))
+                        .p(px(6.0))
+                        .gap(px(2.0))
+                        .rounded(radius::CARD)
+                        .bg(colors::bg_elevated())
+                        .border_1()
+                        .border_color(colors::border_card())
+                        .shadow_lg()
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .text_size(px(10.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(colors::text_dim())
+                                .child("MENTION DOMAIN OR FILE"),
+                        )
+                        .children(items.into_iter().enumerate().map(|(i, (target, kind))| {
+                            let target_clone = target.clone();
+                            Button::new(("mention-item", i))
+                                .ghost()
+                                .compact()
+                                .with_size(Size::Small)
+                                .w_full()
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .child(div().text_xs().text_color(colors::text_primary()).truncate().child(format!("@{target}")))
+                                        .child(div().text_size(px(10.0)).text_color(colors::text_dim()).child(kind)),
+                                )
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.apply_mention(&target_clone, window, cx);
+                                }))
+                        }))
+                        .into_any_element(),
+                )
+            }
+        }
     }
 }
 
@@ -789,8 +1082,6 @@ impl Render for ChatWorkspace {
             .running_started
             .map(|t| t.elapsed().as_secs())
             .unwrap_or(0);
-        let spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-            [(elapsed_secs as usize) % 10];
         let project_name = self
             .project_path
             .file_name()
@@ -816,24 +1107,19 @@ impl Render for ChatWorkspace {
                             .justify_between()
                             .items_center()
                             .px(px(12.0))
-                            .pb(px(8.0))
+                            .pb(px(6.0))
                             .child(
-                                h_flex()
-                                    .gap(px(8.0))
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(colors::text_muted())
-                                            .child(match active_thread.as_ref().and_then(|t| t.domain.as_ref()) {
-                                                Some(dom) => format!("{project_name} · {dom}"),
-                                                None => format!("{project_name} · Root Orchestrator"),
-                                            }),
-                                    ),
+                                div()
+                                    .text_xs()
+                                    .text_color(colors::text_muted())
+                                    .child(match active_thread.as_ref().and_then(|t| t.domain.as_ref()) {
+                                        Some(dom) => format!("{project_name} · {dom}"),
+                                        None => format!("{project_name} · Root Orchestrator"),
+                                    }),
                             )
                             .child(
                                 h_flex()
-                                    .gap(px(6.0))
+                                    .gap(px(4.0))
                                     .items_center()
                                     .child(
                                         IconButton::new("chat-new-thread", IconName::Plus, "New Conversation")
@@ -867,7 +1153,7 @@ impl Render for ChatWorkspace {
                             .child(
                                 v_flex()
                                     .w_full()
-                                    .max_w(px(760.0))
+                                    .max_w(px(740.0))
                                     .gap(px(20.0))
                                     .pb(px(16.0))
                                     .when(
@@ -895,7 +1181,7 @@ impl Render for ChatWorkspace {
                                                         div()
                                                             .text_xs()
                                                             .text_color(colors::text_muted())
-                                                            .child("Ask anything, @ to mention a domain, or dispatch an agent task."),
+                                                            .child("Type @ to mention a file or domain, / for actions, or ask your agent anything."),
                                                     ),
                                             )
                                         },
@@ -909,7 +1195,6 @@ impl Render for ChatWorkspace {
                                             .enumerate()
                                             .map(|(m_idx, msg)| {
                                                 if msg.role == ChatRole::User {
-                                                    // Right-aligned pill bubble like Antigravity
                                                     h_flex()
                                                         .w_full()
                                                         .justify_end()
@@ -928,7 +1213,6 @@ impl Render for ChatWorkspace {
                                                         )
                                                         .into_any_element()
                                                 } else {
-                                                    // Borderless editorial assistant turn
                                                     let msg_id = msg.id.clone();
                                                     let trace_open = self.expanded_traces.contains(&msg_id);
                                                     let has_trace = !msg.tool_events.is_empty();
@@ -944,21 +1228,31 @@ impl Render for ChatWorkspace {
                                                     v_flex()
                                                         .w_full()
                                                         .gap(px(10.0))
-                                                        // Collapsible "Worked for Xs ›"
+                                                        // Collapsible "Worked for Xs"
                                                         .when(has_trace || msg.duration_secs.is_some(), |col| {
                                                             col.child(
-                                                                h_flex()
-                                                                    .id(("worked-toggle", m_idx))
-                                                                    .cursor_pointer()
-                                                                    .gap(px(6.0))
-                                                                    .items_center()
-                                                                    .text_xs()
-                                                                    .text_color(colors::text_muted())
-                                                                    .hover(|s| s.text_color(colors::text_primary()))
-                                                                    .child(worked_label)
-                                                                    .when(has_trace, |r| {
-                                                                        r.child(if trace_open { "⌄" } else { "›" })
-                                                                    })
+                                                                Button::new(("worked-toggle", m_idx))
+                                                                    .ghost()
+                                                                    .compact()
+                                                                    .with_size(Size::Small)
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .gap(px(4.0))
+                                                                            .items_center()
+                                                                            .text_xs()
+                                                                            .text_color(colors::text_muted())
+                                                                            .child(worked_label)
+                                                                            .when(has_trace, |r| {
+                                                                                r.child(
+                                                                                    Icon::new(if trace_open {
+                                                                                        IconName::ChevronDown
+                                                                                    } else {
+                                                                                        IconName::ChevronRight
+                                                                                    })
+                                                                                    .size(px(12.0)),
+                                                                                )
+                                                                            }),
+                                                                    )
                                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                                         if this.expanded_traces.contains(&msg_id_trace) {
                                                                             this.expanded_traces.remove(&msg_id_trace);
@@ -985,53 +1279,50 @@ impl Render for ChatWorkspace {
                                                                     })),
                                                             )
                                                         })
-                                                        // Editorial prose output directly on canvas
+                                                        // Native gpui-kit Markdown rendering
                                                         .child(
-                                                            v_flex()
-                                                                .w_full()
-                                                                .gap(px(6.0))
-                                                                .children(msg.content.lines().map(|line| {
-                                                                    let trimmed = line.trim_start();
-                                                                    if trimmed.is_empty() {
-                                                                        div().h(px(4.0)).into_any_element()
-                                                                    } else if trimmed.starts_with("### ") || trimmed.starts_with("## ") || trimmed.starts_with("# ") {
-                                                                        let heading = trimmed.trim_start_matches('#').trim();
-                                                                        div()
-                                                                            .pt(px(4.0))
-                                                                            .text_sm()
-                                                                            .font_weight(FontWeight::SEMIBOLD)
-                                                                            .text_color(colors::text_primary())
-                                                                            .child(heading.to_string())
-                                                                            .into_any_element()
-                                                                    } else if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
-                                                                        h_flex()
-                                                                            .gap(px(8.0))
-                                                                            .items_start()
-                                                                            .pl(px(8.0))
-                                                                            .child(div().text_sm().text_color(colors::text_muted()).child("•"))
-                                                                            .child(
-                                                                                div()
-                                                                                    .flex_1()
-                                                                                    .text_sm()
-                                                                                    .text_color(colors::text_primary())
-                                                                                    .child(trimmed[2..].to_string()),
-                                                                            )
-                                                                            .into_any_element()
-                                                                    } else {
-                                                                        div()
-                                                                            .text_sm()
-                                                                            .text_color(colors::text_primary())
-                                                                            .child(line.to_string())
-                                                                            .into_any_element()
-                                                                    }
-                                                                })),
+                                                            TextView::markdown(("msg-md", m_idx), msg.content.clone())
+                                                                .selectable(true),
                                                         )
+                                                        // Changed Files Review Bar (like preview)
+                                                        .when_some(msg.changed_files_count.filter(|&n| n > 0), |col, n| {
+                                                            col.child(
+                                                                h_flex()
+                                                                    .w_full()
+                                                                    .justify_between()
+                                                                    .items_center()
+                                                                    .px(px(12.0))
+                                                                    .py(px(8.0))
+                                                                    .rounded(radius::CARD)
+                                                                    .bg(colors::bg_card())
+                                                                    .border_1()
+                                                                    .border_color(colors::border_subtle())
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .gap(px(6.0))
+                                                                            .items_center()
+                                                                            .text_xs()
+                                                                            .text_color(colors::text_secondary())
+                                                                            .child(format!("{n} files changed"))
+                                                                            .child(Icon::new(IconName::ChevronRight).size(px(12.0))),
+                                                                    )
+                                                                    .child(
+                                                                        Button::new(("review-files", m_idx))
+                                                                            .outline()
+                                                                            .compact()
+                                                                            .with_size(Size::Small)
+                                                                            .label("Review")
+                                                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                                                cx.emit(ChatEvent::OpenIde);
+                                                                            })),
+                                                                    ),
+                                                            )
+                                                        })
                                                         // Action toolbar underneath
                                                         .child(
                                                             h_flex()
-                                                                .gap(px(10.0))
+                                                                .gap(px(6.0))
                                                                 .items_center()
-                                                                .pt(px(2.0))
                                                                 .child(
                                                                     IconButton::new(
                                                                         ("copy-msg", m_idx),
@@ -1053,6 +1344,7 @@ impl Render for ChatWorkspace {
                                                                 .when_some(msg.provider, |row, p| {
                                                                     row.child(
                                                                         div()
+                                                                            .pl(px(4.0))
                                                                             .text_xs()
                                                                             .text_color(colors::text_dim())
                                                                             .child(provider_label(&p)),
@@ -1063,7 +1355,7 @@ impl Render for ChatWorkspace {
                                                 }
                                             }),
                                     )
-                                    // Live running turn output (borderless + subtle trace)
+                                    // Live running turn output
                                     .when(is_running, |el| {
                                         el.child(
                                             v_flex()
@@ -1104,19 +1396,24 @@ impl Render for ChatWorkspace {
                                     }),
                             ),
                     )
-                    // Floating Bottom Composer
+                    // Floating Bottom Composer + Live @ / Completion Popup
                     .child(
                         v_flex()
                             .w_full()
                             .items_center()
                             .px(px(20.0))
                             .pb(px(6.0))
-                            .pt(px(6.0))
+                            .pt(px(4.0))
+                            .gap(px(6.0))
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 if ev.keystroke.modifiers.platform && ev.keystroke.key == "enter" {
                                     this.send_prompt(window, cx);
+                                } else if ev.keystroke.key == "escape" && this.active_completion.is_some() {
+                                    this.active_completion = None;
+                                    cx.notify();
                                 }
                             }))
+                            .when_some(self.render_completion_popup(cx), |col, popup| col.child(popup))
                             .child(
                                 v_flex()
                                     .relative()
@@ -1153,11 +1450,12 @@ impl Render for ChatWorkspace {
 
                                         h_flex()
                                             .w_full()
+                                            .h(px(32.0))
                                             .justify_between()
                                             .items_center()
                                             .child(
                                                 h_flex()
-                                                    .gap(px(6.0))
+                                                    .gap(px(4.0))
                                                     .items_center()
                                                     .child(
                                                         Popover::new("cmp-attach-popover")
@@ -1187,6 +1485,7 @@ impl Render for ChatWorkspace {
                                                                             .ghost()
                                                                             .compact()
                                                                             .with_size(Size::Small)
+                                                                            .w_full()
                                                                             .label("Attach File (@path)...")
                                                                             .on_click(move |_, window, cx| {
                                                                                 e_file.update(cx, |this, cx| this.attach_file_to_composer(window, cx));
@@ -1198,6 +1497,7 @@ impl Render for ChatWorkspace {
                                                                             .ghost()
                                                                             .compact()
                                                                             .with_size(Size::Small)
+                                                                            .w_full()
                                                                             .label("New Conversation")
                                                                             .on_click(move |_, window, cx| {
                                                                                 e_new.update(cx, |this, cx| {
@@ -1224,6 +1524,7 @@ impl Render for ChatWorkspace {
                                                                                     .ghost()
                                                                                     .compact()
                                                                                     .with_size(Size::Small)
+                                                                                    .w_full()
                                                                                     .label(format!("@{dom}"))
                                                                                     .on_click(move |_, window, cx| {
                                                                                         e_dom.update(cx, |this, cx| this.insert_into_composer(&tag, window, cx));
@@ -1245,12 +1546,31 @@ impl Render for ChatWorkspace {
                                                                     .tooltip("Select Model & Reasoning Effort")
                                                                     .child(
                                                                         h_flex()
-                                                                            .gap(px(6.0))
+                                                                            .gap(px(5.0))
                                                                             .items_center()
-                                                                            .child(div().text_size(px(12.0)).text_color(colors::signal_amber()).child(IconName::Sparkles))
-                                                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(colors::text_primary()).child(provider_label(&self.selected_provider)))
-                                                                            .child(div().text_xs().text_color(colors::text_muted()).child(self.selected_effort.clone()))
-                                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄")),
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(colors::signal_amber())
+                                                                                    .child(Icon::new(IconName::Sparkles).size(px(13.0))),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .font_weight(FontWeight::MEDIUM)
+                                                                                    .text_color(colors::text_primary())
+                                                                                    .child(provider_label(&self.selected_provider)),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .text_color(colors::text_muted())
+                                                                                    .child(self.selected_effort.clone()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(colors::text_muted())
+                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0))),
+                                                                            ),
                                                                     ),
                                                             )
                                                             .content(move |_, _, cx| {
@@ -1279,12 +1599,16 @@ impl Render for ChatWorkspace {
                                                                             .ghost()
                                                                             .compact()
                                                                             .with_size(Size::Small)
+                                                                            .w_full()
                                                                             .selected(active)
-                                                                            .label(if active {
-                                                                                format!("{}  ✓", provider_label(&p))
-                                                                            } else {
-                                                                                provider_label(&p).to_string()
-                                                                            })
+                                                                            .child(
+                                                                                h_flex()
+                                                                                    .w_full()
+                                                                                    .justify_between()
+                                                                                    .items_center()
+                                                                                    .child(provider_label(&p))
+                                                                                    .when(active, |r| r.child(Icon::new(IconName::Check).size(px(12.0)))),
+                                                                            )
                                                                             .on_click(move |_, window, cx| {
                                                                                 e_p.update(cx, |this, cx| this.set_provider(p_clone.clone(), cx));
                                                                                 pop_p.update(cx, |s, cx| s.dismiss(window, cx));
@@ -1324,7 +1648,7 @@ impl Render for ChatWorkspace {
                                             )
                                             .child(
                                                 h_flex()
-                                                    .gap(px(8.0))
+                                                    .gap(px(6.0))
                                                     .items_center()
                                                     .child(
                                                         Popover::new("cmp-mode-popover")
@@ -1340,9 +1664,22 @@ impl Render for ChatWorkspace {
                                                                         h_flex()
                                                                             .gap(px(5.0))
                                                                             .items_center()
-                                                                            .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ShieldCheck))
-                                                                            .child(div().text_xs().text_color(colors::text_secondary()).child(self.selected_mode.clone()))
-                                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄")),
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(colors::text_muted())
+                                                                                    .child(Icon::new(IconName::ShieldCheck).size(px(13.0))),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_xs()
+                                                                                    .text_color(colors::text_secondary())
+                                                                                    .child(self.selected_mode.clone()),
+                                                                            )
+                                                                            .child(
+                                                                                div()
+                                                                                    .text_color(colors::text_muted())
+                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0))),
+                                                                            ),
                                                                     ),
                                                             )
                                                             .content(move |_, _, cx| {
@@ -1360,8 +1697,16 @@ impl Render for ChatWorkspace {
                                                                             .ghost()
                                                                             .compact()
                                                                             .with_size(Size::Small)
+                                                                            .w_full()
                                                                             .selected(active)
-                                                                            .label(if active { format!("{m}  ✓") } else { m.to_string() })
+                                                                            .child(
+                                                                                h_flex()
+                                                                                    .w_full()
+                                                                                    .justify_between()
+                                                                                    .items_center()
+                                                                                    .child(m)
+                                                                                    .when(active, |r| r.child(Icon::new(IconName::Check).size(px(12.0)))),
+                                                                            )
                                                                             .on_click(move |_, window, cx| {
                                                                                 e_m.update(cx, |this, cx| this.set_mode(m, cx));
                                                                                 pop_m.update(cx, |s, cx| s.dismiss(window, cx));
@@ -1407,6 +1752,78 @@ impl Render for ChatWorkspace {
                 ))
             })
     }
+}
+
+fn detect_completion(input: &str) -> Option<CompletionMode> {
+    let trimmed = input.trim_start();
+    if trimmed.starts_with('/') && !trimmed.contains(' ') && !trimmed.contains('\n') {
+        return Some(CompletionMode::Slash(trimmed.to_string()));
+    }
+    if let Some(pos) = input.rfind('@') {
+        let before_ok = pos == 0
+            || input[..pos]
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_whitespace());
+        let query = &input[pos + 1..];
+        if before_ok && !query.contains(char::is_whitespace) {
+            return Some(CompletionMode::Mention(query.to_string()));
+        }
+    }
+    None
+}
+
+fn collect_project_files(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    fn walk(base: &Path, dir: &Path, depth: usize, out: &mut Vec<String>) {
+        if depth > 3 || out.len() >= 120 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if out.len() >= 120 {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if matches!(
+                name_s.as_ref(),
+                ".git" | "target" | "node_modules" | ".bellona" | ".DS_Store"
+            ) {
+                continue;
+            }
+            if path.is_dir() {
+                walk(base, &path, depth + 1, out);
+            } else if let Ok(rel) = path.strip_prefix(base) {
+                out.push(rel.display().to_string());
+            }
+        }
+    }
+    walk(root, root, 0, &mut out);
+    out.sort();
+    out
+}
+
+fn collect_git_changed_files(root: &Path) -> Vec<String> {
+    let Ok(out) = std::process::Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(root)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_string())
+        .collect()
 }
 
 fn provider_label(id: &str) -> &'static str {

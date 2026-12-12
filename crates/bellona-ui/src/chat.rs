@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use bellona_core::{ProjectConfig, run_provider_cli_in_dir_streaming};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -75,12 +76,17 @@ pub struct ChatWorkspace {
     composer: Entity<TextareaState>,
     scroll_handle: ScrollHandle,
     selected_provider: String,
+    selected_effort: String,
     selected_mode: String,
     running_started: Option<Instant>,
     live_stream_lines: Vec<String>,
     show_overview: bool,
+    show_attach_menu: bool,
+    show_provider_menu: bool,
+    show_mode_menu: bool,
     expanded_traces: HashSet<String>,
     copied_msg_id: Option<String>,
+    dictation_hint: Option<String>,
 }
 
 impl EventEmitter<ChatEvent> for ChatWorkspace {}
@@ -114,12 +120,17 @@ impl ChatWorkspace {
             composer,
             scroll_handle: ScrollHandle::new(),
             selected_provider,
-            selected_mode: "Agent".to_string(),
+            selected_effort: "Medium".to_string(),
+            selected_mode: "Turbo".to_string(),
             running_started: None,
             live_stream_lines: Vec::new(),
             show_overview: true,
+            show_attach_menu: false,
+            show_provider_menu: false,
+            show_mode_menu: false,
             expanded_traces: HashSet::new(),
             copied_msg_id: None,
+            dictation_hint: None,
         }
     }
 
@@ -258,32 +269,27 @@ impl ChatWorkspace {
         id
     }
 
-    fn cycle_provider(&mut self, cx: &mut Context<Self>) {
-        if self.available_providers.is_empty() {
-            return;
-        }
-        let idx = self
-            .available_providers
-            .iter()
-            .position(|p| p == &self.selected_provider)
-            .unwrap_or(0);
-        let next = self.available_providers[(idx + 1) % self.available_providers.len()].clone();
-        self.selected_provider = next.clone();
+    fn set_provider(&mut self, provider: String, cx: &mut Context<Self>) {
+        self.selected_provider = provider.clone();
+        self.show_provider_menu = false;
         if let Some(id) = self.active_thread_id.clone()
             && let Some(t) = self.threads.iter_mut().find(|t| t.id == id)
         {
-            t.provider = next;
+            t.provider = provider;
             self.save_threads();
         }
         cx.notify();
     }
 
-    fn cycle_mode(&mut self, cx: &mut Context<Self>) {
-        self.selected_mode = match self.selected_mode.as_str() {
-            "Agent" => "Plan".to_string(),
-            "Plan" => "Ask".to_string(),
-            _ => "Agent".to_string(),
-        };
+    fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
+        self.selected_effort = effort.to_string();
+        self.show_provider_menu = false;
+        cx.notify();
+    }
+
+    fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        self.selected_mode = mode.to_string();
+        self.show_mode_menu = false;
         if let Some(id) = self.active_thread_id.clone()
             && let Some(t) = self.threads.iter_mut().find(|t| t.id == id)
         {
@@ -291,6 +297,67 @@ impl ChatWorkspace {
             self.save_threads();
         }
         cx.notify();
+    }
+
+    fn insert_into_composer(&mut self, snippet: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.composer.read(cx).value().to_string();
+        let next = if current.is_empty() || current.ends_with(' ') || current.ends_with('\n') {
+            format!("{current}{snippet}")
+        } else {
+            format!("{current} {snippet}")
+        };
+        self.composer.update(cx, |state, cx| {
+            state.set_value(&next, window, cx);
+        });
+        self.show_attach_menu = false;
+        cx.notify();
+    }
+
+    fn attach_file_to_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_attach_menu = false;
+        let repo_root = self.project_path.clone();
+        let win_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    let out = std::process::Command::new("osascript")
+                        .args(["-e", "POSIX path of (choose file with prompt \"Attach file to prompt\")"])
+                        .output()
+                        .ok()?;
+                    if out.status.success() {
+                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        if !s.is_empty() {
+                            let p = PathBuf::from(&s);
+                            let rel = p.strip_prefix(&repo_root).unwrap_or(&p);
+                            return Some(format!("@{} ", rel.display()));
+                        }
+                    }
+                    None
+                })
+                .await;
+            if let Some(mention) = picked {
+                let _ = cx.update_window(win_handle, |_, window, cx| {
+                    let _ = this.update(cx, |view, cx| {
+                        view.insert_into_composer(&mention, window, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn trigger_dictation(&mut self, cx: &mut Context<Self>) {
+        self.dictation_hint = Some("Dictation triggered (press Fn twice if macOS Dictation isn't enabled)".to_string());
+        cx.notify();
+        std::thread::spawn(|| {
+            let _ = std::process::Command::new("osascript")
+                .args([
+                    "-e",
+                    "tell application \"System Events\" to key code 63",
+                ])
+                .output();
+        });
     }
 
     fn send_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -364,15 +431,24 @@ impl ChatWorkspace {
         cx.emit(ChatEvent::ThreadsChanged);
         cx.notify();
 
+        let effort = self.selected_effort.clone();
         let full_prompt = match (&domain_scope, mode.as_str()) {
             (Some(dom), "Plan") => format!(
-                "[Mode: Read-Only Plan | Domain: {dom}]\nProvide a concise, actionable plan without editing files.\n\nUser request:\n{prompt}"
+                "[Mode: Read-Only Plan | Reasoning Effort: {effort} | Domain: {dom}]\nProvide a concise, actionable plan without editing files.\n\nUser request:\n{prompt}"
             ),
-            (Some(dom), _) => format!("[Domain: {dom} | Mode: {mode}]\n\n{prompt}"),
+            (Some(dom), "Ask") => format!(
+                "[Mode: Ask Before Edits | Reasoning Effort: {effort} | Domain: {dom}]\nExplain your proposed changes and ask for confirmation before modifying files.\n\nUser request:\n{prompt}"
+            ),
+            (Some(dom), _) => format!(
+                "[Mode: {mode} | Reasoning Effort: {effort} | Domain: {dom}]\n\n{prompt}"
+            ),
             (None, "Plan") => format!(
-                "[Mode: Read-Only Plan]\nProvide a concise, actionable plan without editing files.\n\nUser request:\n{prompt}"
+                "[Mode: Read-Only Plan | Reasoning Effort: {effort}]\nProvide a concise, actionable plan without editing files.\n\nUser request:\n{prompt}"
             ),
-            (None, _) => prompt,
+            (None, "Ask") => format!(
+                "[Mode: Ask Before Edits | Reasoning Effort: {effort}]\nExplain your proposed changes and ask for confirmation before modifying files.\n\nUser request:\n{prompt}"
+            ),
+            (None, _) => format!("[Mode: {mode} | Reasoning Effort: {effort}]\n\n{prompt}"),
         };
 
         enum StreamMsg {
@@ -1036,18 +1112,212 @@ impl Render for ChatWorkspace {
                             .px(px(20.0))
                             .pb(px(6.0))
                             .pt(px(6.0))
+                            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                                if ev.keystroke.modifiers.platform && ev.keystroke.key == "enter" {
+                                    this.send_prompt(window, cx);
+                                }
+                            }))
                             .child(
                                 v_flex()
+                                    .relative()
                                     .w_full()
                                     .max_w(px(760.0))
-                                    .p(px(12.0))
+                                    .px(px(14.0))
+                                    .py(px(10.0))
                                     .gap(px(8.0))
                                     .rounded(radius::ISLAND)
                                     .bg(colors::bg_card())
                                     .border_1()
                                     .border_color(colors::border_card())
                                     .shadow_lg()
-                                    .child(Textarea::new(&self.composer).h(px(60.0)))
+                                    // Attach / @Domain / /Action Menu
+                                    .when(self.show_attach_menu, |card| {
+                                        card.child(
+                                            v_flex()
+                                                .w(px(260.0))
+                                                .p(px(6.0))
+                                                .gap(px(2.0))
+                                                .rounded(radius::CARD)
+                                                .bg(colors::bg_elevated())
+                                                .border_1()
+                                                .border_color(colors::border_card())
+                                                .child(
+                                                    h_flex()
+                                                        .id("att-file")
+                                                        .cursor_pointer()
+                                                        .px(px(8.0))
+                                                        .py(px(6.0))
+                                                        .rounded(radius::CONTROL)
+                                                        .hover(|s| s.bg(colors::bg_hover()))
+                                                        .text_xs()
+                                                        .text_color(colors::text_primary())
+                                                        .child("Attach File (@path)...")
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.attach_file_to_composer(window, cx);
+                                                        })),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .id("att-new-thr")
+                                                        .cursor_pointer()
+                                                        .px(px(8.0))
+                                                        .py(px(6.0))
+                                                        .rounded(radius::CONTROL)
+                                                        .hover(|s| s.bg(colors::bg_hover()))
+                                                        .text_xs()
+                                                        .text_color(colors::text_primary())
+                                                        .child("New Conversation")
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.show_attach_menu = false;
+                                                            this.create_thread(None, cx);
+                                                        })),
+                                                )
+                                                .when(!self.domains.is_empty(), |m| {
+                                                    m.child(
+                                                        div()
+                                                            .px(px(8.0))
+                                                            .pt(px(4.0))
+                                                            .text_size(px(10.0))
+                                                            .text_color(colors::text_dim())
+                                                            .child("MENTION DOMAIN"),
+                                                    )
+                                                    .children(self.domains.iter().take(4).enumerate().map(|(i, dom)| {
+                                                        let tag = format!("@{dom} ");
+                                                        h_flex()
+                                                            .id(("att-dom", i))
+                                                            .cursor_pointer()
+                                                            .px(px(8.0))
+                                                            .py(px(5.0))
+                                                            .rounded(radius::CONTROL)
+                                                            .hover(|s| s.bg(colors::bg_hover()))
+                                                            .text_xs()
+                                                            .text_color(colors::text_secondary())
+                                                            .child(format!("@{dom}"))
+                                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                                this.insert_into_composer(&tag, window, cx);
+                                                            }))
+                                                    }))
+                                                }),
+                                        )
+                                    })
+                                    // Model + Effort Menu
+                                    .when(self.show_provider_menu, |card| {
+                                        let cur_prov = self.selected_provider.clone();
+                                        let cur_eff = self.selected_effort.clone();
+                                        card.child(
+                                            v_flex()
+                                                .w(px(240.0))
+                                                .p(px(8.0))
+                                                .gap(px(4.0))
+                                                .rounded(radius::CARD)
+                                                .bg(colors::bg_elevated())
+                                                .border_1()
+                                                .border_color(colors::border_card())
+                                                .child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(colors::text_dim())
+                                                        .child("MODEL"),
+                                                )
+                                                .children(self.available_providers.iter().enumerate().map(|(i, p)| {
+                                                    let active = *p == cur_prov;
+                                                    let p_clone = p.clone();
+                                                    h_flex()
+                                                        .id(("pick-prov", i))
+                                                        .cursor_pointer()
+                                                        .justify_between()
+                                                        .px(px(8.0))
+                                                        .py(px(5.0))
+                                                        .rounded(radius::CONTROL)
+                                                        .when(active, |r| r.bg(colors::bg_card()))
+                                                        .hover(|s| s.bg(colors::bg_hover()))
+                                                        .text_xs()
+                                                        .text_color(if active { colors::text_primary() } else { colors::text_secondary() })
+                                                        .child(provider_label(p))
+                                                        .when(active, |r| r.child("✓"))
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.set_provider(p_clone.clone(), cx);
+                                                        }))
+                                                }))
+                                                .child(
+                                                    div()
+                                                        .px(px(6.0))
+                                                        .pt(px(6.0))
+                                                        .border_t_1()
+                                                        .border_color(colors::border_subtle())
+                                                        .text_size(px(10.0))
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(colors::text_dim())
+                                                        .child("EFFORT"),
+                                                )
+                                                .child(
+                                                    h_flex()
+                                                        .gap(px(4.0))
+                                                        .children(["Low", "Medium", "High"].into_iter().enumerate().map(|(i, ef)| {
+                                                            let active = ef == cur_eff;
+                                                            div()
+                                                                .id(("pick-eff", i))
+                                                                .flex_1()
+                                                                .cursor_pointer()
+                                                                .py(px(4.0))
+                                                                .rounded(radius::CONTROL)
+                                                                .text_center()
+                                                                .text_xs()
+                                                                .bg(if active { colors::bg_card() } else { colors::bg_base() })
+                                                                .text_color(if active { colors::text_primary() } else { colors::text_muted() })
+                                                                .hover(|s| s.bg(colors::bg_hover()))
+                                                                .child(ef)
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.set_effort(ef, cx);
+                                                                }))
+                                                        })),
+                                                ),
+                                        )
+                                    })
+                                    // Shield Mode Menu
+                                    .when(self.show_mode_menu, |card| {
+                                        let cur_mode = self.selected_mode.clone();
+                                        card.child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_end()
+                                                .child(
+                                                    v_flex()
+                                                        .w(px(180.0))
+                                                        .p(px(6.0))
+                                                        .gap(px(2.0))
+                                                        .rounded(radius::CARD)
+                                                        .bg(colors::bg_elevated())
+                                                        .border_1()
+                                                        .border_color(colors::border_card())
+                                                        .children(["Turbo", "Scoped Auto", "Ask", "Plan"].into_iter().enumerate().map(|(i, m)| {
+                                                            let active = m == cur_mode;
+                                                            h_flex()
+                                                                .id(("pick-mode", i))
+                                                                .cursor_pointer()
+                                                                .justify_between()
+                                                                .px(px(8.0))
+                                                                .py(px(5.0))
+                                                                .rounded(radius::CONTROL)
+                                                                .when(active, |r| r.bg(colors::bg_card()))
+                                                                .hover(|s| s.bg(colors::bg_hover()))
+                                                                .text_xs()
+                                                                .text_color(if active { colors::text_primary() } else { colors::text_secondary() })
+                                                                .child(m)
+                                                                .when(active, |r| r.child("✓"))
+                                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                                    this.set_mode(m, cx);
+                                                                }))
+                                                        })),
+                                                ),
+                                        )
+                                    })
+                                    .child(Textarea::new(&self.composer).h(px(56.0)))
+                                    .when_some(self.dictation_hint.clone(), |c, hint| {
+                                        c.child(div().text_size(px(10.5)).text_color(colors::text_dim()).child(hint))
+                                    })
                                     .child(
                                         h_flex()
                                             .w_full()
@@ -1058,27 +1328,33 @@ impl Render for ChatWorkspace {
                                                     .gap(px(6.0))
                                                     .items_center()
                                                     .child(
-                                                        IconButton::new("cmp-new-thread", IconName::Plus, "New Thread")
+                                                        IconButton::new("cmp-attach", IconName::Plus, "Attach file, @domain, or /action")
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.create_thread(None, cx);
+                                                                this.show_attach_menu = !this.show_attach_menu;
+                                                                this.show_provider_menu = false;
+                                                                this.show_mode_menu = false;
+                                                                cx.notify();
                                                             })),
                                                     )
                                                     .child(
-                                                        div()
+                                                        h_flex()
                                                             .id("chat-provider-pill")
                                                             .cursor_pointer()
+                                                            .gap(px(6.0))
+                                                            .items_center()
                                                             .px(px(10.0))
                                                             .py(px(4.0))
                                                             .rounded(radius::PILL)
-                                                            .bg(colors::bg_base())
-                                                            .border_1()
-                                                            .border_color(colors::border_subtle())
-                                                            .text_xs()
-                                                            .text_color(colors::text_primary())
                                                             .hover(|s| s.bg(colors::bg_hover()))
-                                                            .child(format!("{} ⌄", provider_label(&self.selected_provider)))
+                                                            .child(div().text_size(px(12.0)).text_color(colors::signal_amber()).child(IconName::Sparkles))
+                                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(colors::text_primary()).child(provider_label(&self.selected_provider)))
+                                                            .child(div().text_xs().text_color(colors::text_muted()).child(self.selected_effort.clone()))
+                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.cycle_provider(cx);
+                                                                this.show_provider_menu = !this.show_provider_menu;
+                                                                this.show_attach_menu = false;
+                                                                this.show_mode_menu = false;
+                                                                cx.notify();
                                                             })),
                                                     ),
                                             )
@@ -1087,21 +1363,29 @@ impl Render for ChatWorkspace {
                                                     .gap(px(8.0))
                                                     .items_center()
                                                     .child(
-                                                        div()
+                                                        h_flex()
                                                             .id("chat-mode-pill")
                                                             .cursor_pointer()
+                                                            .gap(px(5.0))
+                                                            .items_center()
                                                             .px(px(10.0))
                                                             .py(px(4.0))
                                                             .rounded(radius::PILL)
-                                                            .bg(colors::bg_base())
-                                                            .border_1()
-                                                            .border_color(colors::border_subtle())
-                                                            .text_xs()
-                                                            .text_color(colors::text_secondary())
                                                             .hover(|s| s.bg(colors::bg_hover()))
-                                                            .child(format!("{} ⌄", self.selected_mode))
+                                                            .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ShieldCheck))
+                                                            .child(div().text_xs().text_color(colors::text_secondary()).child(self.selected_mode.clone()))
+                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄"))
                                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                                this.cycle_mode(cx);
+                                                                this.show_mode_menu = !this.show_mode_menu;
+                                                                this.show_attach_menu = false;
+                                                                this.show_provider_menu = false;
+                                                                cx.notify();
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        IconButton::new("cmp-mic", IconName::Terminal, "Voice Dictation")
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                this.trigger_dictation(cx);
                                                             })),
                                                     )
                                                     .child(
@@ -1114,6 +1398,7 @@ impl Render for ChatWorkspace {
                                                             .flex()
                                                             .items_center()
                                                             .justify_center()
+                                                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Send (Cmd+Enter)")).into())
                                                             .bg(if is_running {
                                                                 colors::bg_elevated()
                                                             } else {

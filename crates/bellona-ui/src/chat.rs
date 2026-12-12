@@ -95,6 +95,7 @@ pub struct ChatWorkspace {
     available_providers: Vec<String>,
     domains: Vec<String>,
     project_files: Vec<String>,
+    plugins_list: Vec<String>,
     git_changed_files: Vec<String>,
     threads: Vec<ChatThread>,
     active_thread_id: Option<String>,
@@ -109,7 +110,7 @@ pub struct ChatWorkspace {
     expanded_traces: HashSet<String>,
     copied_msg_id: Option<String>,
     dictation_hint: Option<String>,
-    active_completion: Option<CompletionMode>,
+    completion_dismissed: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -127,17 +128,24 @@ impl ChatWorkspace {
                 .placeholder("Ask anything, @ to mention, / for actions")
         });
         let sub_composer = cx.subscribe(&composer, |this, ent, ev: &InputEvent, cx| {
-            if matches!(ev, InputEvent::Change) {
-                let val = ent.read(cx).value().to_string();
-                this.active_completion = detect_completion(&val);
-                this.dictation_hint = None;
-                cx.notify();
+            match ev {
+                InputEvent::Change => {
+                    let _ = ent;
+                    this.completion_dismissed = false;
+                    this.dictation_hint = None;
+                    cx.notify();
+                }
+                InputEvent::PressEnter { secondary: true, .. } => {
+                    // Handled by on_key_down Cmd+Enter
+                }
+                _ => {}
             }
         });
 
         let available_providers = Self::extract_providers(config);
         let domains = Self::extract_domains(config);
         let project_files = collect_project_files(&project_path);
+        let plugins_list = collect_plugins(&project_path);
         let git_changed_files = collect_git_changed_files(&project_path);
         let selected_provider = available_providers
             .first()
@@ -151,6 +159,7 @@ impl ChatWorkspace {
             available_providers,
             domains,
             project_files,
+            plugins_list,
             git_changed_files,
             threads,
             active_thread_id,
@@ -165,7 +174,7 @@ impl ChatWorkspace {
             expanded_traces: HashSet::new(),
             copied_msg_id: None,
             dictation_hint: None,
-            active_completion: None,
+            completion_dismissed: false,
             _subscriptions: vec![sub_composer],
         }
     }
@@ -225,6 +234,7 @@ impl ChatWorkspace {
         self.available_providers = Self::extract_providers(config);
         self.domains = Self::extract_domains(config);
         self.project_files = collect_project_files(&self.project_path);
+        self.plugins_list = collect_plugins(&self.project_path);
         self.git_changed_files = collect_git_changed_files(&self.project_path);
         if !self.available_providers.contains(&self.selected_provider) {
             self.selected_provider = self
@@ -238,7 +248,7 @@ impl ChatWorkspace {
         self.live_stream_lines.clear();
         self.running_started = None;
         self.expanded_traces.clear();
-        self.active_completion = None;
+        self.completion_dismissed = false;
         cx.emit(ChatEvent::ThreadsChanged);
         cx.notify();
     }
@@ -345,7 +355,7 @@ impl ChatWorkspace {
         self.composer.update(cx, |state, cx| {
             state.set_value(&next, window, cx);
         });
-        self.active_completion = None;
+        self.completion_dismissed = true;
         cx.notify();
     }
 
@@ -359,7 +369,7 @@ impl ChatWorkspace {
         self.composer.update(cx, |state, cx| {
             state.set_value(&next, window, cx);
         });
-        self.active_completion = None;
+        self.completion_dismissed = true;
         cx.notify();
     }
 
@@ -433,7 +443,7 @@ impl ChatWorkspace {
             self.composer.update(cx, |state, cx| {
                 state.set_value("", window, cx);
             });
-            self.active_completion = None;
+            self.completion_dismissed = false;
             cx.notify();
         }
         handled
@@ -493,7 +503,7 @@ impl ChatWorkspace {
         self.composer.update(cx, |state, cx| {
             state.set_value("", window, cx);
         });
-        self.active_completion = None;
+        self.completion_dismissed = false;
         self.dispatch_prompt_text(prompt, cx);
     }
 
@@ -943,8 +953,12 @@ impl ChatWorkspace {
             })
     }
 
-    fn render_completion_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let mode = self.active_completion.as_ref()?;
+    fn render_completion_popup(
+        &self,
+        mode: Option<CompletionMode>,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mode = mode?;
         match mode {
             CompletionMode::Slash(q) => {
                 let q_low = q.to_ascii_lowercase();
@@ -978,7 +992,7 @@ impl ChatWorkspace {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_dim())
-                                .child("SLASH ACTIONS"),
+                                .child("COMMANDS"),
                         )
                         .children(matches.into_iter().enumerate().map(|(i, (cmd, desc))| {
                             Button::new(("slash-item", i))
@@ -991,7 +1005,13 @@ impl ChatWorkspace {
                                         .w_full()
                                         .justify_between()
                                         .items_center()
-                                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(cmd))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .child(Icon::new(IconName::Terminal).size(px(12.0)))
+                                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(colors::text_primary()).child(cmd)),
+                                        )
                                         .child(div().text_xs().text_color(colors::text_muted()).child(desc)),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1003,20 +1023,28 @@ impl ChatWorkspace {
             }
             CompletionMode::Mention(q) => {
                 let q_low = q.to_ascii_lowercase();
-                let mut items: Vec<(String, &'static str)> = Vec::new();
-                for d in &self.domains {
-                    if q_low.is_empty() || d.to_ascii_lowercase().contains(&q_low) {
-                        items.push((d.clone(), "Domain"));
+                let mut items: Vec<(String, &'static str, IconName)> = Vec::new();
+                for f in &self.project_files {
+                    if q_low.is_empty() || f.to_ascii_lowercase().contains(&q_low) {
+                        items.push((f.clone(), "File", IconName::FileText));
                     }
-                    if items.len() >= 4 {
+                    if items.len() >= 6 {
                         break;
                     }
                 }
-                for f in &self.project_files {
-                    if q_low.is_empty() || f.to_ascii_lowercase().contains(&q_low) {
-                        items.push((f.clone(), "File"));
+                for p in &self.plugins_list {
+                    if q_low.is_empty() || p.to_ascii_lowercase().contains(&q_low) {
+                        items.push((p.clone(), "Plugin", IconName::Sparkles));
                     }
                     if items.len() >= 10 {
+                        break;
+                    }
+                }
+                for d in &self.domains {
+                    if q_low.is_empty() || d.to_ascii_lowercase().contains(&q_low) {
+                        items.push((d.clone(), "Domain", IconName::Globe));
+                    }
+                    if items.len() >= 12 {
                         break;
                     }
                 }
@@ -1041,9 +1069,9 @@ impl ChatWorkspace {
                                 .text_size(px(10.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(colors::text_dim())
-                                .child("MENTION DOMAIN OR FILE"),
+                                .child("FILES & PLUGINS"),
                         )
-                        .children(items.into_iter().enumerate().map(|(i, (target, kind))| {
+                        .children(items.into_iter().enumerate().map(|(i, (target, kind, icon))| {
                             let target_clone = target.clone();
                             Button::new(("mention-item", i))
                                 .ghost()
@@ -1055,7 +1083,14 @@ impl ChatWorkspace {
                                         .w_full()
                                         .justify_between()
                                         .items_center()
-                                        .child(div().text_xs().text_color(colors::text_primary()).truncate().child(format!("@{target}")))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(8.0))
+                                                .items_center()
+                                                .min_w_0()
+                                                .child(Icon::new(icon).size(px(12.0)))
+                                                .child(div().text_xs().text_color(colors::text_primary()).truncate().child(format!("@{target}"))),
+                                        )
                                         .child(div().text_size(px(10.0)).text_color(colors::text_dim()).child(kind)),
                                 )
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1071,7 +1106,13 @@ impl ChatWorkspace {
 
 impl Render for ChatWorkspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let composer_empty = self.composer.read(cx).value().trim().is_empty();
+        let composer_val = self.composer.read(cx).value().to_string();
+        let composer_empty = composer_val.trim().is_empty();
+        let live_completion = if self.completion_dismissed {
+            None
+        } else {
+            detect_completion(&composer_val)
+        };
         let active_thread = self
             .active_thread_id
             .as_deref()
@@ -1408,12 +1449,12 @@ impl Render for ChatWorkspace {
                             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                                 if ev.keystroke.modifiers.platform && ev.keystroke.key == "enter" {
                                     this.send_prompt(window, cx);
-                                } else if ev.keystroke.key == "escape" && this.active_completion.is_some() {
-                                    this.active_completion = None;
+                                } else if ev.keystroke.key == "escape" && !this.completion_dismissed {
+                                    this.completion_dismissed = true;
                                     cx.notify();
                                 }
                             }))
-                            .when_some(self.render_completion_popup(cx), |col, popup| col.child(popup))
+                            .when_some(self.render_completion_popup(live_completion, cx), |col, popup| col.child(popup))
                             .child(
                                 v_flex()
                                     .relative()
@@ -1546,16 +1587,21 @@ impl Render for ChatWorkspace {
                                                                     .tooltip("Select Model & Reasoning Effort")
                                                                     .child(
                                                                         h_flex()
+                                                                            .h(px(20.0))
                                                                             .gap(px(5.0))
                                                                             .items_center()
                                                                             .child(
-                                                                                div()
+                                                                                h_flex()
+                                                                                    .h(px(14.0))
+                                                                                    .items_center()
+                                                                                    .justify_center()
                                                                                     .text_color(colors::signal_amber())
                                                                                     .child(Icon::new(IconName::Sparkles).size(px(13.0))),
                                                                             )
                                                                             .child(
                                                                                 div()
                                                                                     .text_xs()
+                                                                                    .line_height(px(14.0))
                                                                                     .font_weight(FontWeight::MEDIUM)
                                                                                     .text_color(colors::text_primary())
                                                                                     .child(provider_label(&self.selected_provider)),
@@ -1563,13 +1609,17 @@ impl Render for ChatWorkspace {
                                                                             .child(
                                                                                 div()
                                                                                     .text_xs()
+                                                                                    .line_height(px(14.0))
                                                                                     .text_color(colors::text_muted())
                                                                                     .child(self.selected_effort.clone()),
                                                                             )
                                                                             .child(
-                                                                                div()
+                                                                                h_flex()
+                                                                                    .h(px(14.0))
+                                                                                    .items_center()
+                                                                                    .justify_center()
                                                                                     .text_color(colors::text_muted())
-                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0))),
+                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(11.0))),
                                                                             ),
                                                                     ),
                                                             )
@@ -1662,23 +1712,31 @@ impl Render for ChatWorkspace {
                                                                     .tooltip("Execution & Permission Mode")
                                                                     .child(
                                                                         h_flex()
+                                                                            .h(px(20.0))
                                                                             .gap(px(5.0))
                                                                             .items_center()
                                                                             .child(
-                                                                                div()
+                                                                                h_flex()
+                                                                                    .h(px(14.0))
+                                                                                    .items_center()
+                                                                                    .justify_center()
                                                                                     .text_color(colors::text_muted())
                                                                                     .child(Icon::new(IconName::ShieldCheck).size(px(13.0))),
                                                                             )
                                                                             .child(
                                                                                 div()
                                                                                     .text_xs()
+                                                                                    .line_height(px(14.0))
                                                                                     .text_color(colors::text_secondary())
                                                                                     .child(self.selected_mode.clone()),
                                                                             )
                                                                             .child(
-                                                                                div()
+                                                                                h_flex()
+                                                                                    .h(px(14.0))
+                                                                                    .items_center()
+                                                                                    .justify_center()
                                                                                     .text_color(colors::text_muted())
-                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(12.0))),
+                                                                                    .child(Icon::new(IconName::ChevronDown).size(px(11.0))),
                                                                             ),
                                                                     ),
                                                             )
@@ -1755,22 +1813,58 @@ impl Render for ChatWorkspace {
 }
 
 fn detect_completion(input: &str) -> Option<CompletionMode> {
-    let trimmed = input.trim_start();
-    if trimmed.starts_with('/') && !trimmed.contains(' ') && !trimmed.contains('\n') {
-        return Some(CompletionMode::Slash(trimmed.to_string()));
+    if let Some(last_char) = input.chars().last()
+        && last_char.is_whitespace()
+    {
+        return None;
     }
-    if let Some(pos) = input.rfind('@') {
-        let before_ok = pos == 0
-            || input[..pos]
-                .chars()
-                .last()
-                .is_some_and(|c| c.is_whitespace());
-        let query = &input[pos + 1..];
-        if before_ok && !query.contains(char::is_whitespace) {
-            return Some(CompletionMode::Mention(query.to_string()));
-        }
+    let token = input.split_whitespace().last().unwrap_or("");
+    if let Some(rest) = token.strip_prefix('/') {
+        return Some(CompletionMode::Slash(format!("/{rest}")));
+    }
+    if let Some(rest) = token.strip_prefix('@') {
+        return Some(CompletionMode::Mention(rest.to_string()));
     }
     None
+}
+
+fn collect_plugins(root: &Path) -> Vec<String> {
+    let mut plugins = Vec::new();
+    // 1. Project-local .mcp.json servers
+    if let Ok(raw) = std::fs::read_to_string(root.join(".mcp.json"))
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+        && let Some(obj) = val.get("mcpServers").and_then(|v| v.as_object())
+    {
+        for k in obj.keys() {
+            plugins.push(format!("mcp:{k}"));
+        }
+    }
+    // 2. Project-local .bellona/skills or .claude/skills
+    for rel in [".bellona/skills", ".claude/skills", ".agents/skills"] {
+        if let Ok(entries) = std::fs::read_dir(root.join(rel)) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.starts_with('.') {
+                    plugins.push(name);
+                }
+            }
+        }
+    }
+    // 3. User-level Antigravity plugins if present
+    if let Ok(home) = std::env::var("HOME") {
+        let p_dir = PathBuf::from(home).join(".gemini/config/plugins");
+        if let Ok(entries) = std::fs::read_dir(p_dir) {
+            for e in entries.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                if !name.starts_with('.') && !plugins.contains(&name) {
+                    plugins.push(name);
+                }
+            }
+        }
+    }
+    plugins.sort();
+    plugins.dedup();
+    plugins
 }
 
 fn collect_project_files(root: &Path) -> Vec<String> {

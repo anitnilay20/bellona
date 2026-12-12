@@ -16,7 +16,7 @@ use components::{
 };
 use gpui_kit::assets::{AllAssets, IconName};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Theme, ThemeMode, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{Root, Theme, ThemeMode, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use ide::IdeWorkspace;
@@ -2032,6 +2032,7 @@ impl Render for BellonaApp {
                                             .child(format!("Theme: {}", theme::active_theme().label()))
                                             .on_click(cx.listener(|_, _, _, cx| {
                                                 theme::set_theme(theme::active_theme().next());
+                                                theme::sync_gpui_kit_theme(cx);
                                                 cx.notify();
                                             })),
                                     )
@@ -2103,7 +2104,7 @@ impl Render for BellonaApp {
                             .border_1()
                             .border_color(colors::border_subtle())
                             .overflow_hidden()
-                            .child(DotGridCanvas)
+                            .when(self.main_view != MainView::Chat, |el| el.child(DotGridCanvas))
                             .child(match self.main_view {
                                 MainView::Onboarding => self.onboarding_view.clone().into_any_element(),
                                 MainView::Chat => self.chat_view.clone().into_any_element(),
@@ -2127,6 +2128,7 @@ fn main() {
         .run(move |cx| {
             gpui_kit::init(cx);
             Theme::change(ThemeMode::Dark, None, cx);
+            theme::sync_gpui_kit_theme(cx);
 
             let mut opts = WindowOptions {
                 titlebar: Some(TitleBar::title_bar_options()),
@@ -2140,7 +2142,8 @@ fn main() {
 
             let engine_for_win = engine.clone();
             gpui_kit::open_window(opts, cx, |window, cx| {
-                cx.new(|cx| BellonaApp::new(engine_for_win, window, cx))
+                let app = cx.new(|cx| BellonaApp::new(engine_for_win, window, cx));
+                cx.new(|cx| Root::new(app, window, cx))
             })
             .expect("failed to open Bellona window");
         });

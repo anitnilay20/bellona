@@ -1,4 +1,5 @@
-use gpui_kit::{Rgba, rgb};
+use gpui_kit::component::{ActiveTheme, Theme, ThemeMode};
+use gpui_kit::{App, Hsla, Rgba, rgb};
 use std::sync::{OnceLock, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,18 +37,18 @@ impl ThemeId {
     pub fn palette(self) -> ThemePalette {
         match self {
             ThemeId::BellonaDark => ThemePalette {
-                bg_frame: rgb(0x09090b),
-                bg_base: rgb(0x121215),
-                bg_sidebar: rgb(0x141417),
-                bg_card: rgb(0x19191d),
-                bg_elevated: rgb(0x212127),
-                bg_hover: rgb(0x1e1e24),
-                border_subtle: rgb(0x222228),
-                border_card: rgb(0x2b2b33),
+                bg_frame: rgb(0x08080a),
+                bg_base: rgb(0x0b0b0e),
+                bg_sidebar: rgb(0x111114),
+                bg_card: rgb(0x16171b),
+                bg_elevated: rgb(0x1e1f25),
+                bg_hover: rgb(0x1b1c22),
+                border_subtle: rgb(0x22232a),
+                border_card: rgb(0x2b2d36),
                 text_primary: rgb(0xf4f4f5),
-                text_secondary: rgb(0xa1a1aa),
-                text_muted: rgb(0x71717a),
-                text_dim: rgb(0x52525b),
+                text_secondary: rgb(0xc4c4cc),
+                text_muted: rgb(0x8a8a96),
+                text_dim: rgb(0x5a5a66),
                 signal_crimson: rgb(0xb8405e),
                 signal_crimson_fg: rgb(0xf43f5e),
                 signal_crimson_bg: rgb(0x331b22),
@@ -141,4 +142,33 @@ pub fn set_theme(id: ThemeId) {
 
 pub fn palette() -> ThemePalette {
     active_theme().palette()
+}
+
+/// Synchronizes `gpui-kit`'s global `Theme` tokens with Bellona's active palette so
+/// `Button`, `Textarea`, `Popover`, `Badge`, and `Spinner` match the preview colors.
+pub fn sync_gpui_kit_theme(cx: &mut App) {
+    let p = palette();
+    let theme = Theme::global_mut(cx);
+    theme.mode = ThemeMode::Dark;
+    let c = &mut theme.colors;
+    c.background = Hsla::from(p.bg_base).into();
+    c.foreground = Hsla::from(p.text_primary);
+    c.muted = Hsla::from(p.bg_card);
+    c.muted_foreground = Hsla::from(p.text_muted);
+    c.popover = Hsla::from(p.bg_elevated);
+    c.popover_foreground = Hsla::from(p.text_primary);
+    c.border = Hsla::from(p.border_card);
+    c.input = Hsla::from(p.border_card);
+    c.secondary = Hsla::from(p.bg_elevated);
+    c.secondary_foreground = Hsla::from(p.text_primary);
+    c.secondary_hover = Hsla::from(p.bg_hover);
+    c.accent = Hsla::from(p.bg_hover);
+    c.accent_foreground = Hsla::from(p.text_primary);
+    c.primary = Hsla::from(p.text_primary);
+    c.primary_foreground = Hsla::from(p.bg_frame);
+    c.primary_hover = Hsla::from(p.text_secondary);
+    c.sidebar = Hsla::from(p.bg_sidebar);
+    c.sidebar_foreground = Hsla::from(p.text_secondary);
+    c.sidebar_border = Hsla::from(p.border_subtle);
+    let _ = cx.theme();
 }

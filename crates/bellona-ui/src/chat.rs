@@ -4,9 +4,11 @@ use std::time::{Duration, Instant};
 
 use bellona_core::{ProjectConfig, run_provider_cli_in_dir_streaming};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::separator::Separator;
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use serde::{Deserialize, Serialize};
@@ -669,6 +671,7 @@ impl ChatWorkspace {
                             ),
                     ),
             )
+            .child(Separator::horizontal())
             // Coordinators
             .child(
                 v_flex()
@@ -1076,13 +1079,19 @@ impl Render for ChatWorkspace {
                                                 .w_full()
                                                 .gap(px(8.0))
                                                 .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(colors::signal_amber())
-                                                        .child(format!(
-                                                            "{spinner} Working via {} ({elapsed_secs}s)",
-                                                            provider_label(&self.selected_provider)
-                                                        )),
+                                                    h_flex()
+                                                        .gap(px(8.0))
+                                                        .items_center()
+                                                        .child(Spinner::new().small())
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(colors::signal_amber())
+                                                                .child(format!(
+                                                                    "Working via {} ({elapsed_secs}s)",
+                                                                    provider_label(&self.selected_provider)
+                                                                )),
+                                                        ),
                                                 )
                                                 .when(!self.live_stream_lines.is_empty(), |col| {
                                                     col.child(
@@ -1337,19 +1346,21 @@ impl Render for ChatWorkspace {
                                                             })),
                                                     )
                                                     .child(
-                                                        h_flex()
-                                                            .id("chat-provider-pill")
-                                                            .cursor_pointer()
-                                                            .gap(px(6.0))
-                                                            .items_center()
-                                                            .px(px(10.0))
-                                                            .py(px(4.0))
-                                                            .rounded(radius::PILL)
-                                                            .hover(|s| s.bg(colors::bg_hover()))
-                                                            .child(div().text_size(px(12.0)).text_color(colors::signal_amber()).child(IconName::Sparkles))
-                                                            .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(colors::text_primary()).child(provider_label(&self.selected_provider)))
-                                                            .child(div().text_xs().text_color(colors::text_muted()).child(self.selected_effort.clone()))
-                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄"))
+                                                        Button::new("chat-provider-pill")
+                                                            .ghost()
+                                                            .compact()
+                                                            .with_size(Size::Small)
+                                                            .rounded(ButtonRounded::Large)
+                                                            .tooltip("Select Model & Reasoning Effort")
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(6.0))
+                                                                    .items_center()
+                                                                    .child(div().text_size(px(12.0)).text_color(colors::signal_amber()).child(IconName::Sparkles))
+                                                                    .child(div().text_xs().font_weight(FontWeight::MEDIUM).text_color(colors::text_primary()).child(provider_label(&self.selected_provider)))
+                                                                    .child(div().text_xs().text_color(colors::text_muted()).child(self.selected_effort.clone()))
+                                                                    .child(div().text_xs().text_color(colors::text_dim()).child("⌄")),
+                                                            )
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.show_provider_menu = !this.show_provider_menu;
                                                                 this.show_attach_menu = false;
@@ -1363,18 +1374,20 @@ impl Render for ChatWorkspace {
                                                     .gap(px(8.0))
                                                     .items_center()
                                                     .child(
-                                                        h_flex()
-                                                            .id("chat-mode-pill")
-                                                            .cursor_pointer()
-                                                            .gap(px(5.0))
-                                                            .items_center()
-                                                            .px(px(10.0))
-                                                            .py(px(4.0))
-                                                            .rounded(radius::PILL)
-                                                            .hover(|s| s.bg(colors::bg_hover()))
-                                                            .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ShieldCheck))
-                                                            .child(div().text_xs().text_color(colors::text_secondary()).child(self.selected_mode.clone()))
-                                                            .child(div().text_xs().text_color(colors::text_dim()).child("⌄"))
+                                                        Button::new("chat-mode-pill")
+                                                            .ghost()
+                                                            .compact()
+                                                            .with_size(Size::Small)
+                                                            .rounded(ButtonRounded::Large)
+                                                            .tooltip("Execution & Permission Mode")
+                                                            .child(
+                                                                h_flex()
+                                                                    .gap(px(5.0))
+                                                                    .items_center()
+                                                                    .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ShieldCheck))
+                                                                    .child(div().text_xs().text_color(colors::text_secondary()).child(self.selected_mode.clone()))
+                                                                    .child(div().text_xs().text_color(colors::text_dim()).child("⌄")),
+                                                            )
                                                             .on_click(cx.listener(|this, _, _, cx| {
                                                                 this.show_mode_menu = !this.show_mode_menu;
                                                                 this.show_attach_menu = false;
@@ -1389,29 +1402,14 @@ impl Render for ChatWorkspace {
                                                             })),
                                                     )
                                                     .child(
-                                                        div()
-                                                            .id("chat-send-btn")
-                                                            .cursor_pointer()
-                                                            .w(px(28.0))
-                                                            .h(px(28.0))
-                                                            .rounded_full()
-                                                            .flex()
-                                                            .items_center()
-                                                            .justify_center()
-                                                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Send (Cmd+Enter)")).into())
-                                                            .bg(if is_running {
-                                                                colors::bg_elevated()
-                                                            } else {
-                                                                colors::text_primary()
-                                                            })
-                                                            .text_xs()
-                                                            .font_weight(FontWeight::BOLD)
-                                                            .text_color(if is_running {
-                                                                colors::text_muted()
-                                                            } else {
-                                                                colors::bg_frame()
-                                                            })
-                                                            .child(if is_running { spinner } else { "↑" })
+                                                        Button::new("chat-send-btn")
+                                                            .primary()
+                                                            .compact()
+                                                            .with_size(Size::Small)
+                                                            .rounded(ButtonRounded::Size(px(999.0)))
+                                                            .loading(is_running)
+                                                            .tooltip("Send (Cmd+Enter)")
+                                                            .label(if is_running { "" } else { "↑" })
                                                             .on_click(cx.listener(|this, _, window, cx| {
                                                                 this.send_prompt(window, cx);
                                                             })),

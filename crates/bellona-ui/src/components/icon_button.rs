@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
+use gpui_kit::component::{Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{colors, radius};
 
-/// Reusable icon-only button that enforces a tooltip on every instance.
+/// Reusable icon-only button built on `gpui-kit`'s `Button`, enforcing a tooltip on every instance.
 #[derive(IntoElement)]
 pub struct IconButton {
     id: ElementId,
@@ -61,17 +62,19 @@ impl IconButton {
 impl RenderOnce for IconButton {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
-        let tip = self.tooltip;
-        div()
-            .id(self.id)
-            .p(self.padding)
-            .rounded(self.corner)
-            .cursor_pointer()
-            .text_color(self.color.unwrap_or_else(colors::text_muted))
-            .text_size(self.size)
-            .hover(|s| s.bg(colors::bg_hover()).text_color(colors::text_primary()))
-            .tooltip(move |_, cx| cx.new(|_| Tooltip::new(tip.clone())).into())
-            .child(self.icon)
+        let _ = self.padding;
+        Button::new(self.id)
+            .ghost()
+            .compact()
+            .with_size(Size::Small)
+            .rounded(ButtonRounded::Size(self.corner))
+            .tooltip(self.tooltip)
+            .child(
+                div()
+                    .text_color(self.color.unwrap_or_else(colors::text_muted))
+                    .text_size(self.size)
+                    .child(self.icon),
+            )
             .when_some(on_click, |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
             })

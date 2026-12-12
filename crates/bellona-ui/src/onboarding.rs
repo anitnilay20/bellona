@@ -10,8 +10,10 @@ use bellona_core::{
     generate_rule_suggestions_streaming, restyle_svg_with_ai_streaming,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{Selectable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -124,7 +126,6 @@ pub struct OnboardingView {
     suggest_status: Option<SharedString>,
     rule_input: Entity<InputState>,
     new_rule_provider: String,
-    rule_provider_dropdown_open: bool,
 
     compression_enabled: bool,
     seatbelt_enabled: bool,
@@ -282,7 +283,6 @@ impl OnboardingView {
             suggest_status: None,
             rule_input,
             new_rule_provider: "anthropic".into(),
-            rule_provider_dropdown_open: false,
             compression_enabled: true,
             seatbelt_enabled: true,
             cow_enabled: true,
@@ -1265,85 +1265,69 @@ impl OnboardingView {
                             .gap(px(8.0))
                             .items_center()
                             .child(div().flex_1().child(Input::new(&self.rule_input)))
-                            .child(
-                                div()
-                                    .relative()
-                                    .child(
-                                        h_flex()
-                                            .id("rule-prov-dropdown")
-                                            .cursor_pointer()
-                                            .gap(px(6.0))
-                                            .items_center()
-                                            .px(px(10.0))
-                                            .py(px(8.0))
-                                            .rounded(radius::CONTROL)
-                                            .bg(colors::bg_base())
-                                            .border_1()
-                                            .border_color(if self.rule_provider_dropdown_open {
-                                                colors::text_primary()
-                                            } else {
-                                                colors::border_card()
-                                            })
-                                            .text_xs()
-                                            .text_color(colors::text_primary())
-                                            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&self.new_rule_provider)))
-                                            .child(provider_short(&self.new_rule_provider))
-                                            .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ChevronDown))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.rule_provider_dropdown_open = !this.rule_provider_dropdown_open;
-                                                cx.notify();
-                                            })),
+                            .child({
+                                let ob_entity = cx.entity().clone();
+                                let connected = self.connected.clone();
+                                let cur_prov = self.new_rule_provider.clone();
+                                Popover::new("rule-prov-popover")
+                                    .anchor(Anchor::BottomRight)
+                                    .trigger(
+                                        Button::new("rule-prov-dropdown")
+                                            .outline()
+                                            .compact()
+                                            .with_size(Size::Small)
+                                            .rounded(ButtonRounded::Medium)
+                                            .tooltip("Select Provider for Custom Rule")
+                                            .child(
+                                                h_flex()
+                                                    .gap(px(6.0))
+                                                    .items_center()
+                                                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&self.new_rule_provider)))
+                                                    .child(provider_short(&self.new_rule_provider))
+                                                    .child(div().text_size(px(12.0)).text_color(colors::text_muted()).child(IconName::ChevronDown)),
+                                            ),
                                     )
-                                    .when(self.rule_provider_dropdown_open, |this| {
-                                        this.child(
-                                            v_flex()
-                                                .absolute()
-                                                .bottom(px(38.0))
-                                                .right(px(0.0))
-                                                .min_w(px(150.0))
-                                                .p(px(4.0))
-                                                .gap(px(2.0))
-                                                .rounded(radius::CONTROL)
-                                                .bg(colors::bg_elevated())
-                                                .border_1()
-                                                .border_color(colors::border_card())
-                                                .shadow_lg()
-                                                .children(self.connected.iter().enumerate().map(|(idx, pid)| {
-                                                    let pid_owned = pid.clone();
-                                                    let active = self.new_rule_provider == *pid;
-                                                    h_flex()
-                                                        .id(("rule-prov-opt", idx))
-                                                        .cursor_pointer()
-                                                        .gap(px(8.0))
-                                                        .items_center()
-                                                        .px(px(10.0))
-                                                        .py(px(6.0))
-                                                        .rounded(radius::PILL)
-                                                        .when(active, |el| el.bg(colors::bg_card()))
-                                                        .hover(|s| s.bg(colors::bg_hover()))
-                                                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(pid)))
-                                                        .child(div().text_xs().text_color(colors::text_primary()).child(provider_short(pid)))
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                    .content(move |_, _, cx| {
+                                        let pop = cx.entity().clone();
+                                        let provs = connected.clone();
+                                        let cp = cur_prov.clone();
+                                        let oe = ob_entity.clone();
+                                        v_flex()
+                                            .w(px(160.0))
+                                            .gap(px(2.0))
+                                            .children(provs.into_iter().enumerate().map(|(idx, pid)| {
+                                                let active = cp == pid;
+                                                let pid_owned = pid.clone();
+                                                let oe_i = oe.clone();
+                                                let pop_i = pop.clone();
+                                                Button::new(("rule-prov-opt", idx))
+                                                    .ghost()
+                                                    .compact()
+                                                    .with_size(Size::Small)
+                                                    .selected(active)
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(8.0))
+                                                            .items_center()
+                                                            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&pid)))
+                                                            .child(provider_short(&pid)),
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        oe_i.update(cx, |this, cx| {
                                                             this.new_rule_provider = pid_owned.clone();
-                                                            this.rule_provider_dropdown_open = false;
                                                             cx.notify();
-                                                        }))
-                                                })),
-                                        )
-                                    }),
-                            )
+                                                        });
+                                                        pop_i.update(cx, |s, cx| s.dismiss(window, cx));
+                                                    })
+                                            }))
+                                    })
+                            })
                             .child(
-                                div()
-                                    .id("add-custom-rule")
-                                    .cursor_pointer()
-                                    .px(px(12.0))
-                                    .py(px(8.0))
-                                    .rounded(radius::CONTROL)
-                                    .bg(colors::text_primary())
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(colors::bg_frame())
-                                    .child("Add")
+                                Button::new("add-custom-rule")
+                                    .primary()
+                                    .compact()
+                                    .with_size(Size::Small)
+                                    .label("Add")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         let txt = this.rule_input.read(cx).value().to_string();
                                         if !txt.trim().is_empty() {
@@ -1353,7 +1337,6 @@ impl OnboardingView {
                                                 provider: this.new_rule_provider.clone(),
                                             });
                                             this.rule_input.update(cx, |st, cx| st.set_value("", window, cx));
-                                            this.rule_provider_dropdown_open = false;
                                             cx.notify();
                                         }
                                     })),

@@ -18,3 +18,7 @@ These rules govern all UI work in `crates/bellona-ui`.
 
 ## 4. Zero Mock Data
 - UI views must render live state from `CoreEngine`, `ProjectConfig`, and `StateStore`—or clean empty states until a project is onboarded and workers are dispatched.
+
+## 5. `gpui-kit` First (Components & Dropdowns)
+- Every UI widget (buttons, inputs, textareas, dropdowns/popovers, badges, spinners, separators, tooltips) MUST use a `gpui_kit::component::*` primitive directly or a shared wrapper in `crates/bellona-ui/src/components/` built on top of `gpui-kit`.
+- Do not hand-roll raw `div()` buttons or inline `v_flex()` dropdown lists when `gpui_kit::component::{button::Button, popover::Popover, select::Select, ...}` exists.

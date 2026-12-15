@@ -5,6 +5,7 @@ edition.workspace = true
 default-run = "bellona-ui"
 
 [dependencies]
+bellona-components = { path = "../bellona-components" }
 bellona-core = { path = "../bellona-core" }
 browser-core = { path = "../browser-core" }
 browser-ui = { path = "../browser-ui" }

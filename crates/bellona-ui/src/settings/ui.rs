@@ -19,6 +19,7 @@ impl Settings {
             SettingRoutes::AgentOnboarding => self.agent_onboarding.clone().into_any_element(),
             SettingRoutes::ProjectOnboarding => self.project_onboarding.clone().into_any_element(),
             SettingRoutes::Browser => self.browser_settings.clone().into_any_element(),
+            SettingRoutes::Terminal => self.terminal_settings.clone().into_any_element(),
         }
     }
 }

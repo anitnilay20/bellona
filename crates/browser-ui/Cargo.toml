@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+bellona-components = { path = "../bellona-components" }
 browser-core = { path = "../browser-core" }
 gpui-kit = { workspace = true }
 gpui-webview = { version = "1", features = ["gpui-fast"] }

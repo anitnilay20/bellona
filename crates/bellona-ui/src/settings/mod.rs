@@ -1,6 +1,7 @@
 pub mod agent_onboarding;
 pub mod project_onboarding;
 pub mod store;
+pub mod terminal_settings;
 pub mod ui;
 
 pub use store::SettingsStore;
@@ -13,12 +14,14 @@ use gpui_kit::{AppContext, BorrowAppContext, Context, Entity, Window};
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::agent_onboarding::AgentOnboarding;
 use crate::settings::project_onboarding::{OnboardingCompletedEvent, OnboardingView};
+use crate::settings::terminal_settings::TerminalSettingsPage;
 
 pub struct Settings {
     pub active: SettingRoutes,
     pub agent_onboarding: Entity<AgentOnboarding>,
     pub project_onboarding: Entity<OnboardingView>,
     pub browser_settings: Entity<browser_ui::SettingsPage>,
+    pub terminal_settings: Entity<TerminalSettingsPage>,
 }
 
 impl Settings {
@@ -95,12 +98,14 @@ impl Settings {
         .detach();
 
         let browser_settings = browser_ui::SettingsPage::new(window, cx);
+        let terminal_settings = TerminalSettingsPage::new(window, cx);
 
         Self {
             active,
             agent_onboarding,
             project_onboarding,
             browser_settings,
+            terminal_settings,
         }
     }
 

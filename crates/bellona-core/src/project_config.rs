@@ -162,15 +162,16 @@ pub fn restyle_svg_with_ai_sync(
          Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
     );
 
+    let home = std::env::var("HOME").unwrap_or_default();
     let path_env = format!(
-        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("HOME").unwrap_or_default(),
+        "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("PATH").unwrap_or_default()
     );
 
     let (bin, args): (&str, Vec<&str>) = match provider {
         "anthropic" => ("claude", vec!["-p", &prompt, "--output-format", "text"]),
         "openai" => ("codex", vec!["exec", &prompt]),
+        "antigravity" => ("agy", vec!["-p", &prompt, "--output-format", "text"]),
         "gemini" => ("gemini", vec!["-p", &prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
         _ => {
@@ -264,15 +265,16 @@ pub fn generate_rule_suggestions_sync(
         domains
     );
 
+    let home = std::env::var("HOME").unwrap_or_default();
     let path_env = format!(
-        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("HOME").unwrap_or_default(),
+        "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("PATH").unwrap_or_default()
     );
 
     let (bin, args): (&str, Vec<&str>) = match provider {
         "anthropic" => ("claude", vec!["-p", &prompt, "--output-format", "text"]),
         "openai" => ("codex", vec!["exec", &prompt]),
+        "antigravity" => ("agy", vec!["-p", &prompt, "--output-format", "text"]),
         "gemini" => ("gemini", vec!["-p", &prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
         _ => return Err(anyhow!("Unsupported provider for suggestions: {provider}")),
@@ -325,6 +327,17 @@ pub fn generate_rule_suggestions_streaming(
     provider: &str,
     connected: &[String],
     domains: &[String],
+    on_line: impl FnMut(&str),
+) -> Result<Vec<RoutingRule>> {
+    generate_rule_suggestions_streaming_with_binary(provider, None, connected, domains, on_line)
+}
+
+/// Streaming variant of `generate_rule_suggestions_sync` with an optional CLI binary override.
+pub fn generate_rule_suggestions_streaming_with_binary(
+    provider: &str,
+    binary_override: Option<&str>,
+    connected: &[String],
+    domains: &[String],
     mut on_line: impl FnMut(&str),
 ) -> Result<Vec<RoutingRule>> {
     let valid_ids = connected.join(", ");
@@ -336,10 +349,20 @@ pub fn generate_rule_suggestions_streaming(
          [{{\"tag\":\"Short Tag\",\"instruction\":\"Clear routing rule\",\"provider\":\"<one of: {valid_ids}>\"}}]",
         domains
     );
+    let label = binary_override
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(provider);
     on_line(&format!(
-        "[rules] Launching {provider} for routing suggestions..."
+        "[rules] Launching {label} for routing suggestions..."
     ));
-    let raw = run_provider_cli_streaming(provider, &prompt, &mut on_line)?;
+    let raw = run_provider_cli_in_dir_streaming_with_binary(
+        None,
+        provider,
+        binary_override,
+        &prompt,
+        &mut on_line,
+    )?;
     let s = raw
         .find('[')
         .ok_or_else(|| anyhow!("No JSON array in AI output"))?;
@@ -383,22 +406,37 @@ pub fn run_provider_cli_in_dir_streaming(
     prompt: &str,
     on_line: &mut impl FnMut(&str),
 ) -> Result<String> {
+    run_provider_cli_in_dir_streaming_with_binary(repo_root, provider, None, prompt, on_line)
+}
+
+pub fn run_provider_cli_in_dir_streaming_with_binary(
+    repo_root: Option<&Path>,
+    provider: &str,
+    binary_override: Option<&str>,
+    prompt: &str,
+    on_line: &mut impl FnMut(&str),
+) -> Result<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
     let path_env = format!(
-        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("HOME").unwrap_or_default(),
+        "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("PATH").unwrap_or_default()
     );
     let is_claude_stream = provider == "anthropic";
-    let (bin, args): (&str, Vec<&str>) = match provider {
+    let (default_bin, args): (&str, Vec<&str>) = match provider {
         "anthropic" => (
             "claude",
             vec!["-p", prompt, "--output-format", "stream-json", "--verbose"],
         ),
         "openai" => ("codex", vec!["exec", prompt]),
+        "antigravity" => ("agy", vec!["-p", prompt, "--output-format", "text"]),
         "gemini" => ("gemini", vec!["-p", prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", prompt]),
         _ => return Err(anyhow!("Unsupported provider: {provider}")),
     };
+    let bin = binary_override
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(default_bin);
     let mut cmd = StdCommand::new(bin);
     if let Some(dir) = repo_root {
         cmd.current_dir(dir);

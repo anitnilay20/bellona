@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+bellona-components = { path = "../bellona-components" }
 terminal-core = { path = "../terminal-core" }
 gpui-kit = { workspace = true }
 alacritty_terminal = "0.26"

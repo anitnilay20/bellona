@@ -145,7 +145,7 @@ pub fn detect_local_clis() -> Vec<DetectedCli> {
     const CANDIDATES: [(&str, &str, &str, &str); 4] = [
         ("claude", "Claude Code", "claude", "-p"),
         ("codex", "Codex CLI", "codex", "exec"),
-        ("gemini", "Gemini CLI", "gemini", "-p"),
+        ("antigravity", "Antigravity CLI", "agy", "-p"),
         (
             "coderabbit",
             "CodeRabbit CLI",
@@ -154,15 +154,18 @@ pub fn detect_local_clis() -> Vec<DetectedCli> {
         ),
     ];
 
-    let path_var = std::env::var_os("PATH");
+    let home = std::env::var("HOME").unwrap_or_default();
+    let extra = format!("{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin");
+    let path_var = match std::env::var("PATH") {
+        Ok(p) if !p.is_empty() => format!("{extra}:{p}"),
+        _ => extra,
+    };
     CANDIDATES
         .iter()
         .map(|&(id, name, binary, default_args)| {
-            let path = path_var.as_ref().and_then(|paths| {
-                std::env::split_paths(paths)
-                    .map(|dir| dir.join(binary))
-                    .find(|candidate| candidate.is_file())
-            });
+            let path = std::env::split_paths(&path_var)
+                .map(|dir| dir.join(binary))
+                .find(|candidate| candidate.is_file());
             DetectedCli {
                 id,
                 name,

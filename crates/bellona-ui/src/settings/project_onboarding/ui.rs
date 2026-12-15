@@ -1,11 +1,13 @@
 use std::time::{Duration, Instant};
 
-use bellona_core::{AI_DOMAIN_SCAN_PROMPT, RoutingRule, generate_rule_suggestions_streaming};
+use bellona_core::{
+    AI_DOMAIN_SCAN_PROMPT, RoutingRule, generate_rule_suggestions_streaming_with_binary,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme, Selectable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -62,6 +64,18 @@ impl OnboardingView {
     }
 
     fn render_step_2(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let scan_label = self.scan_agent_label(cx);
+        let mut agents: Vec<_> = cx
+            .global::<SettingsStore>()
+            .settings
+            .agents
+            .values()
+            .cloned()
+            .collect();
+        agents.sort_by(|a, b| a.name.cmp(&b.name));
+        let active_scan_id = self.scan_agent_id.or_else(|| agents.first().map(|a| a.id));
+        let view_entity = cx.entity().clone();
+
         SquircleCard::new()
             .padding(px(18.0))
             .child(
@@ -71,7 +85,7 @@ impl OnboardingView {
                         v_flex()
                             .gap(px(4.0))
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Project Location & AI Domain Scan"))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{} inspects your repository manifests and modules to propose Coordinator domains.", provider_short(self.initial_provider)))),
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("{scan_label} inspects your repository manifests and modules to propose Coordinator domains."))),
                     )
                     .child(
                         h_flex()
@@ -87,23 +101,106 @@ impl OnboardingView {
                                         this.pick_project_folder(window, cx);
                                     })),
                             )
-                            .child(
-                                div()
-                                    .id("scan-project-btn")
-                                    .cursor_pointer()
-                                    .px(px(14.0))
-                                    .py(px(8.0))
+                            .child(if agents.len() > 1 {
+                                let t = cx.theme();
+                                h_flex()
+                                    .items_center()
                                     .rounded(radius::CONTROL)
-                                    .bg(cx.theme().foreground)
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(cx.theme().sidebar)
-                                    .child("Scan Project")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.scan_project(cx);
+                                    .bg(t.primary)
+                                    .child(
+                                        Button::new("scan-project-btn")
+                                            .primary()
+                                            .label("Scan Project")
+                                            .rounded(ButtonRounded::None)
+                                            .rounded_l(radius::CONTROL)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.scan_project(window, cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(div().w(px(1.0)).h(px(18.0)).bg(t.primary_foreground.opacity(0.25)))
+                                    .child(
+                                        Popover::new("scan-agent-popover")
+                                            .p(px(6.0))
+                                            .anchor(Anchor::TopRight)
+                                            .trigger(
+                                                Button::new("scan-agent-menu-btn")
+                                                    .primary()
+                                                    .compact()
+                                                    .icon(IconName::ChevronDown)
+                                                    .rounded(ButtonRounded::None)
+                                                    .rounded_r(radius::CONTROL)
+                                                    .cursor_pointer()
+                                                    .tooltip("Choose scan agent"),
+                                            )
+                                            .content(move |_, _window, cx| {
+                                                let t = cx.theme();
+                                                let pop_state = cx.entity().clone();
+                                                v_flex()
+                                                    .min_w(px(210.0))
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        div()
+                                                            .px(px(8.0))
+                                                            .py(px(4.0))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(t.muted_foreground)
+                                                            .child("Scan with Agent"),
+                                                    )
+                                                    .children(agents.clone().into_iter().enumerate().map(|(ix, agent)| {
+                                                        let selected = active_scan_id == Some(agent.id);
+                                                        let agent_id = agent.id;
+                                                        let prov_label = provider_short(agent_provider_key(&agent));
+                                                        let view = view_entity.clone();
+                                                        let st = pop_state.clone();
+                                                        h_flex()
+                                                            .id(("scan-agent-opt", ix))
+                                                            .w_full()
+                                                            .justify_between()
+                                                            .items_center()
+                                                            .gap(px(10.0))
+                                                            .px(px(8.0))
+                                                            .py(px(6.0))
+                                                            .rounded(radius::PILL)
+                                                            .cursor_pointer()
+                                                            .when(selected, |row| row.bg(t.accent))
+                                                            .hover(|s| s.bg(t.accent))
+                                                            .on_click(move |_, window, cx| {
+                                                                st.update(cx, |s, cx| s.dismiss(window, cx));
+                                                                view.update(cx, |this, cx| {
+                                                                    this.scan_agent_id = Some(agent_id);
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .child(
+                                                                h_flex()
+                                                                    .items_center()
+                                                                    .gap(px(8.0))
+                                                                    .child(div().text_xs().text_color(t.foreground).child(agent.name))
+                                                                    .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                            )
+                                                            .when(selected, |row| {
+                                                                row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
+                                                            })
+                                                    }))
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Button::new("scan-project-btn")
+                                    .primary()
+                                    .label("Scan Project")
+                                    .rounded(ButtonRounded::Size(radius::CONTROL))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.scan_project(window, cx);
                                         cx.notify();
-                                    })),
-                            ),
+                                    }))
+                                    .into_any_element()
+                            }),
                     )
                     .child(
                         h_flex()
@@ -228,13 +325,15 @@ impl OnboardingView {
         }
         self.suggesting_rules = true;
         self.open_output_terminal(cx);
-        let prov = self.initial_provider;
+        let prov = self.suggest_provider(cx);
+        let bin_override = self.suggest_agent_binary(cx);
+        let label = self.suggest_agent_label(cx);
         self.push_terminal_line(
-            format!("── Suggest Routing Rules ({}) ──", provider_short(prov)),
+            format!("── Suggest Routing Rules ({label}) ──"),
             cx,
         );
         self.suggest_status =
-            Some(format!("Generating suggestions via {}...", provider_short(prov)).into());
+            Some(format!("Generating suggestions via {label}...").into());
         let connected = self.connected.clone();
         let domain_list: Vec<String> = self
             .domains
@@ -250,9 +349,15 @@ impl OnboardingView {
 
         let (tx, rx) = std::sync::mpsc::channel::<SuggestMsg>();
         std::thread::spawn(move || {
-            let res = generate_rule_suggestions_streaming(prov, &connected, &domain_list, |line| {
-                let _ = tx.send(SuggestMsg::Line(line.to_string()));
-            })
+            let res = generate_rule_suggestions_streaming_with_binary(
+                prov,
+                bin_override.as_deref(),
+                &connected,
+                &domain_list,
+                |line| {
+                    let _ = tx.send(SuggestMsg::Line(line.to_string()));
+                },
+            )
             .map_err(|e| e.to_string());
             let _ = tx.send(SuggestMsg::Done(res));
         });
@@ -397,27 +502,142 @@ impl OnboardingView {
                                     }),
                             ),
                     )
-                    .child(
+                    .child({
+                        let mut agents: Vec<_> = cx
+                            .global::<SettingsStore>()
+                            .settings
+                            .agents
+                            .values()
+                            .cloned()
+                            .collect();
+                        agents.sort_by(|a, b| a.name.cmp(&b.name));
+                        let active_suggest_id =
+                            self.suggest_agent_id.or_else(|| agents.first().map(|a| a.id));
+                        let view_entity = cx.entity().clone();
+                        let t = cx.theme();
+
                         h_flex()
                             .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
-                            .child(
+                            .child(if agents.len() > 1 {
+                                h_flex()
+                                    .items_center()
+                                    .rounded(radius::PILL)
+                                    .bg(t.secondary)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .child(
+                                        div()
+                                            .id("ai-suggest-rules")
+                                            .cursor_pointer()
+                                            .px(px(10.0))
+                                            .py(px(5.0))
+                                            .rounded_l(radius::PILL)
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(t.warning_foreground)
+                                            .child(IconName::Sparkles)
+                                            .child(if self.suggesting_rules {
+                                                "Suggesting..."
+                                            } else {
+                                                "Suggest with AI"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.suggest_rules_with_ai(cx);
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(div().w(px(1.0)).h(px(14.0)).bg(t.border))
+                                    .child(
+                                        Popover::new("suggest-agent-popover")
+                                            .p(px(6.0))
+                                            .anchor(Anchor::TopLeft)
+                                            .trigger(
+                                                Button::new("suggest-agent-menu-btn")
+                                                    .ghost()
+                                                    .compact()
+                                                    .with_size(Size::XSmall)
+                                                    .icon(IconName::ChevronDown)
+                                                    .rounded(ButtonRounded::None)
+                                                    .rounded_r(radius::PILL)
+                                                    .cursor_pointer()
+                                                    .tooltip("Choose agent for suggestions"),
+                                            )
+                                            .content(move |_, _window, cx| {
+                                                let t = cx.theme();
+                                                let pop_state = cx.entity().clone();
+                                                v_flex()
+                                                    .min_w(px(210.0))
+                                                    .gap(px(2.0))
+                                                    .child(
+                                                        div()
+                                                            .px(px(8.0))
+                                                            .py(px(4.0))
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .text_color(t.muted_foreground)
+                                                            .child("Suggest with Agent"),
+                                                    )
+                                                    .children(agents.clone().into_iter().enumerate().map(|(ix, agent)| {
+                                                        let selected = active_suggest_id == Some(agent.id);
+                                                        let agent_id = agent.id;
+                                                        let prov_label = provider_short(agent_provider_key(&agent));
+                                                        let view = view_entity.clone();
+                                                        let st = pop_state.clone();
+                                                        h_flex()
+                                                            .id(("suggest-agent-opt", ix))
+                                                            .w_full()
+                                                            .justify_between()
+                                                            .items_center()
+                                                            .gap(px(10.0))
+                                                            .px(px(8.0))
+                                                            .py(px(6.0))
+                                                            .rounded(radius::PILL)
+                                                            .cursor_pointer()
+                                                            .when(selected, |row| row.bg(t.accent))
+                                                            .hover(|s| s.bg(t.accent))
+                                                            .on_click(move |_, window, cx| {
+                                                                st.update(cx, |s, cx| s.dismiss(window, cx));
+                                                                view.update(cx, |this, cx| {
+                                                                    this.suggest_agent_id = Some(agent_id);
+                                                                    cx.notify();
+                                                                });
+                                                            })
+                                                            .child(
+                                                                h_flex()
+                                                                    .items_center()
+                                                                    .gap(px(8.0))
+                                                                    .child(div().text_xs().text_color(t.foreground).child(agent.name))
+                                                                    .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                            )
+                                                            .when(selected, |row| {
+                                                                row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
+                                                            })
+                                                    }))
+                                                    .into_any_element()
+                                            }),
+                                    )
+                                    .into_any_element()
+                            } else {
                                 div()
                                     .id("ai-suggest-rules")
                                     .cursor_pointer()
                                     .px(px(10.0))
                                     .py(px(5.0))
                                     .rounded(radius::PILL)
-                                    .bg(cx.theme().secondary)
+                                    .bg(t.secondary)
                                     .border_1()
-                                    .border_color(cx.theme().border)
+                                    .border_color(t.border)
                                     .flex()
                                     .items_center()
                                     .gap(px(5.0))
                                     .text_size(px(11.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(cx.theme().warning_foreground)
+                                    .text_color(t.warning_foreground)
                                     .child(IconName::Sparkles)
                                     .child(if self.suggesting_rules {
                                         "Suggesting..."
@@ -427,8 +647,9 @@ impl OnboardingView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.suggest_rules_with_ai(cx);
                                         cx.notify();
-                                    })),
-                            )
+                                    }))
+                                    .into_any_element()
+                            })
                             .children(available_suggestions.into_iter().map(|(idx, sug)| {
                                 let tag = sug.tag.clone();
                                 let prov_short = provider_short(&sug.provider);
@@ -455,8 +676,8 @@ impl OnboardingView {
                                             cx.notify();
                                         }
                                     }))
-                            })),
-                    )
+                            }))
+                    })
                     .when_some(self.suggest_status.clone(), |this, status| {
                         this.child(div().text_size(px(11.0)).text_color(cx.theme().muted_foreground).child(status))
                     })
@@ -505,9 +726,11 @@ impl OnboardingView {
                     )
                     .child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .gap(px(8.0))
                             .items_center()
-                            .child(div().flex_1().child(Input::new(&self.rule_input)))
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.rule_input)))
                             .child({
                                 let ob_entity = cx.entity().clone();
                                 let connected = self.connected.clone();

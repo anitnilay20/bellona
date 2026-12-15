@@ -1,10 +1,12 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
+use gpui_kit::component::scroll::ScrollbarMode;
 use gpui_kit::component::{Theme, ThemeConfig, ThemeRegistry, ThemeSet};
-use gpui_kit::{App, SharedString};
+use gpui_kit::{App, Pixels, SharedString, px};
 
 pub const DEFAULT_THEME_NAME: &str = "Bellona Dark";
+pub const ISLAND_GAP: Pixels = px(8.0);
 const BELLONA_DARK_JSON: &str = include_str!("../../themes/bellona-dark.json");
 
 /// Initializes `gpui-kit`'s global `Theme` from `themes/bellona-dark.json`
@@ -32,5 +34,8 @@ pub fn init(cx: &mut App) {
 /// Applies any `gpui-kit` `ThemeConfig` JSON theme onto the active global `Theme`.
 pub fn apply_theme(cfg: &Rc<ThemeConfig>, cx: &mut App) {
     Theme::change(cfg.mode, None, cx);
-    Theme::update(cx, |current| current.apply_config(cfg));
+    Theme::update(cx, |current| {
+        current.apply_config(cfg);
+        current.scrollbar_mode = ScrollbarMode::Hover;
+    });
 }

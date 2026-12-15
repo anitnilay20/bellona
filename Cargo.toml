@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/bellona-components",
     "crates/bellona-core",
     "crates/bellona-ui",
     "crates/browser-core",

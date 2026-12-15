@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
-use gpui_kit::component::{ActiveTheme, Sizable, Size};
+use gpui_kit::component::{ActiveTheme, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -17,6 +17,7 @@ pub struct IconButton {
     padding: Pixels,
     corner: Pixels,
     color: Option<Hsla>,
+    selected: bool,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
 
@@ -34,6 +35,7 @@ impl IconButton {
             padding: px(5.0),
             corner: radius::PILL,
             color: None,
+            selected: false,
             on_click: None,
         }
     }
@@ -86,5 +88,16 @@ impl RenderOnce for IconButton {
             .when_some(on_click, |this, handler| {
                 this.on_click(move |ev, window, cx| handler(ev, window, cx))
             })
+    }
+}
+
+impl Selectable for IconButton {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
     }
 }

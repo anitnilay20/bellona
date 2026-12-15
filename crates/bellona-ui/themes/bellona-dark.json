@@ -40,7 +40,10 @@
         "base.green": "#4ade80",
         "base.red": "#f43f5e",
         "base.yellow": "#fbbf24",
-        "base.blue": "#60a5fa"
+        "base.blue": "#60a5fa",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#ffffff24",
+        "scrollbar.thumb.hover.background": "#ffffff55"
       }
     }
   ]

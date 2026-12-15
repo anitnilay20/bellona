@@ -293,7 +293,9 @@ impl BrowserWindow {
         let web_theme = self.web_theme(cx);
         let webview = engine::create_webview(id, config, &self.events, window, cx);
         let _ = webview.read(cx).set_theme(web_theme);
-        engine::round_corners(webview.read(cx).raw(), RADIUS_CONTENT as f64);
+        if self.mode == BrowserMode::Window {
+            engine::round_corners(webview.read(cx).raw(), RADIUS_CONTENT as f64);
+        }
         content_blocker::apply(webview.read(cx).raw(), &Blocker::get(cx).lists);
         let tab = Tab {
             id,
@@ -1060,18 +1062,32 @@ impl Render for BrowserWindow {
                 inset: false,
             });
         }
-        let content = div().flex_1().min_h_0().px_2().pb_2().child(
-            div()
-                .relative()
-                .size_full()
-                .rounded(px(RADIUS_CONTENT))
-                .shadow(shadow)
-                .child(squircle(RADIUS_CONTENT, page_fill, None))
-                .child(div().absolute().top_0().left_0().size_full().p(px(if self.active_tab().is_settings() { 4. } else { 0. })).child(page))
-                .children(self.render_find_bar(cx).map(|el| deferred(el).with_priority(1)))
-                .children(self.render_link_preview(cx).map(|el| deferred(el).with_priority(1)))
-                .children(self.render_progress_bar(cx).map(|el| deferred(el).with_priority(1))),
-        );
+        let inner = div()
+            .relative()
+            .size_full()
+            .when(self.mode == BrowserMode::Window, |d| {
+                d.rounded(px(RADIUS_CONTENT))
+                    .shadow(shadow)
+                    .child(squircle(RADIUS_CONTENT, page_fill, None))
+            })
+            .when(self.mode == BrowserMode::Panel, |d| d.bg(page_fill))
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .p(px(if self.active_tab().is_settings() { 4. } else { 0. }))
+                    .child(page),
+            )
+            .children(self.render_find_bar(cx).map(|el| deferred(el).with_priority(1)))
+            .children(self.render_link_preview(cx).map(|el| deferred(el).with_priority(1)))
+            .children(self.render_progress_bar(cx).map(|el| deferred(el).with_priority(1)));
+
+        let content = match self.mode {
+            BrowserMode::Window => div().flex_1().min_h_0().px_2().pb_2().child(inner),
+            BrowserMode::Panel => div().flex_1().min_h_0().child(inner),
+        };
 
         v_flex()
             .id("browser")

@@ -86,11 +86,7 @@ impl BrowserWindow {
             }))
             .child(
                 div().child(
-                    Button::new("new-tab")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .tooltip("New tab")
+                    bellona_components::IconButton::new("new-tab", IconName::Plus, "New tab")
                         .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
                 ),
             )

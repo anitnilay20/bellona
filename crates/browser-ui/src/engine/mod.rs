@@ -106,10 +106,14 @@ pub fn create_webview(
     if !config.url.is_empty() {
         builder = builder.with_url(&config.url);
     }
-    let mut builder = builder
+    let builder = builder
         .with_devtools(config.developer_tools)
         .with_back_forward_navigation_gestures(config.swipe_navigation)
         .with_initialization_script(PAGE_SCRIPT);
+    #[cfg(target_os = "macos")]
+    let mut builder = builder.with_user_agent(
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.2 Safari/605.1.15",
+    );
     if config.builtin_passkeys {
         let token_js = serde_json::to_string(&token).unwrap();
         builder = builder.with_initialization_script(format!("{PASSKEY_SCRIPT}({token_js});"));

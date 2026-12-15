@@ -1,17 +1,22 @@
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
+use gpui_kit::base::{ResizeHandleContext, ResizeHandleState};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
-use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    BorrowAppContext, Context, FontWeight, IntoElement, ParentElement, Render, Styled, Window, div,
-    px,
+    AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight, IntoElement,
+    ParentElement, Render, Styled, Window, deferred, div, px,
 };
 
 use crate::app::App;
+use crate::assets::BellonaIcon;
 use crate::components::{Sidebar, SidebarRow, radius};
 use crate::rail::NavRail;
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::SettingsStore;
+use crate::theme::ISLAND_GAP;
 
 impl Render for App {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -32,18 +37,21 @@ impl Render for App {
             .p(px(20.0))
             .child(self.render_main_pane(active));
 
-        let top_workspace = if self.browser_open {
-            if let Some(browser) = &self.browser_panel {
-                let browser_island = div()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .rounded(radius::ISLAND)
-                    .border_1()
-                    .border_color(border_color)
-                    .overflow_hidden()
-                    .child(browser.clone());
+        let half_gap = ISLAND_GAP / 2.0;
+        let browser_visible = (self.browser_anim > 0.0 || self.browser_open) && self.browser_panel.is_some();
+        let top_workspace = if browser_visible {
+            let browser = self.browser_panel.as_ref().unwrap();
+            let browser_island = div()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .rounded(radius::ISLAND)
+                .border_1()
+                .border_color(border_color)
+                .overflow_hidden()
+                .child(browser.clone());
 
+            if self.browser_open && self.browser_anim >= 1.0 {
                 div()
                     .flex_1()
                     .size_full()
@@ -51,37 +59,55 @@ impl Render for App {
                     .min_h_0()
                     .child(
                         h_resizable("workspace-browser-split")
+                            .with_handle_appearance(Rc::new(island_resize_handle))
                             .child(
                                 resizable_panel()
                                     .size_range(px(280.0)..px(4000.0))
-                                    .child(main_island),
+                                    .child(div().size_full().pr(half_gap).child(main_island)),
                             )
                             .child(
                                 resizable_panel()
                                     .size_range(px(280.0)..px(4000.0))
-                                    .child(browser_island),
+                                    .child(div().size_full().pl(half_gap).child(browser_island)),
                             ),
                     )
                     .into_any_element()
             } else {
-                main_island.into_any_element()
+                h_flex()
+                    .flex_1()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap(ISLAND_GAP)
+                    .child(main_island)
+                    .child(
+                        div()
+                            .w(px(520.0 * self.browser_anim))
+                            .h_full()
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(div().w(px(520.0)).h_full().child(browser_island)),
+                    )
+                    .into_any_element()
             }
         } else {
             main_island.into_any_element()
         };
 
-        let center_area = if self.terminal_open {
-            if let Some(terminal) = &self.terminal_panel {
-                let terminal_island = div()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .rounded(radius::ISLAND)
-                    .border_1()
-                    .border_color(border_color)
-                    .overflow_hidden()
-                    .child(terminal.clone());
+        let terminal_visible = (self.terminal_anim > 0.0 || self.terminal_open) && self.terminal_panel.is_some();
+        let center_area = if terminal_visible {
+            let terminal = self.terminal_panel.as_ref().unwrap();
+            let terminal_island = div()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .rounded(radius::ISLAND)
+                .border_1()
+                .border_color(border_color)
+                .overflow_hidden()
+                .child(terminal.clone());
 
+            if self.terminal_open && self.terminal_anim >= 1.0 {
                 div()
                     .flex_1()
                     .h_full()
@@ -89,21 +115,37 @@ impl Render for App {
                     .min_h_0()
                     .child(
                         v_resizable("workspace-terminal-split")
+                            .with_handle_appearance(Rc::new(island_resize_handle))
                             .child(
                                 resizable_panel()
                                     .size_range(px(200.0)..px(4000.0))
-                                    .child(top_workspace),
+                                    .child(div().size_full().pb(half_gap).child(top_workspace)),
                             )
                             .child(
                                 resizable_panel()
                                     .size(px(280.0))
                                     .size_range(px(140.0)..px(700.0))
-                                    .child(terminal_island),
+                                    .child(div().size_full().pt(half_gap).child(terminal_island)),
                             ),
                     )
                     .into_any_element()
             } else {
-                top_workspace
+                v_flex()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .gap(ISLAND_GAP)
+                    .child(top_workspace)
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(280.0 * self.terminal_anim))
+                            .flex_shrink_0()
+                            .overflow_hidden()
+                            .child(div().w_full().h(px(280.0)).child(terminal_island)),
+                    )
+                    .into_any_element()
             }
         } else {
             top_workspace
@@ -143,9 +185,9 @@ impl Render for App {
                     .w_full()
                     .flex_1()
                     .min_h_0()
-                    .px(px(8.0))
-                    .pb(px(8.0))
-                    .gap(px(8.0))
+                    .px(ISLAND_GAP)
+                    .pb(ISLAND_GAP)
+                    .gap(ISLAND_GAP)
                     .child(NavRail::new().active(active).on_select(
                         |route, _window, cx| {
                             cx.update_global::<Router, _>(|router, _| {
@@ -322,6 +364,19 @@ impl App {
                                 r.push(Route::Settings(SettingRoutes::Browser));
                             });
                         }),
+                    )
+                    .child(
+                        SidebarRow::new(
+                            "sb-set-terminal",
+                            Icon::new(BellonaIcon::Terminal),
+                            "Terminal",
+                        )
+                        .active(tab == SettingRoutes::Terminal)
+                        .on_click(|_, _, cx| {
+                            cx.update_global::<Router, _>(|r, _| {
+                                r.push(Route::Settings(SettingRoutes::Terminal));
+                            });
+                        }),
                     );
             }
         }
@@ -337,4 +392,42 @@ impl App {
             Route::Settings(_) => self.settings_view.clone().into_any_element(),
         }
     }
+}
+
+/// Custom resize handle for island splits: no resting hairline between islands,
+/// showing a pill indicator only when hovered, pressed, or dragged.
+fn island_resize_handle(
+    handle: &ResizeHandleContext,
+    _window: &mut Window,
+    cx: &mut GpuiApp,
+) -> Option<AnyElement> {
+    let axis = handle.axis();
+    let (active, length) = match handle.state() {
+        ResizeHandleState::Idle => (false, px(0.0)),
+        ResizeHandleState::Hovered => (true, px(32.0)),
+        ResizeHandleState::Pressed | ResizeHandleState::Dragging => (true, px(48.0)),
+    };
+    let indicator_color = cx.theme().muted_foreground;
+
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .map(|d| match axis {
+                Axis::Horizontal => d.w(px(1.0)).h_full().items_center(),
+                Axis::Vertical => d.h(px(1.0)).w_full().items_start().justify_center(),
+            })
+            .when(active, |slot| {
+                let pill = div()
+                    .flex_none()
+                    .rounded_full()
+                    .bg(indicator_color)
+                    .map(|p| match axis {
+                        Axis::Horizontal => p.w(px(4.0)).h(length).ml(px(-1.5)),
+                        Axis::Vertical => p.h(px(4.0)).w(length).mt(px(-1.5)),
+                    });
+                slot.child(deferred(pill).with_priority(1))
+            })
+            .into_any_element(),
+    )
 }

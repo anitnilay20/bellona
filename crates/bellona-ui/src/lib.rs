@@ -1,6 +1,6 @@
 pub mod app;
 pub mod assets;
-pub mod components;
+pub use bellona_components as components;
 pub mod rail;
 pub mod router;
 pub mod settings;

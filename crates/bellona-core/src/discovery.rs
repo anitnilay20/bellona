@@ -68,8 +68,8 @@ than one layer.
 /// Appended automatically after the user's editable prompt so the output parses
 /// cleanly into Coordinator domains.
 pub const OUTPUT_SCHEMA_INSTRUCTION: &str = "\
-\n\n## Required Output Format (Strict JSON)
-Return ONLY a valid JSON array (no markdown fences, no prose) of every project, sub-project, and domain you found, each with:
+\n\n## Progress & Required Output Format
+Print brief progress lines as you inspect the repository, then end with ONLY a valid JSON array (no markdown fences) of every project, sub-project, and domain you found, each with:
 [{\"id\":\"short-kebab-id\",\"name\":\"Codebase Name (Layer)\",\"glob_scope\":\"relative/path/**\",\"evidence\":\"exact/file/path\"}]
 Do not collapse multiple sub-projects into one entry.";
 
@@ -186,6 +186,23 @@ pub fn ai_discover_workspace_domains_streaming(
     repo_root: impl AsRef<Path>,
     provider: &str,
     custom_prompt: Option<&str>,
+    on_line: impl FnMut(&str),
+) -> (Vec<DiscoveredDomain>, String) {
+    ai_discover_workspace_domains_streaming_with_binary(
+        repo_root,
+        provider,
+        None,
+        custom_prompt,
+        on_line,
+    )
+}
+
+/// Streaming AI domain scan with an optional configured CLI binary override.
+pub fn ai_discover_workspace_domains_streaming_with_binary(
+    repo_root: impl AsRef<Path>,
+    provider: &str,
+    binary_override: Option<&str>,
+    custom_prompt: Option<&str>,
     mut on_line: impl FnMut(&str),
 ) -> (Vec<DiscoveredDomain>, String) {
     let root = repo_root.as_ref();
@@ -198,9 +215,13 @@ pub fn ai_discover_workspace_domains_streaming(
     let full_prompt = format!(
         "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
     );
-    on_line(&format!("Launching {provider} agent in {}...", root.display()));
+    let agent_label = binary_override
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(provider);
+    on_line(&format!("Launching {agent_label} agent in {}...", root.display()));
 
-    match invoke_provider_scan_streaming(root, provider, &full_prompt, &mut on_line) {
+    match invoke_provider_scan_streaming(root, provider, binary_override, &full_prompt, &mut on_line) {
         Ok(parsed) if !parsed.is_empty() => {
             on_line(&format!("AI scan parsed {} domains ✓", parsed.len()));
             return (parsed, format!("ai:{provider}"));
@@ -221,11 +242,17 @@ pub fn ai_discover_workspace_domains_streaming(
 fn invoke_provider_scan_streaming(
     repo_root: &Path,
     provider: &str,
+    binary_override: Option<&str>,
     prompt: &str,
     on_line: &mut impl FnMut(&str),
 ) -> Result<Vec<DiscoveredDomain>> {
-    let raw_output =
-        crate::project_config::run_provider_cli_in_dir_streaming(Some(repo_root), provider, prompt, on_line)?;
+    let raw_output = crate::project_config::run_provider_cli_in_dir_streaming_with_binary(
+        Some(repo_root),
+        provider,
+        binary_override,
+        prompt,
+        on_line,
+    )?;
     parse_domains_json(&raw_output, provider)
 }
 
@@ -241,6 +268,7 @@ fn invoke_provider_scan(
             &["-p", prompt, "--output-format", "text"],
         )?,
         "openai" => run_cli_prompt(repo_root, "codex", &["exec", prompt])?,
+        "antigravity" => run_cli_prompt(repo_root, "agy", &["-p", prompt, "--output-format", "text"])?,
         "gemini" => run_cli_prompt(repo_root, "gemini", &["-p", prompt])?,
         "ollama" => run_cli_prompt(repo_root, "ollama", &["run", "qwen2.5-coder", prompt])?,
         _ => return Err(anyhow!("Unsupported scan provider: {provider}")),
@@ -250,9 +278,9 @@ fn invoke_provider_scan(
 }
 
 fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> {
+    let home = std::env::var("HOME").unwrap_or_default();
     let path_env = format!(
-        "{}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("HOME").unwrap_or_default(),
+        "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("PATH").unwrap_or_default()
     );
     let out = StdCommand::new(bin)
@@ -269,6 +297,54 @@ fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> 
         ));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+fn shell_escape(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Builds a shell command that runs the configured AI CLI scan in an interactive terminal tab.
+pub fn build_ai_scan_command(
+    repo_root: impl AsRef<Path>,
+    provider: &str,
+    binary_override: Option<&str>,
+    custom_prompt: Option<&str>,
+) -> String {
+    let root = repo_root.as_ref();
+    let base_prompt = custom_prompt
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
+    let snapshot = build_repo_snapshot(root);
+    let full_prompt = format!(
+        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
+    );
+    let default_bin = match provider {
+        "anthropic" => "claude",
+        "openai" => "codex",
+        "antigravity" => "agy",
+        "gemini" => "gemini",
+        "ollama" => "ollama",
+        _ => "claude",
+    };
+    let bin = binary_override
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(default_bin);
+    let escaped_prompt = shell_escape(&full_prompt);
+    match provider {
+        "anthropic" => format!("{bin} -p {escaped_prompt} --output-format text"),
+        "openai" => format!("{bin} exec {escaped_prompt}"),
+        "antigravity" => format!("{bin} -p {escaped_prompt} --output-format text"),
+        "gemini" => format!("{bin} -p {escaped_prompt}"),
+        "ollama" => format!("{bin} run qwen2.5-coder {escaped_prompt}"),
+        _ => format!("{bin} -p {escaped_prompt}"),
+    }
+}
+
+/// Parses the JSON domain array from an interactive terminal scan's output.
+pub fn parse_ai_scan_output(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>> {
+    parse_domains_json(raw, provider)
 }
 
 fn parse_domains_json(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>> {

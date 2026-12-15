@@ -2,9 +2,10 @@ mod ui;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use browser_ui::{BrowserWindow, PanelOptions as BrowserPanelOptions};
-use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Window};
+use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window};
 use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalView};
 
 use crate::router::Router;
@@ -16,11 +17,34 @@ pub struct TerminalLogSink(pub Rc<dyn Fn(Option<String>, &mut GpuiApp)>);
 
 impl Global for TerminalLogSink {}
 
+/// Global sink allowing any view to open a new interactive terminal tab in `cwd`
+/// (returning the `Entity<TerminalView>` so the caller can run a task in it).
+pub struct TerminalTaskSink(
+    pub Rc<dyn Fn(PathBuf, &mut Window, &mut GpuiApp) -> Option<Entity<TerminalView>>>,
+);
+
+impl Global for TerminalTaskSink {}
+
+const PANEL_ANIM_DURATION_MS: f32 = 160.0;
+const PANEL_ANIM_FRAME_MS: u64 = 16;
+
+#[derive(Clone, Copy)]
+enum PanelKind {
+    Browser,
+    Terminal,
+}
+
 pub struct App {
     pub sidebar_open: bool,
     pub browser_open: bool,
+    pub browser_anim: f32,
+    browser_anim_task: Option<Task<()>>,
+    browser_reset_on_close: bool,
     pub browser_panel: Option<Entity<BrowserWindow>>,
     pub terminal_open: bool,
+    pub terminal_anim: f32,
+    terminal_anim_task: Option<Task<()>>,
+    terminal_reset_on_close: bool,
     pub terminal_panel: Option<Entity<TerminalPanel>>,
     pub log_tab: Option<Entity<TerminalView>>,
     pub settings_view: Entity<Settings>,
@@ -43,11 +67,22 @@ impl App {
             });
         })));
 
+        let app_entity_task = cx.entity().clone();
+        cx.set_global(TerminalTaskSink(Rc::new(move |cwd, window, cx| {
+            Some(app_entity_task.update(cx, |this, cx| this.open_terminal_task_tab(cwd, window, cx)))
+        })));
+
         Self {
             sidebar_open: true,
             browser_open: false,
+            browser_anim: 0.0,
+            browser_anim_task: None,
+            browser_reset_on_close: false,
             browser_panel: None,
             terminal_open: false,
+            terminal_anim: 0.0,
+            terminal_anim_task: None,
+            terminal_reset_on_close: false,
             terminal_panel: None,
             log_tab: None,
             settings_view: cx.new(|cx| Settings::new(window, cx)),
@@ -62,6 +97,28 @@ impl App {
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
     }
 
+    fn ensure_browser_panel(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<BrowserWindow> {
+        if let Some(panel) = &self.browser_panel {
+            return panel.clone();
+        }
+        let panel = browser_ui::panel(BrowserPanelOptions::default(), window, cx);
+        cx.subscribe(&panel, |this, _, event: &browser_ui::BrowserEvent, cx| {
+            if matches!(event, browser_ui::BrowserEvent::LastTabClosed) {
+                this.browser_open = false;
+                this.browser_reset_on_close = true;
+                this.animate_panel(PanelKind::Browser, false, cx);
+                cx.notify();
+            }
+        })
+        .detach();
+        self.browser_panel = Some(panel.clone());
+        panel
+    }
+
     fn ensure_terminal_panel(
         &mut self,
         window: &mut Window,
@@ -71,30 +128,116 @@ impl App {
             return panel.clone();
         }
         let cwd = self.active_cwd(cx);
-        let panel = terminal_ui::panel(TerminalPanelOptions::new(cwd), window, cx);
+        let panel = terminal_ui::panel(
+            TerminalPanelOptions::new(cwd).worktrees(false),
+            window,
+            cx,
+        );
+        cx.subscribe(&panel, |this, _, event: &terminal_ui::TerminalPanelEvent, cx| {
+            if matches!(event, terminal_ui::TerminalPanelEvent::LastTabClosed) {
+                this.terminal_open = false;
+                this.terminal_reset_on_close = true;
+                this.animate_panel(PanelKind::Terminal, false, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         self.terminal_panel = Some(panel.clone());
         panel
     }
 
+    fn animate_panel(&mut self, kind: PanelKind, opening: bool, cx: &mut Context<Self>) {
+        let start = match kind {
+            PanelKind::Browser => self.browser_anim,
+            PanelKind::Terminal => self.terminal_anim,
+        };
+        let target = if opening { 1.0 } else { 0.0 };
+        let started_at = Instant::now();
+
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(PANEL_ANIM_FRAME_MS))
+                    .await;
+                let t = (started_at.elapsed().as_secs_f32() * 1000.0 / PANEL_ANIM_DURATION_MS)
+                    .clamp(0.0, 1.0);
+                // Cubic ease-out for snappy settle.
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let val = start + (target - start) * eased;
+                let done = t >= 1.0;
+
+                let ok = this.update(cx, |app, cx| {
+                    match kind {
+                        PanelKind::Browser => {
+                            app.browser_anim = val;
+                            if done && !app.browser_open {
+                                if let Some(panel) = &app.browser_panel {
+                                    panel.update(cx, |b, cx| b.set_visible(false, cx));
+                                }
+                                if app.browser_reset_on_close {
+                                    app.browser_panel = None;
+                                    app.browser_reset_on_close = false;
+                                }
+                            }
+                        }
+                        PanelKind::Terminal => {
+                            app.terminal_anim = val;
+                            if done && !app.terminal_open && app.terminal_reset_on_close {
+                                app.terminal_panel = None;
+                                app.terminal_reset_on_close = false;
+                            }
+                        }
+                    }
+                    cx.notify();
+                });
+
+                if done || ok.is_err() {
+                    break;
+                }
+            }
+        });
+
+        match kind {
+            PanelKind::Browser => self.browser_anim_task = Some(task),
+            PanelKind::Terminal => self.terminal_anim_task = Some(task),
+        }
+    }
+
     pub fn toggle_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.browser_open = !self.browser_open;
-        if self.browser_open && self.browser_panel.is_none() {
-            let panel = browser_ui::panel(BrowserPanelOptions::default(), window, cx);
-            self.browser_panel = Some(panel);
+        if self.browser_open {
+            self.browser_reset_on_close = false;
+            let panel = self.ensure_browser_panel(window, cx);
+            panel.update(cx, |b, cx| b.set_visible(true, cx));
         }
-        if let Some(panel) = &self.browser_panel {
-            let visible = self.browser_open;
-            panel.update(cx, |b, cx| b.set_visible(visible, cx));
-        }
+        self.animate_panel(PanelKind::Browser, self.browser_open, cx);
         cx.notify();
     }
 
     pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.terminal_open = !self.terminal_open;
         if self.terminal_open {
+            self.terminal_reset_on_close = false;
             self.ensure_terminal_panel(window, cx);
         }
+        self.animate_panel(PanelKind::Terminal, self.terminal_open, cx);
         cx.notify();
+    }
+
+    pub fn open_terminal_task_tab(
+        &mut self,
+        cwd: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
+        self.terminal_open = true;
+        self.terminal_anim = 1.0;
+        self.terminal_anim_task = None;
+        self.terminal_reset_on_close = false;
+        let panel = self.ensure_terminal_panel(window, cx);
+        let view = panel.update(cx, |p, cx| p.open_tab(Some(cwd), window, cx));
+        cx.notify();
+        view
     }
 
     pub fn push_readonly_log(
@@ -104,6 +247,8 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         self.terminal_open = true;
+        self.terminal_anim = 1.0;
+        self.terminal_anim_task = None;
         let cwd = self.active_cwd(cx);
         let panel = self.ensure_terminal_panel(window, cx);
         let log_view = panel.update(cx, |p, cx| {

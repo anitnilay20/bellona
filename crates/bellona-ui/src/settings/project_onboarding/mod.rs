@@ -9,14 +9,15 @@ use bellona_core::settings::{
 };
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, RoleNames, RoleSvgPaths, RoutingRule,
-    ai_discover_workspace_domains_streaming, discover_workspace_domains,
+    build_ai_scan_command, discover_workspace_domains, parse_ai_scan_output,
     restyle_svg_with_ai_streaming,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
+use terminal_ui::terminal_core::RunError;
 use uuid::Uuid;
 
-use crate::app::TerminalLogSink;
+use crate::app::{TerminalLogSink, TerminalTaskSink};
 use crate::settings::SettingsStore;
 
 pub struct OnboardingCompletedEvent {
@@ -73,6 +74,9 @@ pub fn agent_provider_key(agent: &AgentConnection) -> &'static str {
     if lower.contains("codex") || lower.contains("openai") || lower.contains("gpt") {
         return "openai";
     }
+    if lower.contains("antigravity") || lower.contains("agy") {
+        return "antigravity";
+    }
     if lower.contains("gemini") {
         return "gemini";
     }
@@ -89,6 +93,8 @@ pub fn agent_provider_key(agent: &AgentConnection) -> &'static str {
                 "anthropic"
             } else if b.contains("codex") {
                 "openai"
+            } else if b.contains("agy") || b.contains("antigravity") {
+                "antigravity"
             } else if b.contains("gemini") {
                 "gemini"
             } else if b.contains("coderabbit") {
@@ -119,6 +125,7 @@ struct ProviderInfo {
 const PROVIDERS: &[ProviderInfo] = &[
     ProviderInfo { id: "anthropic", name: "Claude (Anthropic)", short: "Claude" },
     ProviderInfo { id: "openai", name: "Codex / GPT (OpenAI)", short: "Codex" },
+    ProviderInfo { id: "antigravity", name: "Antigravity (agy)", short: "Antigravity" },
     ProviderInfo { id: "gemini", name: "Gemini (Google)", short: "Gemini" },
     ProviderInfo { id: "coderabbit", name: "CodeRabbit Cloud", short: "CodeRabbit" },
     ProviderInfo { id: "ollama", name: "Ollama (Local)", short: "Ollama" },
@@ -137,7 +144,7 @@ fn provider_accent(id: &str, t: &gpui_kit::component::Theme) -> Rgba {
         "anthropic" => t.warning_foreground.into(),
         "openai" => t.info_foreground.into(),
         "coderabbit" => t.danger_foreground.into(),
-        "gemini" => t.success_foreground.into(),
+        "antigravity" | "gemini" => t.success_foreground.into(),
         _ => rgb(0xa78bfa),
     }
 }
@@ -148,6 +155,8 @@ pub struct OnboardingView {
     initial_provider: &'static str,
     connected: Vec<String>,
     selected_agent_ids: Vec<Uuid>,
+    scan_agent_id: Option<Uuid>,
+    suggest_agent_id: Option<Uuid>,
 
     project_path_input: Entity<InputState>,
     scan_prompt_input: Entity<TextareaState>,
@@ -188,7 +197,7 @@ impl EventEmitter<OnboardingCompletedEvent> for OnboardingView {}
 
 impl OnboardingView {
     pub fn new(repo_root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let initial_domains = discover_workspace_domains(&repo_root);
+        let scan_root = repo_root.clone();
         let project_path_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("/path/to/your/project");
             st.set_value(repo_root.display().to_string(), window, cx);
@@ -254,7 +263,7 @@ impl OnboardingView {
             }
         });
 
-        // Subtle 30fps ambient pulse ticker for the live 2.5D preview map
+        // Subtle 30fps ambient pulse ticker only when ReviewLaunch is active.
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -262,10 +271,17 @@ impl OnboardingView {
                     .await;
                 let alive = this
                     .update(cx, |view, cx| {
-                        let dt = view.last_tick.elapsed().as_secs_f32().min(0.1);
-                        view.last_tick = Instant::now();
-                        view.pulse_phase = (view.pulse_phase + dt * 0.45) % 1.0;
-                        cx.notify();
+                        let is_review = view.step == OnboardingStep::ReviewLaunch
+                            && cx.global::<crate::router::Router>().active_route()
+                                == crate::router::Route::Settings(
+                                    crate::router::SettingRoutes::ProjectOnboarding,
+                                );
+                        if is_review {
+                            let dt = view.last_tick.elapsed().as_secs_f32().min(0.1);
+                            view.last_tick = Instant::now();
+                            view.pulse_phase = (view.pulse_phase + dt * 0.45) % 1.0;
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);
@@ -276,8 +292,24 @@ impl OnboardingView {
         })
         .detach();
 
-        let scan_status: SharedString =
-            format!("Discovered {} domains in workspace", initial_domains.len()).into();
+        // Discover workspace domains off the UI thread so startup stays instant.
+        let bg_scan = cx
+            .background_executor()
+            .spawn(async move { discover_workspace_domains(&scan_root) });
+        cx.spawn(async move |this, cx| {
+            let discovered = bg_scan.await;
+            let _ = this.update(cx, |view, cx| {
+                if view.domains.is_empty() && !view.scanning {
+                    view.scan_status =
+                        format!("Discovered {} domains in workspace", discovered.len()).into();
+                    view.domains = discovered;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+
+        let scan_status: SharedString = "Scanning workspace...".into();
 
         cx.observe_global::<SettingsStore>(|this, cx| {
             this.sync_agents_from_store(cx);
@@ -291,10 +323,12 @@ impl OnboardingView {
             initial_provider: "anthropic",
             connected: Vec::new(),
             selected_agent_ids: Vec::new(),
+            scan_agent_id: None,
+            suggest_agent_id: None,
             project_path_input,
             scan_prompt_input,
             show_prompt_editor: false,
-            domains: initial_domains,
+            domains: Vec::new(),
             scan_status,
             scanning: false,
             routing_rules: Vec::new(),
@@ -361,7 +395,67 @@ impl OnboardingView {
             self.initial_provider = agent_provider_key(first);
             self.new_rule_provider = self.initial_provider.to_string();
         }
+        if !self
+            .scan_agent_id
+            .is_some_and(|id| agents.iter().any(|a| a.id == id))
+        {
+            self.scan_agent_id = agents.first().map(|a| a.id);
+        }
+        if !self
+            .suggest_agent_id
+            .is_some_and(|id| agents.iter().any(|a| a.id == id))
+        {
+            self.suggest_agent_id = agents.first().map(|a| a.id);
+        }
         self.connected = connected;
+    }
+
+    fn selected_agent<'a>(&self, id: Option<Uuid>, cx: &'a App) -> Option<&'a AgentConnection> {
+        let agents = &cx.global::<SettingsStore>().settings.agents;
+        id.and_then(|aid| agents.get(&aid))
+            .or_else(|| agents.values().next())
+    }
+
+    pub(super) fn scan_provider(&self, cx: &App) -> &'static str {
+        self.selected_agent(self.scan_agent_id, cx)
+            .map(agent_provider_key)
+            .unwrap_or(self.initial_provider)
+    }
+
+    pub(super) fn scan_agent_label(&self, cx: &App) -> String {
+        self.selected_agent(self.scan_agent_id, cx)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| provider_short(self.initial_provider).to_string())
+    }
+
+    fn scan_agent_binary(&self, cx: &App) -> Option<String> {
+        match &self.selected_agent(self.scan_agent_id, cx)?.agent_type {
+            AgentConnectionType::LocalCli { binary, .. } if !binary.trim().is_empty() => {
+                Some(binary.clone())
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn suggest_provider(&self, cx: &App) -> &'static str {
+        self.selected_agent(self.suggest_agent_id, cx)
+            .map(agent_provider_key)
+            .unwrap_or(self.initial_provider)
+    }
+
+    pub(super) fn suggest_agent_label(&self, cx: &App) -> String {
+        self.selected_agent(self.suggest_agent_id, cx)
+            .map(|a| a.name.clone())
+            .unwrap_or_else(|| provider_short(self.initial_provider).to_string())
+    }
+
+    pub(super) fn suggest_agent_binary(&self, cx: &App) -> Option<String> {
+        match &self.selected_agent(self.suggest_agent_id, cx)?.agent_type {
+            AgentConnectionType::LocalCli { binary, .. } if !binary.trim().is_empty() => {
+                Some(binary.clone())
+            }
+            _ => None,
+        }
     }
 
     fn toggle_project_agent(&mut self, id: Uuid, provider_key: &str) {
@@ -406,7 +500,7 @@ impl OnboardingView {
                     let _ = weak_self.update(cx, |view, cx| {
                         view.project_path_input
                             .update(cx, |st, cx| st.set_value(path_str, window, cx));
-                        view.scan_project(cx);
+                        view.scan_project(window, cx);
                         cx.notify();
                     });
                 });
@@ -446,90 +540,87 @@ impl OnboardingView {
         }
     }
 
-    fn scan_project(&mut self, cx: &mut Context<Self>) {
+    fn scan_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.scanning {
-            self.open_output_terminal(cx);
             return;
         }
         let path_str = self.project_path_input.read(cx).value().to_string();
         let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
         let path = PathBuf::from(path_str.trim());
-        let prov = self.initial_provider;
+        let prov = self.scan_provider(cx);
+        let bin_override = self.scan_agent_binary(cx);
+        let label = self.scan_agent_label(cx);
+        let cmd = build_ai_scan_command(
+            &path,
+            prov,
+            bin_override.as_deref(),
+            Some(&custom_prompt),
+        );
+
+        let Some(term_view) = cx
+            .try_global::<TerminalTaskSink>()
+            .map(|s| s.0.clone())
+            .and_then(|cb| cx.update_global::<TerminalTaskSink, _>(|_, cx| cb(path.clone(), window, cx)))
+        else {
+            self.scan_status = "Terminal unavailable; running manifest scan...".into();
+            self.domains = discover_workspace_domains(&path);
+            cx.notify();
+            return;
+        };
+
         self.scanning = true;
-        self.open_output_terminal(cx);
-        self.push_terminal_line(format!("── Scan Project ({}) ──", provider_short(prov)), cx);
-        self.scan_status = format!(
-            "Scanning {} with {}...",
-            path.display(),
-            provider_short(prov)
-        )
-        .into();
-
-        enum ScanMsg {
-            Line(String),
-            Done(Vec<DiscoveredDomain>, String),
-        }
-
-        let (tx, rx) = std::sync::mpsc::channel::<ScanMsg>();
-        std::thread::spawn(move || {
-            let (domains, source) = ai_discover_workspace_domains_streaming(
-                &path,
-                prov,
-                Some(&custom_prompt),
-                |line| {
-                    let _ = tx.send(ScanMsg::Line(line.to_string()));
-                },
-            );
-            let _ = tx.send(ScanMsg::Done(domains, source));
-        });
+        self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
 
         cx.spawn(async move |this, cx| {
-            let mut last_tick = Instant::now();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let mut finished = false;
-                let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
-                if tick_elapsed {
-                    last_tick = Instant::now();
-                }
-                let alive = this
-                    .update(cx, |view, cx| {
-                        let mut changed = tick_elapsed;
-                        while let Ok(msg) = rx.try_recv() {
-                            changed = true;
-                            match msg {
-                                ScanMsg::Line(l) => {
-                                    view.push_terminal_line(l, cx);
-                                }
-                                ScanMsg::Done(domains, source) => {
-                                    let via = if source.starts_with("ai:") {
-                                        provider_short(prov)
-                                    } else {
-                                        "Manifest scan"
-                                    };
-                                    view.scanning = false;
-                                    view.scan_status = format!(
-                                        "Scan complete ({via}) · {} domains discovered",
-                                        domains.len()
-                                    )
-                                    .into();
-                                    view.domains = domains;
-                                    finished = true;
-                                }
-                            }
-                        }
-                        if changed {
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !alive || finished {
-                    break;
+            // Wait for the newly spawned shell prompt to become ready (max ~10s).
+            let mut receiver = None;
+            for _ in 0..200 {
+                let attempt = term_view.update(cx, |v, cx| v.run(&cmd, cx));
+                match attempt {
+                    Ok(rx) => {
+                        receiver = Some(rx);
+                        break;
+                    }
+                    Err(RunError::Starting) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(50))
+                            .await;
+                    }
+                    Err(_) => break,
                 }
             }
+
+            let parsed_domains = if let Some(rx) = receiver {
+                match rx.await {
+                    Ok(res) => parse_ai_scan_output(&res.output, prov)
+                        .ok()
+                        .filter(|d| !d.is_empty()),
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+
+            let (domains, via) = match parsed_domains {
+                Some(d) => (d, label.as_str()),
+                None => {
+                    let scan_path = path.clone();
+                    let fallback = cx
+                        .background_executor()
+                        .spawn(async move { discover_workspace_domains(&scan_path) })
+                        .await;
+                    (fallback, "Manifest scan")
+                }
+            };
+
+            let _ = this.update(cx, |view, cx| {
+                view.scanning = false;
+                view.scan_status =
+                    format!("Scan complete ({via}) · {} domains discovered", domains.len())
+                        .into();
+                view.domains = domains;
+                cx.notify();
+            });
         })
         .detach();
     }

@@ -3,6 +3,7 @@ pub enum SettingRoutes {
     AgentOnboarding,
     ProjectOnboarding,
     Browser,
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -23,6 +24,7 @@ impl Route {
             Self::Settings(SettingRoutes::AgentOnboarding) => "Agent Onboarding",
             Self::Settings(SettingRoutes::ProjectOnboarding) => "Project Onboarding",
             Self::Settings(SettingRoutes::Browser) => "Browser Settings",
+            Self::Settings(SettingRoutes::Terminal) => "Terminal Settings",
         }
     }
 
@@ -34,6 +36,7 @@ impl Route {
             Self::Settings(SettingRoutes::AgentOnboarding) => "settings/agent-onboarding",
             Self::Settings(SettingRoutes::ProjectOnboarding) => "settings/project-onboarding",
             Self::Settings(SettingRoutes::Browser) => "settings/browser",
+            Self::Settings(SettingRoutes::Terminal) => "settings/terminal",
         }
     }
 
@@ -44,6 +47,7 @@ impl Route {
             "settings/agent-onboarding" => Self::Settings(SettingRoutes::AgentOnboarding),
             "settings/project-onboarding" => Self::Settings(SettingRoutes::ProjectOnboarding),
             "settings/browser" => Self::Settings(SettingRoutes::Browser),
+            "settings/terminal" => Self::Settings(SettingRoutes::Terminal),
             _ => Self::Chats,
         }
     }
@@ -161,6 +165,7 @@ mod tests {
             Route::Settings(SettingRoutes::AgentOnboarding),
             Route::Settings(SettingRoutes::ProjectOnboarding),
             Route::Settings(SettingRoutes::Browser),
+            Route::Settings(SettingRoutes::Terminal),
         ] {
             assert_eq!(Route::from_path(route.to_path()), route);
         }

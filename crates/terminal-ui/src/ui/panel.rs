@@ -9,7 +9,10 @@ use std::path::PathBuf;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
+    popover::Popover,
+    scroll::ScrollableElement as _,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -80,9 +83,12 @@ struct Group {
 pub struct TerminalPanel {
     focus_handle: FocusHandle,
     mode: TerminalMode,
+    root_path: PathBuf,
     groups: Vec<Group>,
     active_group: usize,
     next_tab_id: usize,
+    worktree_menu_open: bool,
+    worktree_menu_items: Vec<Worktree>,
     /// The window title last set, and a pending update (Window mode). Shells retitle on
     /// every prompt and command; setting the native title that often stalls drawing, so
     /// updates are coalesced.
@@ -127,9 +133,12 @@ impl TerminalPanel {
             let mut this = Self {
                 focus_handle,
                 mode,
+                root_path: path.clone(),
                 groups: worktrees.into_iter().map(|worktree| Group { worktree, tabs: Vec::new(), active: 0 }).collect(),
                 active_group,
                 next_tab_id: 0,
+                worktree_menu_open: false,
+                worktree_menu_items: Vec::new(),
                 window_title: String::new(),
                 title_update: None,
             };
@@ -220,7 +229,7 @@ impl TerminalPanel {
         self.groups.iter().map(|g| g.tabs.len()).sum()
     }
 
-    fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
+    pub fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
         let group = &self.groups[self.active_group];
         let cwd = cwd.unwrap_or_else(|| group.worktree.path.clone());
         let view = TerminalView::new(SessionOptions::new(cwd), window, cx);
@@ -483,16 +492,102 @@ impl TerminalPanel {
                         }
                     }))
             }))
-            .child(
-                div().child(
-                    Button::new("new-terminal-tab")
-                        .ghost()
-                        .small()
-                        .icon(IconName::Plus)
-                        .tooltip("New tab")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
-                ),
-            )
+            .child({
+                let panel_entity = cx.entity().clone();
+                let items = self.worktree_menu_items.clone();
+                Popover::new("terminal-worktree-popover")
+                    .p(px(6.0))
+                    .mouse_button(MouseButton::Right)
+                    .anchor(Anchor::TopLeft)
+                    .open(self.worktree_menu_open)
+                    .on_open_change(cx.listener(|this, open, _, cx| {
+                        this.worktree_menu_open = *open;
+                        if *open {
+                            this.worktree_menu_items = worktree::discover(&this.root_path);
+                        }
+                        cx.notify();
+                    }))
+                    .trigger(
+                        bellona_components::IconButton::new(
+                            "new-terminal-tab",
+                            IconName::Plus,
+                            "New tab (Right-click for worktrees)",
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.worktree_menu_open = false;
+                            this.new_tab(&NewTab, window, cx);
+                        })),
+                    )
+                    .content(move |_, _window, cx| {
+                        let t = cx.theme();
+                        let state_entity = cx.entity().clone();
+                        v_flex()
+                            .w(px(300.0))
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.muted_foreground)
+                                    .child("Open in Worktree"),
+                            )
+                            .child(
+                                v_flex()
+                                    .w_full()
+                                    .max_h(px(280.0))
+                                    .pr(px(10.0))
+                                    .overflow_y_scrollbar()
+                                    .gap(px(2.0))
+                                    .children(items.clone().into_iter().enumerate().map(|(ix, wt)| {
+                                        let label = wt.name().to_string();
+                                        let path = wt.path.clone();
+                                        let panel = panel_entity.clone();
+                                        let pop_state = state_entity.clone();
+                                        h_flex()
+                                            .id(("wt-menu-item", ix))
+                                            .w_full()
+                                            .min_w_0()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap(px(12.0))
+                                            .px(px(8.0))
+                                            .py(px(6.0))
+                                            .rounded(bellona_components::radius::PILL)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(t.accent))
+                                            .on_click(move |_, window, cx| {
+                                                pop_state.update(cx, |s, cx| s.dismiss(window, cx));
+                                                panel.update(cx, |this, cx| {
+                                                    this.worktree_menu_open = false;
+                                                    this.open_tab(Some(path.clone()), window, cx);
+                                                });
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(t.foreground)
+                                                    .child(label),
+                                            )
+                                            .when_some(wt.branch.clone(), |row, branch| {
+                                                row.child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_right()
+                                                        .text_xs()
+                                                        .text_color(t.muted_foreground)
+                                                        .truncate()
+                                                        .child(branch),
+                                                )
+                                            })
+                                    })),
+                            )
+                            .into_any_element()
+                    })
+            })
             .child(div().flex_1())
             .children(self.render_waiting_notice(cx))
             .children(self.render_agent_chip(cx))

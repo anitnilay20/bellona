@@ -4,14 +4,72 @@ use bellona_ui::assets::BellonaAssets;
 use bellona_ui::router::{Route, Router, SettingRoutes};
 use bellona_ui::settings::SettingsStore;
 use bellona_ui::{app::App, theme};
+use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::component::{Root, TitleBar};
-use gpui_kit::{AppContext, WindowOptions, application, init, open_window};
+use gpui_kit::{
+    AppContext, KeyBinding, Menu, MenuItem, WindowOptions, actions, application, init, open_window,
+};
+
+actions!(bellona, [Quit, CloseWindow, ToggleFullscreen]);
 
 fn main() {
     let _log_guard = bellona_core::logging::init("info,bellona_core=debug,bellona_ui=debug");
     application().with_assets(BellonaAssets).run(|cx| {
         init(cx);
         theme::init(cx);
+
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
+        ]);
+        cx.set_menus(vec![
+            Menu {
+                name: "Bellona".into(),
+                items: vec![
+                    MenuItem::action("Quit Bellona", Quit),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "File".into(),
+                items: vec![
+                    MenuItem::action("Close Window", CloseWindow),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "Edit".into(),
+                items: vec![
+                    MenuItem::action("Undo", Undo),
+                    MenuItem::action("Redo", Redo),
+                    MenuItem::separator(),
+                    MenuItem::action("Cut", Cut),
+                    MenuItem::action("Copy", Copy),
+                    MenuItem::action("Paste", Paste),
+                    MenuItem::action("Select All", SelectAll),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Toggle Full Screen", ToggleFullscreen),
+                ],
+                disabled: false,
+            },
+        ]);
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &CloseWindow, cx| {
+            if let Some(win) = cx.active_window() {
+                let _ = win.update(cx, |_, window, _| window.remove_window());
+            }
+        });
+        cx.on_action(|_: &ToggleFullscreen, cx| {
+            if let Some(win) = cx.active_window() {
+                let _ = win.update(cx, |_, window, _| window.toggle_fullscreen());
+            }
+        });
 
         let browser_dir = bellona_core::config_dir::config_root()
             .unwrap_or_else(|| PathBuf::from(".bellona"))
@@ -39,8 +97,7 @@ fn main() {
         cx.set_global(Router::new(initial_route));
 
         let opts = WindowOptions {
-            titlebar: Some(TitleBar::title_bar_options()),
-            ..WindowOptions::default()
+            ..TitleBar::window_options()
         };
         let _ = open_window(opts, cx, |window, cx| {
             let app = cx.new(|cx| App::new(window, cx));

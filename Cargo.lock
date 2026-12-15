@@ -921,6 +921,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bellona-components"
+version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "bellona-core"
 version = "0.1.0"
 dependencies = [
@@ -949,6 +956,7 @@ dependencies = [
 name = "bellona-ui"
 version = "0.1.0"
 dependencies = [
+ "bellona-components",
  "bellona-core",
  "browser-core",
  "browser-ui",
@@ -1101,6 +1109,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "bellona-components",
  "block2 0.6.2",
  "browser-core",
  "futures",
@@ -8494,6 +8503,7 @@ version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
+ "bellona-components",
  "futures",
  "gpui-kit",
  "parking_lot",

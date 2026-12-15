@@ -1,0 +1,47 @@
+{
+  "name": "Bellona",
+  "themes": [
+    {
+      "is_default": true,
+      "name": "Bellona Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#0b0b0e",
+        "foreground": "#f4f4f5",
+        "border": "#2b2d36",
+        "input.border": "#2b2d36",
+        "muted.background": "#16171b",
+        "muted.foreground": "#8a8a96",
+        "popover.background": "#1e1f25",
+        "popover.foreground": "#f4f4f5",
+        "primary.background": "#f4f4f5",
+        "primary.foreground": "#08080a",
+        "primary.hover.background": "#c4c4cc",
+        "secondary.background": "#1e1f25",
+        "secondary.foreground": "#f4f4f5",
+        "secondary.hover.background": "#1b1c22",
+        "accent.background": "#1b1c22",
+        "accent.foreground": "#f4f4f5",
+        "sidebar.background": "#111114",
+        "sidebar.foreground": "#c4c4cc",
+        "sidebar.border": "#22232a",
+        "list.background": "#111114",
+        "list.active.background": "#1e1f25",
+        "list.active.border": "#2b2d36",
+        "list.hover.background": "#1b1c22",
+        "success.background": "#16291e",
+        "success.foreground": "#4ade80",
+        "warning.background": "#2b2210",
+        "warning.foreground": "#fbbf24",
+        "danger.background": "#331b22",
+        "danger.foreground": "#f43f5e",
+        "info.background": "#172554",
+        "info.foreground": "#60a5fa",
+        "base.green": "#4ade80",
+        "base.red": "#f43f5e",
+        "base.yellow": "#fbbf24",
+        "base.blue": "#60a5fa"
+      }
+    }
+  ]
+}

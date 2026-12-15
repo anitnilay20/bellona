@@ -108,10 +108,13 @@ impl ProjectRegistry {
 
     pub fn register(repo_root: &Path) -> Result<()> {
         let mut reg = Self::load();
-        let canonical = std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
-        if !reg.projects.iter().any(|p| {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canonical
-        }) {
+        let canonical =
+            std::fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+        if !reg
+            .projects
+            .iter()
+            .any(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()) == canonical)
+        {
             reg.projects.push(canonical);
             let path = Self::registry_path();
             if let Some(parent) = path.parent() {
@@ -170,7 +173,11 @@ pub fn restyle_svg_with_ai_sync(
         "openai" => ("codex", vec!["exec", &prompt]),
         "gemini" => ("gemini", vec!["-p", &prompt]),
         "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
-        _ => return Err(anyhow!("Unsupported provider for SVG restyling: {provider}")),
+        _ => {
+            return Err(anyhow!(
+                "Unsupported provider for SVG restyling: {provider}"
+            ));
+        }
     };
 
     let out = StdCommand::new(bin)
@@ -271,7 +278,10 @@ pub fn generate_rule_suggestions_sync(
         _ => return Err(anyhow!("Unsupported provider for suggestions: {provider}")),
     };
 
-    let out = StdCommand::new(bin).args(&args).env("PATH", path_env).output()?;
+    let out = StdCommand::new(bin)
+        .args(&args)
+        .env("PATH", path_env)
+        .output()?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let detail = if err.is_empty() {
@@ -283,8 +293,12 @@ pub fn generate_rule_suggestions_sync(
     }
 
     let raw = String::from_utf8_lossy(&out.stdout);
-    let s = raw.find('[').ok_or_else(|| anyhow!("No JSON array in AI output"))?;
-    let e = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
+    let s = raw
+        .find('[')
+        .ok_or_else(|| anyhow!("No JSON array in AI output"))?;
+    let e = raw
+        .rfind(']')
+        .ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
     let parsed: Vec<RoutingRule> = serde_json::from_str(&raw[s..=e])?;
 
     let normalized: Vec<RoutingRule> = parsed
@@ -322,10 +336,16 @@ pub fn generate_rule_suggestions_streaming(
          [{{\"tag\":\"Short Tag\",\"instruction\":\"Clear routing rule\",\"provider\":\"<one of: {valid_ids}>\"}}]",
         domains
     );
-    on_line(&format!("[rules] Launching {provider} for routing suggestions..."));
+    on_line(&format!(
+        "[rules] Launching {provider} for routing suggestions..."
+    ));
     let raw = run_provider_cli_streaming(provider, &prompt, &mut on_line)?;
-    let s = raw.find('[').ok_or_else(|| anyhow!("No JSON array in AI output"))?;
-    let e = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
+    let s = raw
+        .find('[')
+        .ok_or_else(|| anyhow!("No JSON array in AI output"))?;
+    let e = raw
+        .rfind(']')
+        .ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
     let parsed: Vec<RoutingRule> = serde_json::from_str(&raw[s..=e])?;
     let normalized: Vec<RoutingRule> = parsed
         .into_iter()
@@ -342,7 +362,10 @@ pub fn generate_rule_suggestions_streaming(
             }
         })
         .collect();
-    on_line(&format!("[rules] Generated {} suggestions ✓", normalized.len()));
+    on_line(&format!(
+        "[rules] Generated {} suggestions ✓",
+        normalized.len()
+    ));
     Ok(normalized)
 }
 
@@ -440,15 +463,12 @@ pub fn run_provider_cli_in_dir_streaming(
                                 }
                             }
                             "assistant" => {
-                                if let Some(items) = val
-                                    .pointer("/message/content")
-                                    .and_then(|v| v.as_array())
+                                if let Some(items) =
+                                    val.pointer("/message/content").and_then(|v| v.as_array())
                                 {
                                     for item in items {
-                                        let kind = item
-                                            .get("type")
-                                            .and_then(|v| v.as_str())
-                                            .unwrap_or("");
+                                        let kind =
+                                            item.get("type").and_then(|v| v.as_str()).unwrap_or("");
                                         match kind {
                                             "tool_use" => {
                                                 let name = item
@@ -489,10 +509,8 @@ pub fn run_provider_cli_in_dir_streaming(
                                 if let Some(res) = val.get("result").and_then(|v| v.as_str()) {
                                     claude_result = Some(res.to_string());
                                 }
-                                let ms = val
-                                    .get("duration_ms")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0);
+                                let ms =
+                                    val.get("duration_ms").and_then(|v| v.as_u64()).unwrap_or(0);
                                 on_line(&format!(
                                     "[claude] completed in {:.1}s",
                                     ms as f64 / 1000.0

@@ -1,18 +1,17 @@
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{colors, radius};
+use super::radius;
 
-/// Reusable squircle pill/chip for "Start with" and composer context selectors.
+/// Reusable squircle pill/chip for context selectors.
 #[derive(IntoElement)]
 pub struct PillChip {
     id: ElementId,
     label: SharedString,
     icon: Option<AnyElement>,
     trailing: Option<AnyElement>,
-    bg: Rgba,
-    border: Rgba,
+    elevated: bool,
 }
 
 impl PillChip {
@@ -22,8 +21,7 @@ impl PillChip {
             label: label.into(),
             icon: None,
             trailing: None,
-            bg: colors::bg_card(),
-            border: colors::border_card(),
+            elevated: false,
         }
     }
 
@@ -38,13 +36,20 @@ impl PillChip {
     }
 
     pub fn elevated(mut self) -> Self {
-        self.bg = colors::bg_elevated();
+        self.elevated = true;
         self
     }
 }
 
 impl RenderOnce for PillChip {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let bg = if self.elevated { t.secondary } else { t.muted };
+        let hover_bg = t.accent;
+        let border = t.border;
+        let fg = t.foreground;
+        let muted = t.muted_foreground;
+
         h_flex()
             .id(self.id)
             .gap(px(6.0))
@@ -52,23 +57,23 @@ impl RenderOnce for PillChip {
             .px(px(10.0))
             .py(px(5.0))
             .rounded(radius::PILL)
-            .bg(self.bg)
+            .bg(bg)
             .border_1()
-            .border_color(self.border)
+            .border_color(border)
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(0x25252d)))
+            .hover(move |s| s.bg(hover_bg))
             .when_some(self.icon, |this, icon| {
-                this.child(div().text_color(colors::text_secondary()).text_size(px(12.5)).child(icon))
+                this.child(div().text_color(fg).text_size(px(12.5)).child(icon))
             })
             .child(
                 div()
                     .text_xs()
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::text_primary())
+                    .text_color(fg)
                     .child(self.label),
             )
             .when_some(self.trailing, |this, icon| {
-                this.child(div().text_color(colors::text_muted()).text_size(px(11.0)).child(icon))
+                this.child(div().text_color(muted).text_size(px(11.0)).child(icon))
             })
     }
 }

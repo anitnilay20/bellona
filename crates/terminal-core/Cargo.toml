@@ -1,0 +1,15 @@
+[package]
+name = "terminal-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+alacritty_terminal = "0.26"
+futures = "0.3"
+libc = "0.2"
+parking_lot = "0.12"
+portable-pty = "0.9"
+rand_core = { version = "0.6", features = ["getrandom"] }

@@ -1,17 +1,17 @@
 use std::rc::Rc;
 
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{colors, radius};
+use super::radius;
 
 /// Reusable sidebar status/action row with icon, label, and right-aligned count or shortcut.
 #[derive(IntoElement)]
 pub struct SidebarRow {
     id: ElementId,
     icon: AnyElement,
-    icon_color: Rgba,
+    icon_color: Option<Hsla>,
     label: SharedString,
     trailing: Option<SharedString>,
     active: bool,
@@ -23,7 +23,7 @@ impl SidebarRow {
         Self {
             id: id.into(),
             icon: icon.into_any_element(),
-            icon_color: colors::text_muted(),
+            icon_color: None,
             label: label.into(),
             trailing: None,
             active: false,
@@ -31,8 +31,8 @@ impl SidebarRow {
         }
     }
 
-    pub fn icon_color(mut self, color: Rgba) -> Self {
-        self.icon_color = color;
+    pub fn icon_color(mut self, color: impl Into<Hsla>) -> Self {
+        self.icon_color = Some(color.into());
         self
     }
 
@@ -53,9 +53,16 @@ impl SidebarRow {
 }
 
 impl RenderOnce for SidebarRow {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let active = self.active;
         let on_click = self.on_click;
+        let t = cx.theme();
+        let active_bg = t.secondary;
+        let hover_bg = t.accent;
+        let fg = t.foreground;
+        let muted = t.muted_foreground;
+        let icon_fg = if active { fg } else { self.icon_color.unwrap_or(muted) };
+
         h_flex()
             .id(self.id)
             .w_full()
@@ -65,30 +72,25 @@ impl RenderOnce for SidebarRow {
             .py(px(5.0))
             .rounded(radius::PILL)
             .cursor_pointer()
-            .when(active, |s| s.bg(colors::bg_elevated()))
-            .hover(|s| s.bg(colors::bg_hover()))
+            .when(active, |s| s.bg(active_bg))
+            .hover(move |s| s.bg(hover_bg))
             .child(
                 h_flex()
                     .gap(px(8.0))
                     .items_center()
                     .min_w_0()
                     .flex_1()
-                    .child(
-                        div()
-                            .text_color(if active { colors::text_primary() } else { self.icon_color })
-                            .text_size(px(13.0))
-                            .child(self.icon),
-                    )
+                    .child(div().text_color(icon_fg).text_size(px(13.0)).child(self.icon))
                     .child(
                         div()
                             .text_xs()
-                            .text_color(if active { colors::text_primary() } else { colors::text_secondary() })
+                            .text_color(if active { fg } else { muted })
                             .truncate()
                             .child(self.label),
                     ),
             )
             .when_some(self.trailing.filter(|t| !t.is_empty()), |this, val| {
-                this.child(div().text_xs().text_color(colors::text_muted()).child(val))
+                this.child(div().text_xs().text_color(muted).child(val))
             })
             .when_some(on_click, |this, cb| {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
@@ -132,9 +134,14 @@ impl DomainHeader {
 }
 
 impl RenderOnce for DomainHeader {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
         let _ = self.expanded;
+        let t = cx.theme();
+        let hover_bg = t.accent;
+        let muted = t.muted_foreground;
+        let fg = t.foreground;
+
         h_flex()
             .id(self.id)
             .w_full()
@@ -144,23 +151,23 @@ impl RenderOnce for DomainHeader {
             .py(px(5.0))
             .rounded(radius::PILL)
             .cursor_pointer()
-            .hover(|s| s.bg(colors::bg_hover()))
+            .hover(move |s| s.bg(hover_bg))
             .child(
                 h_flex()
                     .gap(px(6.0))
                     .items_center()
                     .overflow_hidden()
-                    .child(div().text_color(colors::text_dim()).text_size(px(12.0)).child(self.chevron))
+                    .child(div().text_color(muted).text_size(px(12.0)).child(self.chevron))
                     .child(
                         div()
                             .text_size(px(10.5))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors::text_secondary())
+                            .text_color(fg)
                             .truncate()
                             .child(self.title),
                     ),
             )
-            .child(div().text_xs().text_color(colors::text_dim()).pl(px(6.0)).child(self.count))
+            .child(div().text_xs().text_color(muted).pl(px(6.0)).child(self.count))
             .when_some(on_click, |this, cb| {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })

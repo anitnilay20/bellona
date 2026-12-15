@@ -1,13 +1,12 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{IconSquircle, colors, radius};
+use super::{IconSquircle, radius};
 
-/// Reusable squircle action card (e.g. START HERE conflict / verify items)
-/// matching the CodeRabbit reference card proportions.
+/// Reusable squircle action card (e.g. START HERE conflict / verify items).
 #[derive(IntoElement)]
 pub struct ActionCard {
     id: ElementId,
@@ -15,8 +14,8 @@ pub struct ActionCard {
     subtitle: SharedString,
     button_label: SharedString,
     icon: AnyElement,
-    icon_bg: Rgba,
-    icon_fg: Rgba,
+    icon_bg: Option<Hsla>,
+    icon_fg: Option<Hsla>,
     button_primary: bool,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
 }
@@ -35,16 +34,16 @@ impl ActionCard {
             subtitle: subtitle.into(),
             button_label: button_label.into(),
             icon: icon.into_any_element(),
-            icon_bg: colors::bg_elevated(),
-            icon_fg: colors::text_secondary(),
+            icon_bg: None,
+            icon_fg: None,
             button_primary: false,
             on_click: None,
         }
     }
 
-    pub fn icon_tone(mut self, bg: Rgba, fg: Rgba) -> Self {
-        self.icon_bg = bg;
-        self.icon_fg = fg;
+    pub fn icon_tone(mut self, bg: impl Into<Hsla>, fg: impl Into<Hsla>) -> Self {
+        self.icon_bg = Some(bg.into());
+        self.icon_fg = Some(fg.into());
         self
     }
 
@@ -60,8 +59,23 @@ impl ActionCard {
 }
 
 impl RenderOnce for ActionCard {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
+        let t = cx.theme();
+        let card_bg = t.muted;
+        let border = t.border;
+        let fg = t.foreground;
+        let muted = t.muted_foreground;
+        let btn_bg = if self.button_primary { t.red } else { t.secondary };
+
+        let mut badge = IconSquircle::new(self.icon);
+        if let Some(bg) = self.icon_bg {
+            badge = badge.bg(bg);
+        }
+        if let Some(fg) = self.icon_fg {
+            badge = badge.fg(fg);
+        }
+
         h_flex()
             .id(self.id)
             .w_full()
@@ -70,17 +84,16 @@ impl RenderOnce for ActionCard {
             .gap(px(12.0))
             .p(px(14.0))
             .rounded(radius::CARD)
-            .bg(colors::bg_card())
+            .bg(card_bg)
             .border_1()
-            .border_color(colors::border_card())
-            .hover(|s| s.border_color(rgb(0x3a3a45)))
+            .border_color(border)
             .cursor_pointer()
             .child(
                 h_flex()
                     .gap(px(12.0))
                     .items_center()
                     .overflow_hidden()
-                    .child(IconSquircle::new(self.icon).bg(self.icon_bg).fg(self.icon_fg))
+                    .child(badge)
                     .child(
                         v_flex()
                             .gap(px(3.0))
@@ -89,14 +102,14 @@ impl RenderOnce for ActionCard {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors::text_primary())
+                                    .text_color(fg)
                                     .truncate()
                                     .child(self.title),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(colors::text_muted())
+                                    .text_color(muted)
                                     .truncate()
                                     .child(self.subtitle),
                             ),
@@ -107,17 +120,13 @@ impl RenderOnce for ActionCard {
                     .px(px(14.0))
                     .py(px(7.0))
                     .rounded(radius::PILL)
-                    .bg(if self.button_primary {
-                        colors::signal_crimson()
-                    } else {
-                        colors::bg_elevated()
-                    })
+                    .bg(btn_bg)
                     .when(!self.button_primary, |this| {
-                        this.border_1().border_color(rgb(0x34343d))
+                        this.border_1().border_color(border)
                     })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(colors::text_primary())
+                    .text_color(fg)
                     .flex_shrink_0()
                     .child(self.button_label),
             )

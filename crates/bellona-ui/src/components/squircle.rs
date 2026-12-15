@@ -1,15 +1,15 @@
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, h_flex, v_flex};
 use gpui_kit::*;
 
-use super::{colors, radius};
+use super::radius;
 
 /// Reusable squircle card container with Apple concentric corner radius and hairline border.
 #[derive(IntoElement)]
 pub struct SquircleCard {
     corner: Pixels,
     padding: Pixels,
-    bg: Rgba,
-    border: Rgba,
+    bg: Option<Hsla>,
+    border: Option<Hsla>,
     children: Vec<AnyElement>,
 }
 
@@ -18,8 +18,8 @@ impl SquircleCard {
         Self {
             corner: radius::CARD,
             padding: px(14.0),
-            bg: colors::bg_card(),
-            border: colors::border_card(),
+            bg: None,
+            border: None,
             children: Vec::new(),
         }
     }
@@ -42,13 +42,14 @@ impl ParentElement for SquircleCard {
 }
 
 impl RenderOnce for SquircleCard {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
         v_flex()
             .w_full()
             .rounded(self.corner)
-            .bg(self.bg)
+            .bg(self.bg.unwrap_or(t.muted))
             .border_1()
-            .border_color(self.border)
+            .border_color(self.border.unwrap_or(t.border))
             .p(self.padding)
             .children(self.children)
     }
@@ -58,8 +59,8 @@ impl RenderOnce for SquircleCard {
 #[derive(IntoElement)]
 pub struct IconSquircle {
     icon: AnyElement,
-    bg: Rgba,
-    fg: Rgba,
+    bg: Option<Hsla>,
+    fg: Option<Hsla>,
     size_px: Pixels,
     icon_size: Pixels,
 }
@@ -68,41 +69,42 @@ impl IconSquircle {
     pub fn new(icon: impl IntoElement) -> Self {
         Self {
             icon: icon.into_any_element(),
-            bg: colors::bg_elevated(),
-            fg: colors::text_secondary(),
+            bg: None,
+            fg: None,
             size_px: px(36.0),
             icon_size: px(16.0),
         }
     }
 
-    pub fn bg(mut self, bg: Rgba) -> Self {
-        self.bg = bg;
+    pub fn bg(mut self, bg: impl Into<Hsla>) -> Self {
+        self.bg = Some(bg.into());
         self
     }
 
-    pub fn fg(mut self, fg: Rgba) -> Self {
-        self.fg = fg;
+    pub fn fg(mut self, fg: impl Into<Hsla>) -> Self {
+        self.fg = Some(fg.into());
         self
     }
 }
 
 impl RenderOnce for IconSquircle {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
         h_flex()
             .w(self.size_px)
             .h(self.size_px)
             .rounded(radius::CONTROL)
-            .bg(self.bg)
+            .bg(self.bg.unwrap_or(t.secondary))
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .text_color(self.fg)
+            .text_color(self.fg.unwrap_or(t.foreground))
             .text_size(self.icon_size)
             .child(self.icon)
     }
 }
 
-/// Subtle dot-matrix background texture matching the CodeRabbit main island surface.
+/// Subtle dot-matrix background texture matching the main island surface.
 #[derive(IntoElement)]
 pub struct DotGridCanvas;
 

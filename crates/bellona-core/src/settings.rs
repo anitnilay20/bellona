@@ -1,0 +1,425 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::project_config::{RoleNames, RoleSvgPaths, RoutingRule};
+use crate::discovery::DiscoveredDomain;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiDialect {
+    Anthropic,
+    OpenAi,
+    Gemini,
+    Custom,
+}
+
+impl ApiDialect {
+    pub const ALL: [Self; 4] = [Self::Anthropic, Self::OpenAi, Self::Gemini, Self::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenAi => "OpenAI",
+            Self::Gemini => "Gemini",
+            Self::Custom => "Custom",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RpcTransport {
+    Stdio,
+    UnixSocket,
+    StreamableHttp,
+}
+
+impl RpcTransport {
+    pub const ALL: [Self; 3] = [Self::Stdio, Self::UnixSocket, Self::StreamableHttp];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stdio => "Stdio",
+            Self::UnixSocket => "Unix Socket",
+            Self::StreamableHttp => "Streamable HTTP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AgentConnectionType {
+    LocalCli {
+        binary: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        env: HashMap<String, String>,
+    },
+    HttpApi {
+        dialect: ApiDialect,
+        base_url: String,
+        model: String,
+        secret_key_ref: String,
+    },
+    SshRemote {
+        host: String,
+        user: String,
+        port: u16,
+        remote_binary: String,
+    },
+    CloudAgent {
+        provider: String,
+        #[serde(default)]
+        org: Option<String>,
+        access_mode: String,
+    },
+    Protocol {
+        transport: RpcTransport,
+        endpoint: String,
+    },
+}
+
+impl AgentConnectionType {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::LocalCli { .. } => "Local CLI",
+            Self::HttpApi { .. } => "HTTP API",
+            Self::SshRemote { .. } => "SSH Remote",
+            Self::CloudAgent { .. } => "Cloud Agent",
+            Self::Protocol { .. } => "Protocol (MCP/ACP)",
+        }
+    }
+
+    pub fn same_variant(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
+    pub fn default_variants() -> [Self; 5] {
+        [
+            Self::LocalCli {
+                binary: "claude".into(),
+                args: vec!["-p".into()],
+                env: HashMap::new(),
+            },
+            Self::HttpApi {
+                dialect: ApiDialect::Anthropic,
+                base_url: "https://api.anthropic.com".into(),
+                model: "claude-sonnet-4-5".into(),
+                secret_key_ref: "env:ANTHROPIC_API_KEY".into(),
+            },
+            Self::SshRemote {
+                host: String::new(),
+                user: String::new(),
+                port: 22,
+                remote_binary: "claude".into(),
+            },
+            Self::CloudAgent {
+                provider: String::new(),
+                org: None,
+                access_mode: "oauth".into(),
+            },
+            Self::Protocol {
+                transport: RpcTransport::Stdio,
+                endpoint: "bellona-mcp".into(),
+            },
+        ]
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedCli {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub binary: &'static str,
+    pub default_args: &'static str,
+    pub path: Option<PathBuf>,
+}
+
+/// Scans `PATH` for common local coding-agent CLIs.
+pub fn detect_local_clis() -> Vec<DetectedCli> {
+    const CANDIDATES: [(&str, &str, &str, &str); 4] = [
+        ("claude", "Claude Code", "claude", "-p"),
+        ("codex", "Codex CLI", "codex", "exec"),
+        ("gemini", "Gemini CLI", "gemini", "-p"),
+        (
+            "coderabbit",
+            "CodeRabbit CLI",
+            "coderabbit",
+            "review --plain",
+        ),
+    ];
+
+    let path_var = std::env::var_os("PATH");
+    CANDIDATES
+        .iter()
+        .map(|&(id, name, binary, default_args)| {
+            let path = path_var.as_ref().and_then(|paths| {
+                std::env::split_paths(paths)
+                    .map(|dir| dir.join(binary))
+                    .find(|candidate| candidate.is_file())
+            });
+            DetectedCli {
+                id,
+                name,
+                binary,
+                default_args,
+                path,
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentConnection {
+    pub id: Uuid,
+    pub name: String,
+    pub agent_type: AgentConnectionType,
+}
+
+impl AgentConnection {
+    /// Validates the connection configuration (and checks `PATH` for local CLIs).
+    pub fn check_connection(&self) -> std::result::Result<(String, String), (String, String)> {
+        match &self.agent_type {
+            AgentConnectionType::LocalCli { binary, .. } => {
+                if binary.is_empty() {
+                    return Err((
+                        "Missing binary".into(),
+                        "Specify a CLI binary name or path.".into(),
+                    ));
+                }
+                let on_path = std::env::var_os("PATH").is_some_and(|paths| {
+                    std::env::split_paths(&paths).any(|dir| dir.join(binary).is_file())
+                }) || PathBuf::from(binary).is_file();
+                if on_path {
+                    Ok((
+                        format!("Found `{binary}`"),
+                        format!("{} is reachable and ready to save.", self.name),
+                    ))
+                } else {
+                    Err((
+                        format!("`{binary}` not found in PATH"),
+                        "Check the binary name or provide an absolute path.".into(),
+                    ))
+                }
+            }
+            AgentConnectionType::HttpApi {
+                base_url, model, ..
+            } => {
+                if base_url.is_empty() || model.is_empty() {
+                    Err((
+                        "Incomplete HTTP API config".into(),
+                        "Both Base URL and Model are required.".into(),
+                    ))
+                } else {
+                    Ok((
+                        "HTTP API configuration valid".into(),
+                        format!("{model} @ {base_url}"),
+                    ))
+                }
+            }
+            AgentConnectionType::SshRemote {
+                host,
+                user,
+                remote_binary,
+                ..
+            } => {
+                if host.is_empty() || user.is_empty() || remote_binary.is_empty() {
+                    Err((
+                        "Incomplete SSH config".into(),
+                        "Host, User, and Remote Binary are required.".into(),
+                    ))
+                } else {
+                    Ok((
+                        "SSH target ready".into(),
+                        format!("{user}@{host} -> {remote_binary}"),
+                    ))
+                }
+            }
+            AgentConnectionType::CloudAgent { provider, .. } => {
+                if provider.is_empty() {
+                    Err((
+                        "Missing provider".into(),
+                        "Enter a cloud agent provider name.".into(),
+                    ))
+                } else {
+                    Ok(("Cloud agent ready".into(), format!("Provider: {provider}")))
+                }
+            }
+            AgentConnectionType::Protocol { endpoint, .. } => {
+                if endpoint.is_empty() {
+                    Err((
+                        "Missing endpoint".into(),
+                        "Specify a command, socket path, or HTTP URL.".into(),
+                    ))
+                } else {
+                    Ok(("Protocol endpoint ready".into(), endpoint.clone()))
+                }
+            }
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSettings {
+    pub id: Uuid,
+    pub name: String,
+    pub default_agent: Option<Uuid>,
+    #[serde(default)]
+    pub available_agents: Vec<Uuid>,
+    #[serde(default)]
+    pub project_locations: Vec<PathBuf>,
+    #[serde(default)]
+    pub plugins: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub rules: Vec<String>,
+    #[serde(default)]
+    pub routing_rules: Vec<RoutingRule>,
+    #[serde(default = "default_true")]
+    pub compression_enabled: bool,
+    #[serde(default = "default_true")]
+    pub seatbelt_enabled: bool,
+    #[serde(default = "default_true")]
+    pub cow_worktrees_enabled: bool,
+    #[serde(default)]
+    pub roles: RoleNames,
+    #[serde(default)]
+    pub custom_svg_paths: RoleSvgPaths,
+}
+
+/// Directory storing heavy per-project artifacts (`domains.json`, `icons/`) under `~/.bellona/projects/<id>/`.
+pub fn project_data_dir(project_id: Uuid) -> PathBuf {
+    crate::config_dir::config_root()
+        .unwrap_or_else(|| PathBuf::from(".bellona"))
+        .join("projects")
+        .join(project_id.to_string())
+}
+
+/// Directory storing custom/restyled SVG icons for a project (`~/.bellona/projects/<id>/icons/`).
+pub fn project_icons_dir(project_id: Uuid) -> PathBuf {
+    project_data_dir(project_id).join("icons")
+}
+
+/// Path to the cached scanned domains file (`~/.bellona/projects/<id>/domains.json`).
+pub fn project_domains_path(project_id: Uuid) -> PathBuf {
+    project_data_dir(project_id).join("domains.json")
+}
+
+pub fn save_project_domains(project_id: Uuid, domains: &[DiscoveredDomain]) -> Result<()> {
+    let path = project_domains_path(project_id);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let json = serde_json::to_string_pretty(domains)?;
+    std::fs::write(path, json)?;
+    Ok(())
+}
+
+pub fn load_project_domains(project_id: Uuid) -> Result<Vec<DiscoveredDomain>> {
+    let path = project_domains_path(project_id);
+    if !path.is_file() {
+        return Ok(Vec::new());
+    }
+    let raw = std::fs::read_to_string(path)?;
+    Ok(serde_json::from_str(&raw)?)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BellonaSettings {
+    #[serde(default)]
+    pub active_project: Option<Uuid>,
+    #[serde(default)]
+    pub projects: Vec<ProjectSettings>,
+    #[serde(default)]
+    pub agents: HashMap<Uuid, AgentConnection>,
+    #[serde(default)]
+    pub last_active_tab: String,
+}
+
+impl BellonaSettings {
+    pub fn default_path() -> PathBuf {
+        crate::config_dir::config_root()
+            .unwrap_or_else(|| PathBuf::from(".bellona"))
+            .join("settings.json")
+    }
+
+    pub fn load(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+        if !path.is_file() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+
+    pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)?;
+        std::fs::write(path, json)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_json_roundtrip() {
+        let agent_id = Uuid::new_v4();
+        let proj_id = Uuid::new_v4();
+        let mut agents = HashMap::new();
+        agents.insert(
+            agent_id,
+            AgentConnection {
+                id: agent_id,
+                name: "Claude Code".into(),
+                agent_type: AgentConnectionType::LocalCli {
+                    binary: "claude".into(),
+                    args: vec!["-p".into()],
+                    env: HashMap::new(),
+                },
+            },
+        );
+        let settings = BellonaSettings {
+            active_project: Some(proj_id),
+            projects: vec![ProjectSettings {
+                id: proj_id,
+                name: "bellona".into(),
+                default_agent: Some(agent_id),
+                available_agents: vec![agent_id],
+                project_locations: vec![PathBuf::from("/tmp/bellona")],
+                plugins: vec![],
+                skills: vec![],
+                rules: vec!["Always run cargo test".into()],
+                routing_rules: vec![],
+                compression_enabled: true,
+                seatbelt_enabled: true,
+                cow_worktrees_enabled: true,
+                roles: RoleNames::default(),
+                custom_svg_paths: RoleSvgPaths::default(),
+            }],
+            agents,
+            last_active_tab: "Chat".to_owned(),
+        };
+
+        let tmp = std::env::temp_dir().join(format!("bellona-settings-{}.json", Uuid::new_v4()));
+        settings.save(&tmp).expect("save settings");
+        let loaded = BellonaSettings::load(&tmp).expect("load settings");
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(settings, loaded);
+    }
+}

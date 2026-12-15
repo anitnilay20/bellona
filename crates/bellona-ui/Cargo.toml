@@ -2,13 +2,20 @@
 name = "bellona-ui"
 version.workspace = true
 edition.workspace = true
+default-run = "bellona-ui"
 
 [dependencies]
 bellona-core = { path = "../bellona-core" }
+browser-core = { path = "../browser-core" }
+browser-ui = { path = "../browser-ui" }
+terminal-core = { path = "../terminal-core" }
+terminal-ui = { path = "../terminal-ui" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
 image = "0.25"
 
-# Production GPUI component kit (pins matching GPUI snapshot)
-gpui-kit = "=0.11.0"
+# Production GPUI component kit (pins matching GPUI snapshot + gpui-fast for wry overlay layering)
+gpui-kit = { version = "1", features = ["gpui-fast"] }

@@ -1,0 +1,15 @@
+[package]
+name = "terminal-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+terminal-core = { path = "../terminal-core" }
+gpui-kit = { version = "1", features = ["gpui-fast"] }
+alacritty_terminal = "0.26"
+anyhow = { workspace = true }
+futures = "0.3"
+parking_lot = "0.12"
+portable-pty = "0.9"
+serde = { workspace = true }
+serde_json = { workspace = true }

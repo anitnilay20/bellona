@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
+use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{colors, radius};
+use super::radius;
 
 /// Reusable 36x36 squircle icon button for the far-left navigation rail.
 #[derive(IntoElement)]
@@ -44,9 +45,15 @@ impl RailButton {
 }
 
 impl RenderOnce for RailButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
         let tip = self.tooltip;
+        let t = cx.theme();
+        let active_bg = t.secondary;
+        let border = t.border;
+        let hover_bg = t.accent;
+        let fg = if self.active { t.foreground } else { t.muted_foreground };
+
         div()
             .id(self.id)
             .w(px(36.0))
@@ -57,24 +64,13 @@ impl RenderOnce for RailButton {
             .justify_center()
             .cursor_pointer()
             .when(self.active, |this| {
-                this.bg(colors::bg_elevated())
-                    .border_1()
-                    .border_color(colors::border_card())
+                this.bg(active_bg).border_1().border_color(border)
             })
-            .hover(|s| s.bg(colors::bg_hover()))
+            .hover(move |s| s.bg(hover_bg))
             .when_some(tip, |this, t| {
                 this.tooltip(move |_, cx| cx.new(|_| Tooltip::new(t.clone())).into())
             })
-            .child(
-                div()
-                    .text_color(if self.active {
-                        colors::text_primary()
-                    } else {
-                        colors::text_muted()
-                    })
-                    .text_size(px(16.0))
-                    .child(self.icon),
-            )
+            .child(div().text_color(fg).text_size(px(16.0)).child(self.icon))
             .when_some(on_click, |this, cb| {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })

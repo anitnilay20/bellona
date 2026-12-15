@@ -33,11 +33,27 @@ pub struct JsonRpcResponse {
 /// hierarchical coordination tools to Claude Code, Codex CLI, Gemini CLI, and NativeRust Workers.
 pub struct McpServer {
     engine: Arc<CoreEngine>,
+    browser_dispatch: Option<browser_core::agent::Dispatch>,
+    terminal_dispatch: Option<terminal_core::agent::Dispatch>,
 }
 
 impl McpServer {
     pub fn new(engine: Arc<CoreEngine>) -> Self {
-        Self { engine }
+        Self {
+            engine,
+            browser_dispatch: None,
+            terminal_dispatch: None,
+        }
+    }
+
+    pub fn with_browser_dispatch(mut self, dispatch: browser_core::agent::Dispatch) -> Self {
+        self.browser_dispatch = Some(dispatch);
+        self
+    }
+
+    pub fn with_terminal_dispatch(mut self, dispatch: terminal_core::agent::Dispatch) -> Self {
+        self.terminal_dispatch = Some(dispatch);
+        self
     }
 
     /// Parse and process a single newline-delimited JSON-RPC 2.0 line.
@@ -82,65 +98,72 @@ impl McpServer {
                 })),
                 error: None,
             },
-            "tools/list" => JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(json!({
-                    "tools": [
-                        {
-                            "name": "bellona_heartbeat",
-                            "description": "Report live progress from a Worker up to its Coordinator.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "task_id": { "type": "string" },
-                                    "summary": { "type": "string" }
-                                },
-                                "required": ["task_id", "summary"]
-                            }
-                        },
-                        {
-                            "name": "bellona_request_dependency",
-                            "description": "Raise a cross-domain DependencyRequest through the Coordinator RPC broker.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "source_domain": { "type": "string" },
-                                    "target_domain": { "type": "string" },
-                                    "reason": { "type": "string" }
-                                },
-                                "required": ["source_domain", "target_domain", "reason"]
-                            }
-                        },
-                        {
-                            "name": "bellona_request_lease",
-                            "description": "Request a temporary path-scoped write lease for a protected root/shared file.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "task_id": { "type": "string" },
-                                    "path_pattern": { "type": "string" }
-                                },
-                                "required": ["task_id", "path_pattern"]
-                            }
-                        },
-                        {
-                            "name": "bellona_submit_evidence",
-                            "description": "Submit verification results for an Evidence Card.",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "task_id": { "type": "string" },
-                                    "tests_passed": { "type": "boolean" },
-                                    "summary": { "type": "string" }
-                                },
-                                "required": ["task_id", "tests_passed", "summary"]
-                            }
+            "tools/list" => {
+                let mut tools = vec![
+                    json!({
+                        "name": "bellona_heartbeat",
+                        "description": "Report live progress from a Worker up to its Coordinator.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "task_id": { "type": "string" },
+                                "summary": { "type": "string" }
+                            },
+                            "required": ["task_id", "summary"]
                         }
-                    ]
-                })),
-                error: None,
-            },
+                    }),
+                    json!({
+                        "name": "bellona_request_dependency",
+                        "description": "Raise a cross-domain DependencyRequest through the Coordinator RPC broker.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "source_domain": { "type": "string" },
+                                "target_domain": { "type": "string" },
+                                "reason": { "type": "string" }
+                            },
+                            "required": ["source_domain", "target_domain", "reason"]
+                        }
+                    }),
+                    json!({
+                        "name": "bellona_request_lease",
+                        "description": "Request a temporary path-scoped write lease for a protected root/shared file.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "task_id": { "type": "string" },
+                                "path_pattern": { "type": "string" }
+                            },
+                            "required": ["task_id", "path_pattern"]
+                        }
+                    }),
+                    json!({
+                        "name": "bellona_submit_evidence",
+                        "description": "Submit verification results for an Evidence Card.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "task_id": { "type": "string" },
+                                "tests_passed": { "type": "boolean" },
+                                "summary": { "type": "string" }
+                            },
+                            "required": ["task_id", "tests_passed", "summary"]
+                        }
+                    }),
+                ];
+                if let Some(browser_tools) = browser_core::agent::tools::list().as_array() {
+                    tools.extend(browser_tools.iter().cloned());
+                }
+                if let Some(terminal_tools) = terminal_core::agent::tools::list().as_array() {
+                    tools.extend(terminal_tools.iter().cloned());
+                }
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(json!({ "tools": tools })),
+                    error: None,
+                }
+            }
             "tools/call" => self.handle_tool_call(id, req.params.as_ref()),
             other => JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -230,12 +253,98 @@ impl McpServer {
                 }
                 ok_tool_result(id, format!("Evidence recorded for {task_id} (passed={passed})"))
             }
-            other => JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: None,
-                error: Some(json!({ "code": -32602, "message": format!("Unknown tool: {other}") })),
-            },
+            other => {
+                let prefer_terminal = args.get("terminal").is_some();
+                if prefer_terminal {
+                    if let Ok(cmd) = terminal_core::agent::tools::parse(other, &args) {
+                        if let Some(dispatch) = &self.terminal_dispatch {
+                            let rx = dispatch(cmd);
+                            let out = rx.recv().unwrap_or_else(|_| {
+                                terminal_core::agent::tools::ToolOutput::error(
+                                    "Terminal closed before answering.",
+                                )
+                            });
+                            return JsonRpcResponse {
+                                jsonrpc: "2.0",
+                                id,
+                                result: Some(out.to_json()),
+                                error: None,
+                            };
+                        }
+                        return JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(
+                                terminal_core::agent::tools::ToolOutput::error(
+                                    "Terminal panel is not attached in this session.",
+                                )
+                                .to_json(),
+                            ),
+                            error: None,
+                        };
+                    }
+                }
+                if let Ok(cmd) = browser_core::agent::tools::parse(other, &args) {
+                    if let Some(dispatch) = &self.browser_dispatch {
+                        let rx = dispatch(cmd);
+                        let out = rx.recv().unwrap_or_else(|_| {
+                            browser_core::agent::tools::ToolOutput::error(
+                                "Browser closed before answering.",
+                            )
+                        });
+                        return JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(out.to_json()),
+                            error: None,
+                        };
+                    }
+                    return JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(
+                            browser_core::agent::tools::ToolOutput::error(
+                                "Browser panel is not attached in this session.",
+                            )
+                            .to_json(),
+                        ),
+                        error: None,
+                    };
+                }
+                if let Ok(cmd) = terminal_core::agent::tools::parse(other, &args) {
+                    if let Some(dispatch) = &self.terminal_dispatch {
+                        let rx = dispatch(cmd);
+                        let out = rx.recv().unwrap_or_else(|_| {
+                            terminal_core::agent::tools::ToolOutput::error(
+                                "Terminal closed before answering.",
+                            )
+                        });
+                        return JsonRpcResponse {
+                            jsonrpc: "2.0",
+                            id,
+                            result: Some(out.to_json()),
+                            error: None,
+                        };
+                    }
+                    return JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(
+                            terminal_core::agent::tools::ToolOutput::error(
+                                "Terminal panel is not attached in this session.",
+                            )
+                            .to_json(),
+                        ),
+                        error: None,
+                    };
+                }
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: None,
+                    error: Some(json!({ "code": -32602, "message": format!("Unknown tool: {other}") })),
+                }
+            }
         }
     }
 

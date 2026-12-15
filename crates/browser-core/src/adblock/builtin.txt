@@ -1,0 +1,72 @@
+[Adblock Plus 2.0]
+! Title: GPUI Browser built-in list
+! A small offline list of major ad and tracking networks, used until EasyList is
+! downloaded and kept as a baseline afterwards.
+!
+! Ad networks
+||doubleclick.net^
+||googlesyndication.com^
+||googleadservices.com^
+||adservice.google.com^
+||pagead2.googlesyndication.com^
+||amazon-adsystem.com^
+||adnxs.com^
+||adsrvr.org^
+||advertising.com^
+||criteo.com^
+||criteo.net^
+||taboola.com^
+||outbrain.com^
+||pubmatic.com^
+||rubiconproject.com^
+||openx.net^
+||casalemedia.com^
+||smartadserver.com^
+||adform.net^
+||moatads.com^
+||media.net^
+||yieldmo.com^
+||sharethrough.com^
+||teads.tv^
+||33across.com^
+||indexww.com^
+||bidswitch.net^
+||contextweb.com^
+||lijit.com^
+||revcontent.com^
+||mgid.com^
+||popads.net^
+||propellerads.com^
+||adcolony.com^
+||zedo.com^
+! Trackers
+||scorecardresearch.com^
+||quantserve.com^
+||hotjar.com^$third-party
+||mouseflow.com^$third-party
+||crazyegg.com^$third-party
+||chartbeat.com^$third-party
+||chartbeat.net^$third-party
+||demdex.net^
+||omtrdc.net^
+||krxd.net^
+||bluekai.com^
+||exelator.com^
+||rlcdn.com^
+||agkn.com^
+||tapad.com^
+||mathtag.com^
+||adsymptotic.com^
+||everesttech.net^
+||bounceexchange.com^
+! Generic element hiding
+##.adsbygoogle
+##.ad-banner
+##.ad-container
+##.ad-slot
+##.advertisement
+##.sponsored-ad
+###ad-banner
+###google_ads_iframe
+##iframe[id^="google_ads_iframe"]
+##div[id^="div-gpt-ad"]

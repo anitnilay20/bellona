@@ -1,11 +1,14 @@
 pub mod backends;
 pub mod broker;
 pub mod compressor;
-pub mod config;
+pub mod config_dir;
 pub mod discovery;
 pub mod hierarchy;
+pub mod logging;
 pub mod mcp;
+pub mod project_config;
 pub mod sandbox;
+pub mod settings;
 pub mod state;
 pub mod worktree;
 
@@ -18,7 +21,7 @@ pub use broker::{
     WorkerRunOutcome,
 };
 pub use compressor::{CompressedOutput, FilterRule, compress_command_output};
-pub use config::{
+pub use project_config::{
     ProjectConfig, ProjectRegistry, RoleNames, RoleSvgPaths, RoutingRule,
     generate_rule_suggestions_streaming, generate_rule_suggestions_sync,
     restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync, run_provider_cli_in_dir_streaming,

@@ -225,7 +225,7 @@ fn invoke_provider_scan_streaming(
     on_line: &mut impl FnMut(&str),
 ) -> Result<Vec<DiscoveredDomain>> {
     let raw_output =
-        crate::config::run_provider_cli_in_dir_streaming(Some(repo_root), provider, prompt, on_line)?;
+        crate::project_config::run_provider_cli_in_dir_streaming(Some(repo_root), provider, prompt, on_line)?;
     parse_domains_json(&raw_output, provider)
 }
 

@@ -18,4 +18,4 @@ uuid = { workspace = true }
 image = "0.25"
 
 # Production GPUI component kit (pins matching GPUI snapshot + gpui-fast for wry overlay layering)
-gpui-kit = { version = "1", features = ["gpui-fast"] }
+gpui-kit = { workspace = true }

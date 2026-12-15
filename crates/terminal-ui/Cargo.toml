@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 terminal-core = { path = "../terminal-core" }
-gpui-kit = { version = "1", features = ["gpui-fast"] }
+gpui-kit = { workspace = true }
 alacritty_terminal = "0.26"
 anyhow = { workspace = true }
 futures = "0.3"

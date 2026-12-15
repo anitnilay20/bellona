@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 browser-core = { path = "../browser-core" }
-gpui-kit = { version = "1", features = ["gpui-fast"] }
+gpui-kit = { workspace = true }
 gpui-webview = { version = "1", features = ["gpui-fast"] }
 wry = { version = "0.57", features = ["devtools"] }
 anyhow = { workspace = true }

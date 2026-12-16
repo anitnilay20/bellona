@@ -5,10 +5,12 @@
 
 use browser_core::passkeys::{
     CreateCeremony, GetCeremony, WebAuthnError,
+    hybrid::{self, HybridCeremony, HybridEvent, QrMatrix},
     origin::same_origin,
     platform,
     wire::{CreationOptions, RequestOptions},
 };
+use futures::StreamExt as _;
 use gpui_kit::component::{
     ActiveTheme as _, IconName, WindowExt as _,
     button::{Button, ButtonVariants as _},
@@ -28,9 +30,18 @@ use crate::{
 };
 
 #[derive(Clone)]
+pub struct HybridPrompt {
+    pub rp_id: String,
+    pub is_create: bool,
+    pub qr: QrMatrix,
+    pub status: Entity<SharedString>,
+}
+
+#[derive(Clone)]
 pub enum Ceremony {
     Create(CreateCeremony),
     Get(GetCeremony),
+    Hybrid(HybridPrompt),
 }
 
 impl Ceremony {
@@ -38,6 +49,7 @@ impl Ceremony {
         match self {
             Ceremony::Create(c) => &c.rp_id,
             Ceremony::Get(g) => &g.rp_id,
+            Ceremony::Hybrid(h) => &h.rp_id,
         }
     }
 
@@ -45,6 +57,7 @@ impl Ceremony {
         match self {
             Ceremony::Create(c) => c.user_verification_required,
             Ceremony::Get(g) => g.user_verification_required,
+            Ceremony::Hybrid(_) => false,
         }
     }
 }
@@ -61,6 +74,7 @@ pub struct PendingPasskey {
     tab_id: TabId,
     request_id: u64,
     ceremony: Ceremony,
+    hybrid_cancel: Option<HybridCeremony>,
     dialog: Option<DialogId>,
     stage: Stage,
 }
@@ -100,17 +114,53 @@ impl BrowserWindow {
 
         let result = self.begin_ceremony(ix, op, options, &frame_url, &claimed_origin, &webview, cx);
         match result {
-            Ok(ceremony) => {
+            Ok((ceremony, hybrid_ceremony)) => {
+                let status_entity = match &ceremony {
+                    Ceremony::Hybrid(h) => Some(h.status.clone()),
+                    _ => None,
+                };
                 self.pending_passkey = Some(PendingPasskey {
                     tab_id,
                     request_id: id,
                     ceremony: ceremony.clone(),
+                    hybrid_cancel: hybrid_ceremony,
                     dialog: None,
                     stage: Stage::AwaitingUser,
                 });
                 let dialog = self.open_passkey_dialog(id, ceremony, window, cx);
                 if let Some(p) = self.pending_passkey.as_mut() {
                     p.dialog = Some(dialog);
+                }
+                if let Some(status_ent) = status_entity {
+                    if let Some(mut events) = self
+                        .pending_passkey
+                        .as_mut()
+                        .and_then(|p| p.hybrid_cancel.as_mut())
+                        .map(|h| {
+                            let (_dummy_tx, dummy_rx) = futures::channel::mpsc::unbounded();
+                            std::mem::replace(&mut h.events, dummy_rx)
+                        })
+                    {
+                        cx.spawn_in(window, async move |this, cx| {
+                            while let Some(ev) = events.next().await {
+                                match ev {
+                                    HybridEvent::Status(msg) => {
+                                        let _ = status_ent.update(cx, |s, cx| {
+                                            *s = msg.into();
+                                            cx.notify();
+                                        });
+                                    }
+                                    HybridEvent::Completed(outcome) => {
+                                        let _ = this.update_in(cx, |this, window, cx| {
+                                            this.finish_hybrid_passkey(id, outcome, window, cx);
+                                        });
+                                        break;
+                                    }
+                                }
+                            }
+                        })
+                        .detach();
+                    }
                 }
             }
             Err(err) => engine::settle_passkey(webview.read(cx), id, Err(err)),
@@ -129,8 +179,9 @@ impl BrowserWindow {
         claimed_origin: &str,
         webview: &Entity<WebView>,
         cx: &mut Context<Self>,
-    ) -> Result<Ceremony, WebAuthnError> {
-        if AppState::get(cx).passkey_mode() != PasskeyMode::BuiltIn {
+    ) -> Result<(Ceremony, Option<HybridCeremony>), WebAuthnError> {
+        let mode = AppState::get(cx).passkey_mode();
+        if !matches!(mode, PasskeyMode::BuiltIn | PasskeyMode::Hybrid) {
             return Err(WebAuthnError::not_allowed());
         }
         // The browser's idea of the page, not the script's.
@@ -144,19 +195,36 @@ impl BrowserWindow {
         if tab_ix != self.active || self.pending_passkey.is_some() {
             return Err(WebAuthnError::not_allowed());
         }
+        if mode == PasskeyMode::Hybrid {
+            let req = hybrid::prepare_request(&page_url, op == PasskeyOp::Create, options)?;
+            let ceremony = hybrid::start_ceremony(req)?;
+            let status = cx.new(|_| {
+                SharedString::from("Scan the QR code with your phone's camera…")
+            });
+            let prompt = HybridPrompt {
+                rp_id: ceremony.rp_id.clone(),
+                is_create: ceremony.is_create,
+                qr: ceremony.qr.clone(),
+                status,
+            };
+            return Ok((Ceremony::Hybrid(prompt), Some(ceremony)));
+        }
         let passkeys = &mut cx.global_mut::<AppState>().passkeys;
-        Ok(match op {
-            PasskeyOp::Create => {
-                let options: CreationOptions = serde_json::from_value(options)
-                    .map_err(|e| WebAuthnError::type_error(format!("Invalid options: {e}")))?;
-                Ceremony::Create(passkeys.begin_create(&page_url, &options)?)
-            }
-            PasskeyOp::Get => {
-                let options: RequestOptions = serde_json::from_value(options)
-                    .map_err(|e| WebAuthnError::type_error(format!("Invalid options: {e}")))?;
-                Ceremony::Get(passkeys.begin_get(&page_url, &options)?)
-            }
-        })
+        Ok((
+            match op {
+                PasskeyOp::Create => {
+                    let options: CreationOptions = serde_json::from_value(options)
+                        .map_err(|e| WebAuthnError::type_error(format!("Invalid options: {e}")))?;
+                    Ceremony::Create(passkeys.begin_create(&page_url, &options)?)
+                }
+                PasskeyOp::Get => {
+                    let options: RequestOptions = serde_json::from_value(options)
+                        .map_err(|e| WebAuthnError::type_error(format!("Invalid options: {e}")))?;
+                    Ceremony::Get(passkeys.begin_get(&page_url, &options)?)
+                }
+            },
+            None,
+        ))
     }
 
     fn open_passkey_dialog(
@@ -178,6 +246,7 @@ impl BrowserWindow {
             match &ceremony {
                 Ceremony::Create(c) => create_dialog(dialog, c, browser.clone(), cx),
                 Ceremony::Get(g) => get_dialog(dialog, g, browser.clone(), cx),
+                Ceremony::Hybrid(h) => hybrid_dialog(dialog, h, browser.clone(), cx),
             }
         })
     }
@@ -287,6 +356,7 @@ impl BrowserWindow {
                 Some(id) => (passkeys.finish_get(g, &id, user_verified), false),
                 None => (Err(WebAuthnError::not_allowed()), false),
             },
+            Ceremony::Hybrid(_) => (Err(WebAuthnError::not_allowed()), false),
         };
         let result = result.map(|cred| serde_json::to_value(cred).unwrap_or_default());
         match (&result, saved) {
@@ -297,6 +367,34 @@ impl BrowserWindow {
             _ => {}
         }
         self.settle(p.tab_id, request_id, result, cx);
+        cx.notify();
+    }
+
+    fn finish_hybrid_passkey(
+        &mut self,
+        request_id: u64,
+        outcome: Result<serde_json::Value, WebAuthnError>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut p) = self.pending_passkey.take_if(|p| p.request_id == request_id) else {
+            return;
+        };
+        if let Some(d) = p.dialog.take() {
+            window.close_dialog_by_id(d, cx);
+        }
+        let rp_id = p.ceremony.rp_id().to_string();
+        let is_create = matches!(&p.ceremony, Ceremony::Hybrid(h) if h.is_create);
+        match &outcome {
+            Ok(_) if is_create => {
+                window.push_notification(Notification::success(format!("Passkey saved on phone for {rp_id}")), cx);
+            }
+            Err(e) if e.name == "UnknownError" => {
+                window.push_notification(Notification::error(format!("Mobile passkey failed: {}", e.message)), cx);
+            }
+            _ => {}
+        }
+        self.settle(p.tab_id, request_id, outcome, cx);
         cx.notify();
     }
 }
@@ -396,6 +494,89 @@ fn get_dialog(dialog: Dialog, g: &GetCeremony, browser: WeakEntity<BrowserWindow
                             let _ = browser.update(cx, |b, cx| b.confirm_passkey(Some(id.clone()), window, cx));
                         })
                 })),
+        )
+        .footer(h_flex().w_full().justify_end().child(
+            Button::new("passkey-cancel").outline().label("Cancel").on_click(move |_, window, cx| {
+                let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
+            }),
+        ))
+}
+
+struct HybridStatusView(Entity<SharedString>);
+
+impl Render for HybridStatusView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = self.0.read(cx).clone();
+        div()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .text_center()
+            .child(text)
+    }
+}
+
+fn hybrid_dialog(
+    dialog: Dialog,
+    h: &HybridPrompt,
+    browser: WeakEntity<BrowserWindow>,
+    cx: &mut App,
+) -> Dialog {
+    let title = if h.is_create {
+        format!("Save passkey on phone for {}", h.rp_id)
+    } else {
+        format!("Sign in to {} with your phone", h.rp_id)
+    };
+    let qr = h.qr.clone();
+    let status_entity = cx.new(|cx| {
+        cx.observe(&h.status, |_, _, cx| cx.notify()).detach();
+        HybridStatusView(h.status.clone())
+    });
+    let cancel = browser;
+
+    dialog
+        .title(title)
+        .child(
+            v_flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .p_3()
+                        .rounded(px(12.))
+                        .bg(white())
+                        .child(
+                            canvas(
+                                move |_, _, _| {},
+                                move |bounds, _, window, _| {
+                                    let n = qr.width.max(1) as f32;
+                                    let cell_w = bounds.size.width / n;
+                                    let cell_h = bounds.size.height / n;
+                                    for (idx, &dark) in qr.modules.iter().enumerate() {
+                                        if !dark {
+                                            continue;
+                                        }
+                                        let row = (idx / qr.width) as f32;
+                                        let col = (idx % qr.width) as f32;
+                                        let rect = Bounds::new(
+                                            point(
+                                                bounds.origin.x + cell_w * col,
+                                                bounds.origin.y + cell_h * row,
+                                            ),
+                                            size(cell_w + px(0.4), cell_h + px(0.4)),
+                                        );
+                                        window.paint_quad(fill(rect, black()));
+                                    }
+                                },
+                            )
+                            .w(px(200.))
+                            .h(px(200.)),
+                        ),
+                )
+                .child(status_entity)
+                .child(muted(
+                    "Point your iPhone or Android camera at the QR code (Bluetooth must be on).",
+                    cx,
+                )),
         )
         .footer(h_flex().w_full().justify_end().child(
             Button::new("passkey-cancel").outline().label("Cancel").on_click(move |_, window, cx| {

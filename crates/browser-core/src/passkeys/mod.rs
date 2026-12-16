@@ -9,6 +9,7 @@
 //!    / `finish_get` produce the credential JSON the page receives.
 
 pub mod authenticator;
+pub mod hybrid;
 pub mod origin;
 pub mod platform;
 pub mod store;

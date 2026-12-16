@@ -285,7 +285,10 @@ impl BrowserWindow {
             url: if defer { String::new() } else { url.clone() },
             developer_tools: settings.developer_tools,
             swipe_navigation: settings.swipe_navigation,
-            builtin_passkeys: state.passkey_mode() == PasskeyMode::BuiltIn,
+            builtin_passkeys: matches!(
+                state.passkey_mode(),
+                PasskeyMode::BuiltIn | PasskeyMode::Hybrid
+            ),
             zoom: settings.default_zoom,
             download_dir: state.download_dir.clone(),
         };

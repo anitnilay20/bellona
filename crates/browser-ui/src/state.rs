@@ -18,6 +18,7 @@ use crate::engine::SharedDownloadDir;
 /// Who answers WebAuthn requests, after resolving [`PasskeyProvider::Auto`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PasskeyMode {
+    Hybrid,
     BuiltIn,
     System,
     Off,
@@ -80,10 +81,11 @@ impl AppState {
     pub fn passkey_mode(&self) -> PasskeyMode {
         match self.settings.passkey_provider {
             PasskeyProvider::Off => PasskeyMode::Off,
+            PasskeyProvider::Hybrid => PasskeyMode::Hybrid,
             PasskeyProvider::BuiltIn => PasskeyMode::BuiltIn,
             PasskeyProvider::System => PasskeyMode::System,
             PasskeyProvider::Auto if self.system_passkeys_available => PasskeyMode::System,
-            PasskeyProvider::Auto => PasskeyMode::BuiltIn,
+            PasskeyProvider::Auto => PasskeyMode::Hybrid,
         }
     }
 }

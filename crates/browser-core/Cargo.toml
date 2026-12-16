@@ -7,18 +7,29 @@ edition.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+aes = "0.8"
+aes-gcm = "0.10"
 base64 = "0.22"
+btleplug = "0.11"
 ciborium = "0.2"
 dirs = "7"
 futures = "0.3"
-p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+hkdf = "0.12"
+hmac = "0.12"
+p256 = { version = "0.13", features = ["ecdh", "ecdsa", "pkcs8"] }
 plist = "1.10.5"
 psl = "2"
+qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs"] }
 sha2 = "0.10"
+tokio = { workspace = true }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+tracing = { workspace = true }
 ureq = "3"
 url = "2.5"
+uuid = { workspace = true }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

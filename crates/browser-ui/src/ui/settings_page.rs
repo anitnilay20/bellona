@@ -325,6 +325,9 @@ fn passkeys_page() -> SettingPage {
                 .item(SettingItem::render(|_, _, cx| {
                     let state = AppState::get(cx);
                     let active = match state.passkey_mode() {
+                        PasskeyMode::Hybrid => {
+                            "Active: Mobile device (FIDO2 Hybrid / caBLE v2 QR code + Bluetooth proximity).".to_string()
+                        }
                         PasskeyMode::BuiltIn => format!(
                             "Active: GPUI Browser's built-in authenticator. Keys are stored in your {}.",
                             state.passkeys.storage_location()

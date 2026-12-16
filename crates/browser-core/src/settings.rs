@@ -93,9 +93,11 @@ impl StartupBehavior {
 #[serde(rename_all = "kebab-case")]
 pub enum PasskeyProvider {
     /// System passkeys when the app is signed with the browser passkey entitlement,
-    /// the built-in authenticator otherwise.
+    /// mobile device (FIDO2 Hybrid / caBLE v2 QR) otherwise.
     #[default]
     Auto,
+    /// Mobile device via FIDO2 Hybrid / caBLE v2 (QR code + Bluetooth proximity).
+    Hybrid,
     /// GPUI Browser's own authenticator: keys in the macOS Keychain, Touch ID to verify.
     BuiltIn,
     /// WebKit's native WebAuthn (iCloud Keychain, security keys, phones). Needs the
@@ -106,12 +108,14 @@ pub enum PasskeyProvider {
 }
 
 impl PasskeyProvider {
-    pub const ALL: [PasskeyProvider; 4] = [Self::Auto, Self::BuiltIn, Self::System, Self::Off];
+    pub const ALL: [PasskeyProvider; 5] =
+        [Self::Auto, Self::Hybrid, Self::BuiltIn, Self::System, Self::Off];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Automatic",
-            Self::BuiltIn => "GPUI Browser (Keychain + Touch ID)",
+            Self::Auto => "Automatic (System if signed, else Mobile QR)",
+            Self::Hybrid => "Mobile device (FIDO2 Hybrid QR)",
+            Self::BuiltIn => "Built-in (Keychain + Touch ID)",
             Self::System => "System (iCloud Keychain, needs signed app)",
             Self::Off => "Off",
         }

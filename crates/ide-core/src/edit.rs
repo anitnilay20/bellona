@@ -22,7 +22,9 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
         } else {
             String::new()
         };
-        let adapt_match = crlf && !edit.old_text.contains("\r\n");
+        let exact_multiline =
+            mixed_endings && edit.old_text.contains('\n') && text.contains(&edit.old_text);
+        let adapt_match = crlf && !edit.old_text.contains("\r\n") && !exact_multiline;
         let old = if adapt_match {
             edit.old_text.replace('\n', "\r\n")
         } else {
@@ -293,6 +295,25 @@ mod tests {
         let original = "unix\nwindows\r\nmore\r\n";
         let edited = apply_edits(original, &[edit("windows\r\nmore", "first\nsecond", false)]);
         assert_eq!(edited.unwrap(), "unix\nfirst\nsecond\r\n");
+    }
+
+    #[test]
+    fn mixed_endings_prefer_exact_multiline_matches_before_adapting() {
+        let mixed = "a\nb\nseparator\r\na\r\nb";
+        assert_eq!(
+            apply_edits(mixed, &[edit("a\nb", "x\ny", false)]).unwrap(),
+            "x\ny\nseparator\r\na\r\nb"
+        );
+        let repeated = "a\nb\na\nb\na\r\nb";
+        assert!(apply_edits(repeated, &[edit("a\nb", "x", false)]).is_err());
+        assert_eq!(
+            apply_edits(repeated, &[edit("a\nb", "x", true)]).unwrap(),
+            "x\nx\na\r\nb"
+        );
+        assert_eq!(
+            apply_edits("prefix\nx\r\ny", &[edit("x\ny", "p\nq", false)]).unwrap(),
+            "prefix\np\r\nq"
+        );
     }
 
     #[test]

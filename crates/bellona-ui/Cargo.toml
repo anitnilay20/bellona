@@ -23,3 +23,6 @@ image = "0.25"
 
 # Production GPUI component kit (pins matching GPUI snapshot + gpui-fast for wry overlay layering)
 gpui-kit = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"

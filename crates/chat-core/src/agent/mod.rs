@@ -196,6 +196,16 @@ pub trait Agent: Send + Sync {
         Err(anyhow::anyhow!("This agent doesn't ask for permission"))
     }
 
+    /// Reports the decision sent when the backend can only offer certain scopes.
+    fn answer_with_outcome(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+    ) -> Result<PermissionOutcome> {
+        self.answer(request_id, answer)?;
+        Ok(PermissionOutcome::selected(answer))
+    }
+
     fn set_permission_mode(&self, mode: &str) -> Reply {
         let _ = mode;
         unsupported("Changing the permission mode")

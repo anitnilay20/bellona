@@ -874,6 +874,23 @@ fn pick_option(options: &[Value], answer: &PermissionAnswer) -> Option<Value> {
     })
 }
 
+fn permission_response(
+    options: &[Value],
+    answer: &PermissionAnswer,
+) -> (Value, super::PermissionOutcome) {
+    use super::PermissionOutcome;
+    match pick_option(options, answer) {
+        Some(id) => (
+            json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            PermissionOutcome::selected(answer),
+        ),
+        None => (
+            json!({"outcome": {"outcome": "cancelled"}}),
+            PermissionOutcome::Cancelled,
+        ),
+    }
+}
+
 impl Agent for Acp {
     fn send_user(&self, text: &str, images: &[ImageData]) -> Result<()> {
         let inner = &self.inner;
@@ -932,22 +949,27 @@ impl Agent for Acp {
     }
 
     fn answer(&self, request_id: &str, answer: &PermissionAnswer) -> Result<()> {
+        self.answer_with_outcome(request_id, answer).map(|_| ())
+    }
+
+    fn answer_with_outcome(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+    ) -> Result<super::PermissionOutcome> {
         let inner = &self.inner;
         let Some((id, options)) = inner.state.lock().permissions.remove(request_id) else {
             return Err(anyhow!("That question was already answered"));
         };
-        let outcome = match pick_option(&options, answer) {
-            Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option}}),
-            None => json!({"outcome": {"outcome": "cancelled"}}),
-        };
-        inner.respond(&id, Ok(outcome));
+        let (response, outcome) = permission_response(&options, answer);
+        inner.write(&json!({"jsonrpc": "2.0", "id": id, "result": response}))?;
         if let PermissionAnswer::Deny {
             interrupt: true, ..
         } = answer
         {
             drop(self.interrupt());
         }
-        Ok(())
+        Ok(outcome)
     }
 
     fn set_permission_mode(&self, mode: &str) -> Reply {
@@ -1054,6 +1076,33 @@ mod tests {
             };
             assert_eq!(pick_option(&options, &stale), None);
         }
+    }
+
+    #[test]
+    fn unsupported_scope_cancels_the_request_in_the_protocol_and_transcript() {
+        use crate::{Entry, ToolState, Transcript, protocol::parse_line};
+        let options = [json!({"optionId":"always", "kind":"allow_always"})];
+        let answer = PermissionAnswer::Allow {
+            input: Value::Null,
+            remember: Vec::new(),
+        };
+        let (wire, outcome) = permission_response(&options, &answer);
+        assert_eq!(wire, json!({"outcome":{"outcome":"cancelled"}}));
+
+        let mut transcript = Transcript::new();
+        for event in include_str!("../../tests/fixtures/denied.jsonl")
+            .lines()
+            .filter_map(parse_line)
+        {
+            transcript.apply(event);
+        }
+        let request_id = transcript.pending()[0].request_id.clone();
+        transcript.record_permission_outcome(&request_id, outcome);
+        assert!(transcript.pending().is_empty());
+        let Entry::Tool(tool) = &transcript.entries()[0] else {
+            panic!("expected tool call")
+        };
+        assert_eq!(tool.state, ToolState::Interrupted);
     }
 
     #[test]

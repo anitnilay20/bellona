@@ -6576,6 +6576,7 @@ version = "0.1.0"
 dependencies = [
  "bellona-core",
  "serde",
+ "uuid",
 ]
 
 [[package]]

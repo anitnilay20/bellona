@@ -249,6 +249,11 @@ impl AgentOnboarding {
                     &self.env_input,
                     label_color,
                 ))
+                .child(labeled_input(
+                    "CLI Command Template (optional)",
+                    &self.command_template_input,
+                    label_color,
+                ))
                 .into_any_element(),
 
             AgentConnectionType::HttpApi { .. } => {
@@ -295,6 +300,21 @@ impl AgentOnboarding {
                         &self.secret_ref_input,
                         label_color,
                     ))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(px(10.0))
+                            .child(div().flex_1().child(labeled_input(
+                                "Custom Headers (k=v, ...)",
+                                &self.custom_headers_input,
+                                label_color,
+                            )))
+                            .child(div().flex_1().child(labeled_input(
+                                "Model Aliases (alias=model, ...)",
+                                &self.model_aliases_input,
+                                label_color,
+                            ))),
+                    )
                     .into_any_element()
             }
 

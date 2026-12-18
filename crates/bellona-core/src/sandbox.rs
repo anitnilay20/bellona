@@ -1,6 +1,10 @@
 use anyhow::Result;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use std::path::Path;
+use uuid::Uuid;
+
+use crate::hierarchy::{HierarchyBus, HierarchyEvent};
+use crate::state::{SandboxDenialRecord, StateStore};
 
 /// Deterministic domain glob boundary gate.
 /// Validates changed file paths (from local worktrees or CodeRabbit Cloud patches)
@@ -28,6 +32,59 @@ impl GlobGate {
             .map(String::as_str)
             .collect()
     }
+
+    /// Checks `changed_paths`, emits `HierarchyEvent::SandboxDenied`, and records any
+    /// violations in `StateStore` so the UI can surface a one-click lease approval (#12).
+    pub fn enforce_and_record<'a>(
+        &self,
+        store: Option<&StateStore>,
+        bus: Option<&HierarchyBus>,
+        worker_id: &str,
+        domain: &str,
+        changed_paths: &'a [String],
+    ) -> Vec<&'a str> {
+        let violations = self.check_paths(changed_paths);
+        for &path in &violations {
+            let denial_id = format!("denial-{}", Uuid::new_v4());
+            let reason = format!("Path `{path}` is outside `{domain}` glob scope");
+            if let Some(store) = store {
+                let _ = store.record_sandbox_denial(&SandboxDenialRecord {
+                    denial_id: denial_id.clone(),
+                    worker_id: worker_id.to_string(),
+                    domain: domain.to_string(),
+                    blocked_path: path.to_string(),
+                    reason: reason.clone(),
+                    kind: "glob_scope".to_string(),
+                    resolved: false,
+                });
+            }
+            if let Some(bus) = bus {
+                bus.publish(HierarchyEvent::SandboxDenied {
+                    denial_id,
+                    worker_id: worker_id.to_string(),
+                    domain: domain.to_string(),
+                    blocked_path: path.to_string(),
+                    reason,
+                    kind: "glob_scope".to_string(),
+                });
+            }
+        }
+        violations
+    }
+}
+
+/// Grants a temporary path lease for `path_pattern` and resolves the denial in SQLite (#12).
+pub fn grant_temporary_lease(
+    store: &StateStore,
+    epic_id: &str,
+    denial_id: &str,
+    worker_id: &str,
+    path_pattern: &str,
+) -> Result<String> {
+    let lease_id = format!("lease-{}", Uuid::new_v4());
+    store.record_path_lease(&lease_id, epic_id, path_pattern, worker_id, "granted")?;
+    store.resolve_sandbox_denial(denial_id)?;
+    Ok(lease_id)
 }
 
 /// Generates a macOS Seatbelt (`sandbox-exec -p`) SBPL profile restricting

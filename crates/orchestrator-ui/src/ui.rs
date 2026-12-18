@@ -4,6 +4,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use orchestrator_core::{
+    approve_temp_lease, cleanup_domain_worktree, create_domain_worktree, merge_domain_worktree,
+    rebase_domain_worktree, set_contract_approval,
+};
 
 use crate::artifacts::render_artifacts_drawer;
 use crate::state::{
@@ -93,6 +97,28 @@ impl Render for OrchestratorView {
             .orch
             .expanded_cluster
             .and_then(|idx| self.orch.clusters.get(idx).cloned().map(|c| (idx, c)));
+
+        let contract_edges: Vec<(f32, f32, f32, f32)> = self
+            .snapshot
+            .contracts
+            .iter()
+            .filter(|c| matches!(c.status.as_str(), "pending" | "proposed"))
+            .filter_map(|c| {
+                let src = self.orch.clusters.iter().find(|cl| {
+                    cl.name.to_string().eq_ignore_ascii_case(&c.source_coordinator)
+                })?;
+                let dst = self.orch.clusters.iter().find(|cl| {
+                    cl.name.to_string().eq_ignore_ascii_case(&c.target_coordinator)
+                })?;
+                let (x1, y1) = self.orch.world_to_screen(src.x, src.y);
+                let (x2, y2) = self.orch.world_to_screen(dst.x, dst.y);
+                Some((x1, y1, x2, y2))
+            })
+            .collect();
+
+        let project_cwd = self.snapshot.project_cwd.clone();
+        let top_denial = self.snapshot.sandbox_denials.first().cloned();
+        let status_banner = self.status_banner.clone();
 
         let this_entity = cx.entity().clone();
         let canvas_pane = div()
@@ -269,6 +295,30 @@ impl Render for OrchestratorView {
                                     hsla(0.13, 0.95, 0.78, 0.88),
                                 ));
                             }
+                        }
+
+                        // Cross-coordinator DependencyContract dashed pulses (#8)
+                        for (idx_c, (x1, y1, x2, y2)) in contract_edges.iter().enumerate() {
+                            let sx = ox + *x1;
+                            let sy = oy + *y1;
+                            let ex = ox + *x2;
+                            let ey = oy + *y2;
+                            let mut pb = PathBuilder::stroke(px(1.8)).dash_array(&[px(6.0), px(4.0)]);
+                            pb.move_to(point(px(sx), px(sy)));
+                            pb.line_to(point(px(ex), px(ey)));
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, hsla(0.11, 0.95, 0.62, 0.75));
+                            }
+                            let t = (pulse_t * 1.4 + (idx_c as f32) * 0.27) % 1.0;
+                            let px_c = sx + (ex - sx) * t;
+                            let py_c = sy + (ey - sy) * t;
+                            window.paint_quad(fill(
+                                Bounds::new(
+                                    point(px(px_c - 3.5), px(py_c - 3.5)),
+                                    size(px(7.0), px(7.0)),
+                                ),
+                                hsla(0.11, 0.95, 0.68, 0.95),
+                            ));
                         }
 
                         let stamp_plate = |window: &mut Window,
@@ -503,6 +553,111 @@ impl Render for OrchestratorView {
                         })),
                     ),
             )
+            .when_some(top_denial, |root, denial| {
+                let cwd_for_lease = project_cwd.clone();
+                let denial_id = denial.denial_id.clone();
+                let worker_id = denial.worker_id.clone();
+                let blocked_path = denial.blocked_path.clone();
+                root.child(
+                    div()
+                        .absolute()
+                        .top(px(14.0))
+                        .left(px(14.0))
+                        .max_w(px(420.0))
+                        .child(
+                            SquircleCard::new()
+                                .padding(px(12.0))
+                                .child(
+                                    v_flex()
+                                        .gap(px(6.0))
+                                        .child(
+                                            h_flex()
+                                                .gap(px(6.0))
+                                                .items_center()
+                                                .child(
+                                                    Icon::new(IconName::ShieldAlert)
+                                                        .size(px(14.0))
+                                                        .text_color(theme.danger_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme.danger_foreground)
+                                                        .child(format!(
+                                                            "Sandbox Blocked ({}) · {}",
+                                                            denial.domain, denial.worker_id
+                                                        )),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!(
+                                                    "{} — {}",
+                                                    denial.blocked_path, denial.reason
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("orch-grant-lease")
+                                                .small()
+                                                .primary()
+                                                .label("Grant Temporary Lease")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(cwd) = &cwd_for_lease {
+                                                        match approve_temp_lease(
+                                                            cwd,
+                                                            &denial_id,
+                                                            &worker_id,
+                                                            &blocked_path,
+                                                        ) {
+                                                            Ok(id) => {
+                                                                this.status_banner = Some((
+                                                                    true,
+                                                                    format!(
+                                                                        "Granted lease {id} for {blocked_path}"
+                                                                    ),
+                                                                ));
+                                                            }
+                                                            Err(e) => {
+                                                                this.status_banner =
+                                                                    Some((false, e));
+                                                            }
+                                                        }
+                                                        this.refresh_snapshot(cx);
+                                                    }
+                                                })),
+                                        ),
+                                ),
+                        ),
+                )
+            })
+            .when_some(status_banner, |root, (ok, msg)| {
+                root.child(
+                    div()
+                        .absolute()
+                        .bottom(px(14.0))
+                        .left(px(204.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(radius::CONTROL)
+                        .bg(if ok {
+                            theme.success
+                        } else {
+                            theme.danger
+                        })
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .text_color(if ok {
+                            theme.success_foreground
+                        } else {
+                            theme.danger_foreground
+                        })
+                        .child(msg),
+                )
+            })
             .child(
                 div()
                     .absolute()
@@ -512,12 +667,35 @@ impl Render for OrchestratorView {
             )
             .when_some(expanded_cluster, |root, (c_idx, cluster)| {
                 let domain_name = cluster.name.to_string();
+                let safe_dom: String = domain_name
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                    .collect();
+                let wt = self
+                    .snapshot
+                    .worktrees
+                    .iter()
+                    .find(|w| w.domain.eq_ignore_ascii_case(&safe_dom) || w.domain.eq_ignore_ascii_case(&domain_name))
+                    .cloned();
+                let domain_contracts: Vec<_> = self
+                    .snapshot
+                    .contracts
+                    .iter()
+                    .filter(|c| {
+                        (c.source_coordinator.eq_ignore_ascii_case(&domain_name)
+                            || c.target_coordinator.eq_ignore_ascii_case(&domain_name))
+                            && matches!(c.status.as_str(), "pending" | "proposed")
+                    })
+                    .cloned()
+                    .collect();
+                let cwd_card = project_cwd.clone();
                 root.child(
                     div()
                         .absolute()
                         .right(px(14.0))
                         .bottom(px(14.0))
-                        .w(px(300.0))
+                        .w(px(330.0))
                         .child(
                             SquircleCard::new()
                                 .padding(px(14.0))
@@ -569,6 +747,176 @@ impl Render for OrchestratorView {
                                                     .text_color(theme.muted_foreground)
                                                     .truncate()
                                                     .child(p.clone())
+                                            })),
+                                    )
+                                })
+                                .child({
+                                    let cwd_wt = cwd_card.clone();
+                                    let dom_wt = domain_name.clone();
+                                    match wt {
+                                        Some(wt_info) => v_flex()
+                                            .gap(px(6.0))
+                                            .pb(px(10.0))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .truncate()
+                                                    .child(format!(
+                                                        "Worktree: {} (↑{} ↓{} · {} dirty)",
+                                                        wt_info.branch,
+                                                        wt_info.ahead,
+                                                        wt_info.behind,
+                                                        wt_info.dirty_files
+                                                    )),
+                                            )
+                                            .child({
+                                                let cwd_r = cwd_wt.clone();
+                                                let cwd_m = cwd_wt.clone();
+                                                let cwd_c = cwd_wt.clone();
+                                                let p_r = wt_info.path.clone();
+                                                let b_m = wt_info.branch.clone();
+                                                let p_c = wt_info.path.clone();
+                                                let b_c = wt_info.branch.clone();
+                                                h_flex()
+                                                    .gap(px(6.0))
+                                                    .child(
+                                                        Button::new("wt-rebase")
+                                                            .xsmall()
+                                                            .outline()
+                                                            .label("Rebase")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if let Some(cwd) = &cwd_r {
+                                                                    this.status_banner = Some(
+                                                                        match rebase_domain_worktree(cwd, &p_r) {
+                                                                            Ok(()) => (true, "Worktree rebased onto HEAD".into()),
+                                                                            Err(e) => (false, e),
+                                                                        },
+                                                                    );
+                                                                    this.refresh_snapshot(cx);
+                                                                }
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        Button::new("wt-merge")
+                                                            .xsmall()
+                                                            .outline()
+                                                            .label("Merge")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if let Some(cwd) = &cwd_m {
+                                                                    this.status_banner = Some(
+                                                                        match merge_domain_worktree(cwd, &b_m) {
+                                                                            Ok(r) if r.clean => (true, "Merged cleanly into target branch".into()),
+                                                                            Ok(r) => (false, format!("Conflict in {}", r.conflicting_files.join(", "))),
+                                                                            Err(e) => (false, e),
+                                                                        },
+                                                                    );
+                                                                    this.refresh_snapshot(cx);
+                                                                }
+                                                            })),
+                                                    )
+                                                    .child(
+                                                        Button::new("wt-cleanup")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .label("Clean Up")
+                                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                                if let Some(cwd) = &cwd_c {
+                                                                    this.status_banner = Some(
+                                                                        match cleanup_domain_worktree(cwd, &p_c, &b_c) {
+                                                                            Ok(()) => (true, "Worktree removed".into()),
+                                                                            Err(e) => (false, e),
+                                                                        },
+                                                                    );
+                                                                    this.refresh_snapshot(cx);
+                                                                }
+                                                            })),
+                                                    )
+                                            })
+                                            .into_any_element(),
+                                        None => div()
+                                            .pb(px(10.0))
+                                            .child(
+                                                Button::new("wt-create")
+                                                    .xsmall()
+                                                    .outline()
+                                                    .icon(IconName::GitBranch)
+                                                    .label("Bind Isolated Worktree")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        if let Some(cwd) = &cwd_wt {
+                                                            this.status_banner = Some(
+                                                                match create_domain_worktree(cwd, &dom_wt) {
+                                                                    Ok(p) => (true, format!("Bound worktree {}", p.display())),
+                                                                    Err(e) => (false, e),
+                                                                },
+                                                            );
+                                                            this.refresh_snapshot(cx);
+                                                        }
+                                                    })),
+                                            )
+                                            .into_any_element(),
+                                    }
+                                })
+                                .when(!domain_contracts.is_empty(), |card| {
+                                    card.child(
+                                        v_flex()
+                                            .gap(px(6.0))
+                                            .pb(px(10.0))
+                                            .children(domain_contracts.into_iter().enumerate().map(|(ix, c)| {
+                                                let cwd_a = cwd_card.clone();
+                                                let cwd_r = cwd_card.clone();
+                                                let id_a = c.contract_id.clone();
+                                                let id_r = c.contract_id.clone();
+                                                v_flex()
+                                                    .gap(px(4.0))
+                                                    .p(px(8.0))
+                                                    .rounded(radius::CONTROL)
+                                                    .bg(theme.secondary)
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::SEMIBOLD)
+                                                            .child(format!(
+                                                                "Contract: {} → {} ({})",
+                                                                c.source_coordinator,
+                                                                c.target_coordinator,
+                                                                c.status
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(theme.muted_foreground)
+                                                            .child(c.requested_interface),
+                                                    )
+                                                    .child(
+                                                        h_flex()
+                                                            .gap(px(6.0))
+                                                            .child(
+                                                                Button::new(("contract-approve", ix))
+                                                                    .xsmall()
+                                                                    .primary()
+                                                                    .label("Approve")
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        if let Some(cwd) = &cwd_a {
+                                                                            let _ = set_contract_approval(cwd, &id_a, true);
+                                                                            this.refresh_snapshot(cx);
+                                                                        }
+                                                                    })),
+                                                            )
+                                                            .child(
+                                                                Button::new(("contract-reject", ix))
+                                                                    .xsmall()
+                                                                    .outline()
+                                                                    .label("Reject")
+                                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                                        if let Some(cwd) = &cwd_r {
+                                                                            let _ = set_contract_approval(cwd, &id_r, false);
+                                                                            this.refresh_snapshot(cx);
+                                                                        }
+                                                                    })),
+                                                            ),
+                                                    )
                                             })),
                                     )
                                 })

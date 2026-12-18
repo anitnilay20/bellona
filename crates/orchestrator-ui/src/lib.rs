@@ -49,6 +49,7 @@ pub struct OrchestratorView {
     pub artifacts: Vec<ArtifactItem>,
     pub show_artifacts: bool,
     pub selected_artifact: usize,
+    pub status_banner: Option<(bool, String)>,
 }
 
 impl EventEmitter<OrchestratorEvent> for OrchestratorView {}
@@ -91,7 +92,15 @@ impl OrchestratorView {
             artifacts,
             show_artifacts: false,
             selected_artifact: 0,
+            status_banner: None,
         }
+    }
+
+    pub fn refresh_snapshot(&mut self, cx: &mut Context<Self>) {
+        let name = self.snapshot.project_name.clone();
+        let cwd = self.snapshot.project_cwd.clone();
+        self.snapshot = ProjectSnapshot::load(name, cwd.as_deref());
+        cx.notify();
     }
 
     pub fn refresh_artifacts(&mut self, cx: &mut Context<Self>) {

@@ -3,6 +3,38 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 use std::sync::Mutex;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckpointRecord {
+    pub checkpoint_id: String,
+    pub task_id: String,
+    pub branch_name: String,
+    pub tree_oid: String,
+    pub commit_oid: String,
+    pub conversation_ref: Option<String>,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DependencyContractRecord {
+    pub contract_id: String,
+    pub source_coordinator: String,
+    pub target_coordinator: String,
+    pub requested_interface: String,
+    pub interface_diff: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SandboxDenialRecord {
+    pub denial_id: String,
+    pub worker_id: String,
+    pub domain: String,
+    pub blocked_path: String,
+    pub reason: String,
+    pub kind: String,
+    pub resolved: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerRecord {
     pub task_id: String,
@@ -106,6 +138,35 @@ impl StateStore {
                 correlation_id TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 payload_json TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS checkpoints (
+                checkpoint_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                branch_name TEXT NOT NULL,
+                tree_oid TEXT NOT NULL,
+                commit_oid TEXT NOT NULL,
+                conversation_ref TEXT,
+                label TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS dependency_contracts (
+                contract_id TEXT PRIMARY KEY,
+                source_coordinator TEXT NOT NULL,
+                target_coordinator TEXT NOT NULL,
+                requested_interface TEXT NOT NULL,
+                interface_diff TEXT,
+                status TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS sandbox_denials (
+                denial_id TEXT PRIMARY KEY,
+                worker_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                blocked_path TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                resolved INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );",
         )?;
@@ -294,6 +355,158 @@ impl StateStore {
         )?;
         let rows = stmt
             .query_map(params![epic_id, holder_task_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn save_checkpoint(&self, cp: &CheckpointRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO checkpoints (
+                checkpoint_id, task_id, branch_name, tree_oid, commit_oid, conversation_ref, label
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(checkpoint_id) DO UPDATE SET
+               tree_oid = excluded.tree_oid,
+               commit_oid = excluded.commit_oid,
+               conversation_ref = excluded.conversation_ref,
+               label = excluded.label",
+            params![
+                cp.checkpoint_id,
+                cp.task_id,
+                cp.branch_name,
+                cp.tree_oid,
+                cp.commit_oid,
+                cp.conversation_ref,
+                cp.label
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_checkpoints(&self, task_id: &str) -> Result<Vec<CheckpointRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT checkpoint_id, task_id, branch_name, tree_oid, commit_oid, conversation_ref, label
+             FROM checkpoints WHERE task_id = ?1 ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![task_id], |r| {
+                Ok(CheckpointRecord {
+                    checkpoint_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    branch_name: r.get(2)?,
+                    tree_oid: r.get(3)?,
+                    commit_oid: r.get(4)?,
+                    conversation_ref: r.get(5)?,
+                    label: r.get(6)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_dependency_contract(&self, c: &DependencyContractRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO dependency_contracts (
+                contract_id, source_coordinator, target_coordinator, requested_interface, interface_diff, status
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(contract_id) DO UPDATE SET
+               interface_diff = COALESCE(excluded.interface_diff, dependency_contracts.interface_diff),
+               status = excluded.status",
+            params![
+                c.contract_id,
+                c.source_coordinator,
+                c.target_coordinator,
+                c.requested_interface,
+                c.interface_diff,
+                c.status
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_dependency_contract_status(
+        &self,
+        contract_id: &str,
+        status: &str,
+        interface_diff: Option<&str>,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE dependency_contracts
+             SET status = ?2,
+                 interface_diff = COALESCE(?3, interface_diff)
+             WHERE contract_id = ?1",
+            params![contract_id, status, interface_diff],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_dependency_contracts(&self) -> Result<Vec<DependencyContractRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT contract_id, source_coordinator, target_coordinator, requested_interface, interface_diff, status
+             FROM dependency_contracts ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(DependencyContractRecord {
+                    contract_id: r.get(0)?,
+                    source_coordinator: r.get(1)?,
+                    target_coordinator: r.get(2)?,
+                    requested_interface: r.get(3)?,
+                    interface_diff: r.get(4)?,
+                    status: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn record_sandbox_denial(&self, d: &SandboxDenialRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO sandbox_denials (
+                denial_id, worker_id, domain, blocked_path, reason, kind, resolved
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(denial_id) DO UPDATE SET
+               resolved = excluded.resolved",
+            params![
+                d.denial_id,
+                d.worker_id,
+                d.domain,
+                d.blocked_path,
+                d.reason,
+                d.kind,
+                d.resolved as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn resolve_sandbox_denial(&self, denial_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE sandbox_denials SET resolved = 1 WHERE denial_id = ?1",
+            params![denial_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_open_sandbox_denials(&self) -> Result<Vec<SandboxDenialRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT denial_id, worker_id, domain, blocked_path, reason, kind, resolved
+             FROM sandbox_denials WHERE resolved = 0 ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SandboxDenialRecord {
+                    denial_id: r.get(0)?,
+                    worker_id: r.get(1)?,
+                    domain: r.get(2)?,
+                    blocked_path: r.get(3)?,
+                    reason: r.get(4)?,
+                    kind: r.get(5)?,
+                    resolved: r.get::<_, i64>(6)? != 0,
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }

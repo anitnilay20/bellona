@@ -73,7 +73,9 @@ pub(crate) fn chat_options(agent: &AgentConnection) -> Result<AgentOptions, &'st
         ..AgentOptions::default()
     };
     match &agent.agent_type {
-        AgentConnectionType::LocalCli { binary, args, env } => {
+        AgentConnectionType::LocalCli {
+            binary, args, env, ..
+        } => {
             let binary = binary.trim();
             if binary.is_empty() {
                 return Err("No program");
@@ -331,6 +333,7 @@ mod tests {
             binary: binary.into(),
             args: args.iter().map(|a| a.to_string()).collect(),
             env: HashMap::from([("K".into(), "v".into())]),
+            command_template: None,
         })
     }
 

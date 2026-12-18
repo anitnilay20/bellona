@@ -7,3 +7,4 @@ edition.workspace = true
 [dependencies]
 bellona-core = { path = "../bellona-core" }
 serde = { workspace = true }
+uuid = { workspace = true }

@@ -7,9 +7,11 @@ pub mod hierarchy;
 pub mod logging;
 pub mod mcp;
 pub mod project_config;
+pub mod rules;
 pub mod sandbox;
 pub mod settings;
 pub mod state;
+pub mod stream;
 pub mod worktree;
 
 pub use backends::{
@@ -36,6 +38,10 @@ pub use discovery::{
 };
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};
-pub use sandbox::{GlobGate, generate_macos_seatbelt_profile};
-pub use state::{StateStore, WorkerRecord};
-pub use worktree::{MergeCheckResult, WorktreeDiffStats, WorktreeManager};
+pub use rules::{LoadedRule, RulesLoader};
+pub use sandbox::{GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease};
+pub use state::{
+    CheckpointRecord, DependencyContractRecord, SandboxDenialRecord, StateStore, WorkerRecord,
+};
+pub use stream::{AgentStreamEvent, StreamProvider, parse_stream_line};
+pub use worktree::{MergeCheckResult, WorktreeDiffStats, WorktreeInfo, WorktreeManager};

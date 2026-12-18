@@ -59,12 +59,18 @@ pub enum AgentConnectionType {
         args: Vec<String>,
         #[serde(default)]
         env: HashMap<String, String>,
+        #[serde(default)]
+        command_template: Option<String>,
     },
     HttpApi {
         dialect: ApiDialect,
         base_url: String,
         model: String,
         secret_key_ref: String,
+        #[serde(default)]
+        custom_headers: HashMap<String, String>,
+        #[serde(default)]
+        model_aliases: HashMap<String, String>,
     },
     SshRemote {
         host: String,
@@ -105,12 +111,15 @@ impl AgentConnectionType {
                 binary: "claude".into(),
                 args: vec!["-p".into()],
                 env: HashMap::new(),
+                command_template: None,
             },
             Self::HttpApi {
                 dialect: ApiDialect::Anthropic,
                 base_url: "https://api.anthropic.com".into(),
                 model: "claude-sonnet-4-5".into(),
                 secret_key_ref: "env:ANTHROPIC_API_KEY".into(),
+                custom_headers: HashMap::new(),
+                model_aliases: HashMap::new(),
             },
             Self::SshRemote {
                 host: String::new(),
@@ -317,6 +326,62 @@ impl AgentConnection {
             }
         }
     }
+
+    /// Runs a live connection probe (HTTP `GET /models` for `HttpApi`, `--version` for
+    /// `LocalCli`, or config validation for other types) (#21).
+    pub async fn probe_connection_live(
+        &self,
+    ) -> std::result::Result<(String, String), (String, String)> {
+        self.check_connection()?;
+        match &self.agent_type {
+            AgentConnectionType::HttpApi {
+                base_url,
+                model,
+                custom_headers,
+                ..
+            } => {
+                let probe_url = format!("{}/models", base_url.trim_end_matches('/'));
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(5))
+                    .build()
+                    .map_err(|e| ("HTTP client error".into(), e.to_string()))?;
+                let mut req = client.get(&probe_url);
+                for (k, v) in custom_headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                match req.send().await {
+                    Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => Ok((
+                        format!("Endpoint reachable ({})", resp.status()),
+                        format!("{model} @ {base_url}"),
+                    )),
+                    Ok(resp) => Err((format!("Endpoint returned {}", resp.status()), probe_url)),
+                    Err(err) => Err(("Connection probe failed".into(), err.to_string())),
+                }
+            }
+            AgentConnectionType::LocalCli { binary, .. } => {
+                match tokio::process::Command::new(binary)
+                    .arg("--version")
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .await
+                {
+                    Ok(out) if out.status.success() => {
+                        let ver = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        Ok((
+                            format!("`{binary}` responded"),
+                            if ver.is_empty() {
+                                "CLI ready".into()
+                            } else {
+                                ver.lines().next().unwrap_or("CLI ready").to_string()
+                            },
+                        ))
+                    }
+                    _ => self.check_connection(),
+                }
+            }
+            _ => self.check_connection(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -448,6 +513,7 @@ mod tests {
                     binary: "claude".into(),
                     args: vec!["-p".into()],
                     env: HashMap::new(),
+                    command_template: None,
                 },
                 commands: vec![AgentCommand {
                     name: "fix".into(),

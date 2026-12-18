@@ -27,12 +27,15 @@ pub struct AgentOnboarding {
     pub binary_input: Entity<InputState>,
     pub args_input: Entity<InputState>,
     pub env_input: Entity<InputState>,
+    pub command_template_input: Entity<InputState>,
 
     // HttpApi fields
     pub dialect: ApiDialect,
     pub base_url_input: Entity<InputState>,
     pub model_input: Entity<InputState>,
     pub secret_ref_input: Entity<InputState>,
+    pub custom_headers_input: Entity<InputState>,
+    pub model_aliases_input: Entity<InputState>,
 
     // SshRemote fields
     pub host_input: Entity<InputState>,
@@ -85,6 +88,12 @@ impl AgentOnboarding {
             binary_input: make_input(window, cx, "claude", "claude"),
             args_input: make_input(window, cx, "-p", "-p"),
             env_input: make_input(window, cx, "KEY=VALUE (comma-separated)", ""),
+            command_template_input: make_input(
+                window,
+                cx,
+                "{binary} {args} {prompt} (optional)",
+                "",
+            ),
             dialect: ApiDialect::Anthropic,
             base_url_input: make_input(
                 window,
@@ -99,6 +108,8 @@ impl AgentOnboarding {
                 "env:ANTHROPIC_API_KEY",
                 "env:ANTHROPIC_API_KEY",
             ),
+            custom_headers_input: make_input(window, cx, "x-api-key=..., x-org=...", ""),
+            model_aliases_input: make_input(window, cx, "fast=haiku, smart=opus", ""),
             host_input: make_input(window, cx, "devbox.internal", ""),
             user_input: make_input(window, cx, "ubuntu", ""),
             port_input: make_input(window, cx, "22", "22"),
@@ -190,14 +201,38 @@ impl AgentOnboarding {
                         }
                     }
                 }
-                AgentConnectionType::LocalCli { binary, args, env }
+                let command_template = {
+                    let t = self.command_template_input.read(cx).value().trim().to_string();
+                    (!t.is_empty()).then_some(t)
+                };
+                AgentConnectionType::LocalCli {
+                    binary,
+                    args,
+                    env,
+                    command_template,
+                }
             }
-            AgentConnectionType::HttpApi { .. } => AgentConnectionType::HttpApi {
-                dialect: self.dialect,
-                base_url: self.base_url_input.read(cx).value().trim().to_string(),
-                model: self.model_input.read(cx).value().trim().to_string(),
-                secret_key_ref: self.secret_ref_input.read(cx).value().trim().to_string(),
-            },
+            AgentConnectionType::HttpApi { .. } => {
+                let parse_kv = |raw: &str| {
+                    let mut map = HashMap::new();
+                    for pair in raw.split(',') {
+                        if let Some((k, v)) = pair.trim().split_once('=')
+                            && !k.trim().is_empty()
+                        {
+                            map.insert(k.trim().to_string(), v.trim().to_string());
+                        }
+                    }
+                    map
+                };
+                AgentConnectionType::HttpApi {
+                    dialect: self.dialect,
+                    base_url: self.base_url_input.read(cx).value().trim().to_string(),
+                    model: self.model_input.read(cx).value().trim().to_string(),
+                    secret_key_ref: self.secret_ref_input.read(cx).value().trim().to_string(),
+                    custom_headers: parse_kv(&self.custom_headers_input.read(cx).value()),
+                    model_aliases: parse_kv(&self.model_aliases_input.read(cx).value()),
+                }
+            }
             AgentConnectionType::SshRemote { .. } => AgentConnectionType::SshRemote {
                 host: self.host_input.read(cx).value().trim().to_string(),
                 user: self.user_input.read(cx).value().trim().to_string(),
@@ -244,19 +279,42 @@ impl AgentOnboarding {
 
     pub fn test_connection(&mut self, cx: &mut Context<Self>) {
         let agent = self.build_agent(cx);
-        self.test_status = Some(match agent.check_connection() {
-            Ok((title, detail)) => TestBannerState {
-                ok: true,
-                title,
-                detail,
-            },
-            Err((title, detail)) => TestBannerState {
-                ok: false,
-                title,
-                detail,
-            },
+        self.test_status = Some(TestBannerState {
+            ok: true,
+            title: "Probing connection…".into(),
+            detail: format!("Testing {}", agent.name),
         });
         cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build();
+                    match rt {
+                        Ok(rt) => rt.block_on(agent.probe_connection_live()),
+                        Err(e) => Err(("Probe runtime error".into(), e.to_string())),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.test_status = Some(match res {
+                    Ok((title, detail)) => TestBannerState {
+                        ok: true,
+                        title,
+                        detail,
+                    },
+                    Err((title, detail)) => TestBannerState {
+                        ok: false,
+                        title,
+                        detail,
+                    },
+                });
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn is_duplicate_agent(&self, candidate: &AgentConnection) -> Option<&'static str> {
@@ -323,23 +381,48 @@ impl AgentOnboarding {
         };
         set(&self.name_input, agent.name.clone(), window, cx);
         match &agent.agent_type {
-            AgentConnectionType::LocalCli { binary, args, env } => {
+            AgentConnectionType::LocalCli {
+                binary,
+                args,
+                env,
+                command_template,
+            } => {
                 set(&self.binary_input, binary.clone(), window, cx);
                 set(&self.args_input, args.join(" "), window, cx);
                 let mut pairs: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 pairs.sort();
                 set(&self.env_input, pairs.join(", "), window, cx);
+                set(
+                    &self.command_template_input,
+                    command_template.clone().unwrap_or_default(),
+                    window,
+                    cx,
+                );
             }
             AgentConnectionType::HttpApi {
                 dialect,
                 base_url,
                 model,
                 secret_key_ref,
+                custom_headers,
+                model_aliases,
             } => {
                 self.dialect = *dialect;
                 set(&self.base_url_input, base_url.clone(), window, cx);
                 set(&self.model_input, model.clone(), window, cx);
                 set(&self.secret_ref_input, secret_key_ref.clone(), window, cx);
+                let mut hdrs: Vec<String> = custom_headers
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect();
+                hdrs.sort();
+                set(&self.custom_headers_input, hdrs.join(", "), window, cx);
+                let mut aliases: Vec<String> = model_aliases
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect();
+                aliases.sort();
+                set(&self.model_aliases_input, aliases.join(", "), window, cx);
             }
             AgentConnectionType::SshRemote {
                 host,

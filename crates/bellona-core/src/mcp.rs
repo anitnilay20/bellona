@@ -10,6 +10,7 @@ use uuid::Uuid;
 
 use crate::broker::CoreEngine;
 use crate::hierarchy::{Domain, HierarchyEvent, WorkerStatus};
+use crate::state::DependencyContractRecord;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -136,6 +137,30 @@ impl McpServer {
                         }
                     }),
                     json!({
+                        "name": "bellona_propose_contract",
+                        "description": "Propose an interface diff for a pending cross-coordinator DependencyRequest.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "contract_id": { "type": "string" },
+                                "interface_diff": { "type": "string" }
+                            },
+                            "required": ["contract_id", "interface_diff"]
+                        }
+                    }),
+                    json!({
+                        "name": "bellona_approve_contract",
+                        "description": "Approve or reject a proposed cross-coordinator DependencyContract.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "contract_id": { "type": "string" },
+                                "approved": { "type": "boolean" }
+                            },
+                            "required": ["contract_id", "approved"]
+                        }
+                    }),
+                    json!({
                         "name": "bellona_request_lease",
                         "description": "Request a temporary path-scoped write lease for a protected root/shared file.",
                         "inputSchema": {
@@ -216,6 +241,14 @@ impl McpServer {
                 let dst = args.get("target_domain").and_then(|v| v.as_str()).unwrap_or("unknown");
                 let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("");
                 let cid = Uuid::new_v4();
+                let _ = self.engine.store.upsert_dependency_contract(&DependencyContractRecord {
+                    contract_id: cid.to_string(),
+                    source_coordinator: src.to_string(),
+                    target_coordinator: dst.to_string(),
+                    requested_interface: reason.to_string(),
+                    interface_diff: None,
+                    status: "pending".to_string(),
+                });
                 let _ = self.engine.store.record_event(
                     &self.engine.active_epic_id,
                     &cid.to_string(),
@@ -228,7 +261,28 @@ impl McpServer {
                     target_domain: Domain::Custom(dst.into()),
                     reason: reason.into(),
                 });
-                ok_tool_result(id, format!("DependencyRequest routed from {src} -> {dst}"))
+                ok_tool_result(id, format!("DependencyRequest({cid}) routed from {src} -> {dst}"))
+            }
+            "bellona_propose_contract" => {
+                let contract_id = args.get("contract_id").and_then(|v| v.as_str()).unwrap_or("");
+                let diff = args.get("interface_diff").and_then(|v| v.as_str()).unwrap_or("");
+                let _ = self.engine.store.set_dependency_contract_status(
+                    contract_id,
+                    "proposed",
+                    Some(diff),
+                );
+                ok_tool_result(id, format!("ContractProposal recorded for {contract_id}"))
+            }
+            "bellona_approve_contract" => {
+                let contract_id = args.get("contract_id").and_then(|v| v.as_str()).unwrap_or("");
+                let approved = args.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+                let status = if approved { "approved" } else { "rejected" };
+                let _ = self.engine.store.set_dependency_contract_status(
+                    contract_id,
+                    status,
+                    None,
+                );
+                ok_tool_result(id, format!("Contract {contract_id} marked {status}"))
             }
             "bellona_request_lease" => {
                 let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("unknown");

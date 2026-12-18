@@ -56,6 +56,14 @@ pub enum HierarchyEvent {
         domains: (Domain, Domain),
         overlapping_files: Vec<String>,
     },
+    SandboxDenied {
+        denial_id: String,
+        worker_id: String,
+        domain: String,
+        blocked_path: String,
+        reason: String,
+        kind: String,
+    },
 }
 
 pub struct HierarchyBus {

@@ -17,6 +17,16 @@ pub struct WorktreeDiffStats {
     pub deletions: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeInfo {
+    pub domain: String,
+    pub branch: String,
+    pub path: PathBuf,
+    pub ahead: usize,
+    pub behind: usize,
+    pub dirty_files: usize,
+}
+
 pub struct WorktreeManager {
     repo_root: PathBuf,
 }
@@ -330,6 +340,154 @@ impl WorktreeManager {
         }
 
         Ok(check)
+    }
+
+    /// Snapshots the current working tree (including untracked files via a temporary index)
+    /// and returns `(tree_oid, head_commit_oid)` for pre-turn rewind checkpoints (#2).
+    pub fn snapshot_tree(&self, worktree_path: &Path) -> Result<(String, String)> {
+        let _ = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["add", "-A"])
+            .output()?;
+        let tree_out = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["write-tree"])
+            .output()
+            .context("Failed to execute git write-tree")?;
+        if !tree_out.status.success() {
+            bail!(
+                "git write-tree failed: {}",
+                String::from_utf8_lossy(&tree_out.stderr)
+            );
+        }
+        let tree_oid = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
+
+        let head_out = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["rev-parse", "HEAD"])
+            .output()?;
+        let commit_oid = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+        Ok((tree_oid, commit_oid))
+    }
+
+    /// Restores `worktree_path` to a saved `tree_oid` checkpoint (#2).
+    pub fn rewind_to_checkpoint(&self, worktree_path: &Path, tree_oid: &str) -> Result<()> {
+        let read_tree = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["read-tree", "--reset", "-u", tree_oid])
+            .output()
+            .context("Failed to execute git read-tree")?;
+        if !read_tree.status.success() {
+            bail!(
+                "git read-tree failed: {}",
+                String::from_utf8_lossy(&read_tree.stderr)
+            );
+        }
+        let _ = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["clean", "-fd"])
+            .output();
+        Ok(())
+    }
+
+    /// Forks a new isolated worktree from `base_ref` (commit/branch) for a resumed/forked session (#2).
+    pub fn fork_worktree_from(
+        &self,
+        new_domain: &str,
+        new_task_id: Uuid,
+        base_ref: &str,
+    ) -> Result<PathBuf> {
+        self.create_worktree(new_domain, new_task_id, base_ref)
+    }
+
+    /// Rebases `worktree_path` onto `onto_ref` (e.g. `main` or `HEAD`).
+    pub fn rebase_worktree(&self, worktree_path: &Path, onto_ref: &str) -> Result<()> {
+        let out = Command::new("git")
+            .current_dir(worktree_path)
+            .args(["rebase", onto_ref])
+            .output()
+            .context("Failed to execute git rebase")?;
+        if !out.status.success() {
+            let _ = Command::new("git")
+                .current_dir(worktree_path)
+                .args(["rebase", "--abort"])
+                .output();
+            bail!(
+                "git rebase onto {onto_ref} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    /// Lists all active Bellona worktrees under `.bellona/worktrees/` with ahead/behind & dirty counts (#6).
+    pub fn list_worktrees(&self) -> Result<Vec<WorktreeInfo>> {
+        let root_wt = self.repo_root.join(".bellona").join("worktrees");
+        if !root_wt.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut results = Vec::new();
+        let Ok(domains) = std::fs::read_dir(&root_wt) else {
+            return Ok(Vec::new());
+        };
+        for dom_entry in domains.flatten() {
+            let dom_path = dom_entry.path();
+            if !dom_path.is_dir() {
+                continue;
+            }
+            let domain = dom_entry.file_name().to_string_lossy().to_string();
+            let Ok(tasks) = std::fs::read_dir(&dom_path) else {
+                continue;
+            };
+            for task_entry in tasks.flatten() {
+                let wt_path = task_entry.path();
+                if !wt_path.is_dir() {
+                    continue;
+                }
+                let branch = Command::new("git")
+                    .current_dir(&wt_path)
+                    .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                    .output()
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .unwrap_or_else(|_| format!("bellona/{domain}"));
+
+                let dirty_files = Command::new("git")
+                    .current_dir(&wt_path)
+                    .args(["status", "--porcelain"])
+                    .output()
+                    .map(|o| {
+                        String::from_utf8_lossy(&o.stdout)
+                            .lines()
+                            .filter(|l| !l.trim().is_empty())
+                            .count()
+                    })
+                    .unwrap_or(0);
+
+                let (ahead, behind) = Command::new("git")
+                    .current_dir(&self.repo_root)
+                    .args(["rev-list", "--left-right", "--count", &format!("HEAD...{branch}")])
+                    .output()
+                    .ok()
+                    .and_then(|o| {
+                        let s = String::from_utf8_lossy(&o.stdout);
+                        let mut parts = s.split_whitespace();
+                        let b: usize = parts.next()?.parse().ok()?;
+                        let a: usize = parts.next()?.parse().ok()?;
+                        Some((a, b))
+                    })
+                    .unwrap_or((0, 0));
+
+                results.push(WorktreeInfo {
+                    domain: domain.clone(),
+                    branch,
+                    path: wt_path,
+                    ahead,
+                    behind,
+                    dirty_files,
+                });
+            }
+        }
+        Ok(results)
     }
 }
 

@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 
 use bellona_core::{
-    DiscoveredDomain, ProjectConfig, RoleNames, RoleSvgPaths, discover_workspace_domains,
+    DependencyContractRecord, DiscoveredDomain, MergeCheckResult, ProjectConfig, RoleNames,
+    RoleSvgPaths, SandboxDenialRecord, StateStore, WorktreeInfo, WorktreeManager,
+    discover_workspace_domains, grant_temporary_lease,
 };
 
 pub const WORLD_W: f32 = 1360.0;
@@ -26,6 +28,9 @@ pub struct ProjectSnapshot {
     pub role_names: RoleNames,
     pub custom_svg_paths: RoleSvgPaths,
     pub coordinators: Vec<CoordinatorNode>,
+    pub worktrees: Vec<WorktreeInfo>,
+    pub contracts: Vec<DependencyContractRecord>,
+    pub sandbox_denials: Vec<SandboxDenialRecord>,
 }
 
 impl ProjectSnapshot {
@@ -36,6 +41,9 @@ impl ProjectSnapshot {
             role_names: RoleNames::default(),
             custom_svg_paths: RoleSvgPaths::default(),
             coordinators: Vec::new(),
+            worktrees: Vec::new(),
+            contracts: Vec::new(),
+            sandbox_denials: Vec::new(),
         }
     }
 
@@ -69,14 +77,105 @@ impl ProjectSnapshot {
             })
             .collect();
 
+        let worktrees = WorktreeManager::new(cwd)
+            .list_worktrees()
+            .unwrap_or_default();
+        let db_path = cwd.join(".bellona").join("bellona.db");
+        let (contracts, sandbox_denials) = if db_path.is_file()
+            && let Ok(store) = StateStore::open(&db_path)
+        {
+            (
+                store.list_dependency_contracts().unwrap_or_default(),
+                store.list_open_sandbox_denials().unwrap_or_default(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
         Self {
             project_name: project_name.into(),
             project_cwd: Some(cwd.to_path_buf()),
             role_names,
             custom_svg_paths,
             coordinators,
+            worktrees,
+            contracts,
+            sandbox_denials,
         }
     }
+}
+
+pub fn create_domain_worktree(cwd: &Path, domain: &str) -> std::result::Result<PathBuf, String> {
+    let safe: String = domain
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    WorktreeManager::new(cwd)
+        .create_worktree(&safe, uuid::Uuid::new_v4(), "HEAD")
+        .map_err(|e| e.to_string())
+}
+
+pub fn rebase_domain_worktree(cwd: &Path, wt_path: &Path) -> std::result::Result<(), String> {
+    WorktreeManager::new(cwd)
+        .rebase_worktree(wt_path, "HEAD")
+        .map_err(|e| e.to_string())
+}
+
+pub fn merge_domain_worktree(
+    cwd: &Path,
+    branch: &str,
+) -> std::result::Result<MergeCheckResult, String> {
+    let head_branch = std::process::Command::new("git")
+        .current_dir(cwd)
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|_| "main".to_string());
+    WorktreeManager::new(cwd)
+        .merge_branch_into_target(branch, &head_branch)
+        .map_err(|e| e.to_string())
+}
+
+pub fn cleanup_domain_worktree(
+    cwd: &Path,
+    wt_path: &Path,
+    branch: &str,
+) -> std::result::Result<(), String> {
+    if let Some(wt_str) = wt_path.to_str() {
+        let _ = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(["worktree", "remove", "--force", wt_str])
+            .output();
+    }
+    let _ = std::process::Command::new("git")
+        .current_dir(cwd)
+        .args(["branch", "-D", branch])
+        .output();
+    Ok(())
+}
+
+pub fn set_contract_approval(
+    cwd: &Path,
+    contract_id: &str,
+    approved: bool,
+) -> std::result::Result<(), String> {
+    let store = StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
+    let status = if approved { "approved" } else { "rejected" };
+    store
+        .set_dependency_contract_status(contract_id, status, None)
+        .map_err(|e| e.to_string())
+}
+
+pub fn approve_temp_lease(
+    cwd: &Path,
+    denial_id: &str,
+    worker_id: &str,
+    path_pattern: &str,
+) -> std::result::Result<String, String> {
+    let store = StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
+    grant_temporary_lease(&store, "epic-cow-worktrees", denial_id, worker_id, path_pattern)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -16,3 +16,7 @@ cargo check -p bellona-core
 # Run desktop shell (once GPUI platform dependencies are installed)
 cargo run -p bellona-ui
 ```
+
+## Rovo in project chat
+
+With a signed-in Rovo CLI that supports `rovo acp`, add a **Local CLI** agent in Agent Onboarding. Set the binary to `rovo` (or its absolute path) and the arguments to `acp`. Save it, include it in the project's available agents, and select it in chat. Bellona starts one ACP session for the conversation.

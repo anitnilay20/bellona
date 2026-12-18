@@ -18,13 +18,15 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
         } else {
             String::new()
         };
-        let (old, new) = if crlf && !edit.old_text.contains("\r\n") {
-            (
-                edit.old_text.replace('\n', "\r\n"),
-                edit.new_text.replace('\n', "\r\n"),
-            )
+        let old = if crlf && !edit.old_text.contains("\r\n") {
+            edit.old_text.replace('\n', "\r\n")
         } else {
-            (edit.old_text.clone(), edit.new_text.clone())
+            edit.old_text.clone()
+        };
+        let new = if crlf {
+            edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            edit.new_text.clone()
         };
         let count = text.matches(old.as_str()).count();
         match count {
@@ -261,6 +263,22 @@ mod tests {
         assert_eq!(
             apply_edits(text, &[edit("a\nb", "a\nB", false)]).unwrap(),
             "a\r\nB\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn preserves_crlf_replacements_for_single_line_matches() {
+        assert_eq!(
+            apply_edits("a\r\nb\r\n", &[edit("b", "B\r\nC", false)]).unwrap(),
+            "a\r\nB\r\nC\r\n"
+        );
+    }
+
+    #[test]
+    fn accepts_lf_replacements_for_explicit_crlf_matches() {
+        assert_eq!(
+            apply_edits("a\r\nb\r\n", &[edit("a\r\nb", "A\nB\r\nC", false)]).unwrap(),
+            "A\r\nB\r\nC\r\n"
         );
     }
 

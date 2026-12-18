@@ -974,6 +974,7 @@ dependencies = [
  "globset",
  "ide-core",
  "keyring",
+ "nix 0.32.0",
  "reqwest",
  "rusqlite",
  "serde",

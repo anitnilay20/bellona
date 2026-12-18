@@ -1,6 +1,8 @@
 use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
+use std::io::Read as _;
 use std::path::Path;
+use std::time::{Duration, Instant};
 use std::process::{Command as StdCommand, Stdio};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -263,10 +265,23 @@ impl RawDomain {
     }
 }
 
-fn run_rovo_scan(root: &Path, binary: Option<&str>, prompt: &str) -> Result<Vec<DiscoveredDomain>> {
+const ROVO_SCAN_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+fn run_rovo_scan(
+    root: &Path,
+    binary: Option<&str>,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<Vec<DiscoveredDomain>> {
     #[derive(Deserialize)]
     struct Scan {
-        domains: Vec<RawDomain>,
+        domains: Vec<RovoDomain>,
+    }
+    #[derive(Deserialize)]
+    struct RovoDomain {
+        #[serde(flatten)]
+        domain: RawDomain,
+        evidence: String,
     }
     let schema = serde_json::json!({
         "type": "object",
@@ -290,10 +305,10 @@ fn run_rovo_scan(root: &Path, binary: Option<&str>, prompt: &str) -> Result<Vec<
         .map(str::trim)
         .filter(|b| !b.is_empty())
         .unwrap_or("rovo");
-    run_cli_prompt(
-        root,
-        bin,
-        &[
+    let stderr_path = dir.path().join("stderr");
+    let mut command = cli_command(root, bin);
+    command
+        .args([
             "run",
             "--output-file",
             path,
@@ -301,14 +316,65 @@ fn run_rovo_scan(root: &Path, binary: Option<&str>, prompt: &str) -> Result<Vec<
             &schema,
             "--",
             prompt,
-        ],
-    )?;
+        ])
+        .stdout(Stdio::null())
+        .stderr(std::fs::File::create(&stderr_path)?);
+    let status = run_rovo_command(command, timeout)?;
+    if !status.success() {
+        let mut detail = Vec::new();
+        std::fs::File::open(stderr_path)?
+            .take(4096)
+            .read_to_end(&mut detail)?;
+        anyhow::bail!(
+            "{bin} exited with {status}: {}",
+            String::from_utf8_lossy(&detail).trim()
+        );
+    }
     let scan: Scan = serde_json::from_reader(std::fs::File::open(output)?)?;
-    Ok(scan
-        .domains
+    scan.domains
         .into_iter()
-        .map(|d| d.discovered("rovo"))
-        .collect())
+        .map(|item| {
+            let domain = item.domain;
+            for (field, value) in [
+                ("id", &domain.id),
+                ("name", &domain.name),
+                ("glob_scope", &domain.glob_scope),
+                ("evidence", &item.evidence),
+            ] {
+                anyhow::ensure!(!value.trim().is_empty(), "Rovo domain has blank {field}");
+            }
+            globset::Glob::new(&domain.glob_scope)?;
+            Ok(domain.discovered("rovo"))
+        })
+        .collect()
+}
+
+fn run_rovo_command(mut command: StdCommand, timeout: Duration) -> Result<std::process::ExitStatus> {
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn()?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            // Stop helpers launched by Rovo along with their parent on Unix.
+            #[cfg(unix)]
+            {
+                use nix::{
+                    sys::signal::{Signal, killpg},
+                    unistd::Pid,
+                };
+                let _ = killpg(Pid::from_raw(child.id() as i32), Signal::SIGKILL);
+            }
+            child.kill()?;
+            child.wait()?;
+            anyhow::bail!("Rovo scan timed out after {timeout:?}");
+        }
+        std::thread::sleep(remaining.min(Duration::from_millis(50)));
+    }
 }
 
 fn invoke_provider_scan_streaming(
@@ -319,7 +385,7 @@ fn invoke_provider_scan_streaming(
     on_line: &mut impl FnMut(&str),
 ) -> Result<Vec<DiscoveredDomain>> {
     if provider == "rovo" {
-        return run_rovo_scan(repo_root, binary_override, prompt);
+        return run_rovo_scan(repo_root, binary_override, prompt, ROVO_SCAN_TIMEOUT);
     }
     let raw_output = crate::project_config::run_provider_cli_in_dir_streaming_with_binary(
         Some(repo_root),
@@ -337,7 +403,7 @@ fn invoke_provider_scan(
     prompt: &str,
 ) -> Result<Vec<DiscoveredDomain>> {
     let raw_output = match provider {
-        "rovo" => return run_rovo_scan(repo_root, None, prompt),
+        "rovo" => return run_rovo_scan(repo_root, None, prompt, ROVO_SCAN_TIMEOUT),
         "anthropic" => run_cli_prompt(
             repo_root,
             "claude",
@@ -353,18 +419,22 @@ fn invoke_provider_scan(
     parse_domains_json(&raw_output, provider)
 }
 
-fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> {
+fn cli_command(repo_root: &Path, bin: &str) -> StdCommand {
     let home = std::env::var("HOME").unwrap_or_default();
     let path_env = format!(
         "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
         std::env::var("PATH").unwrap_or_default()
     );
-    let out = StdCommand::new(bin)
+    let mut command = StdCommand::new(bin);
+    command
         .current_dir(repo_root)
-        .args(args)
         .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .output()?;
+        .stdin(Stdio::null());
+    command
+}
+
+fn run_cli_prompt(repo_root: &Path, bin: &str, args: &[&str]) -> Result<String> {
+    let out = cli_command(repo_root, bin).args(args).output()?;
     if !out.status.success() {
         return Err(anyhow!(
             "{bin} exited with {}: {}",
@@ -582,6 +652,7 @@ case "$7" in *"Domain scan fixture"*) ;; *) exit 4 ;; esac
 printf '%s' "$3" > output-path
 echo '[progress] scanning workspace'
 if test -f fail; then echo 'test scan failed' >&2; exit 5; fi
+if test -f result; then cp result "$3"; exit 0; fi
 if test -f missing; then exit 0; fi
 if test -f malformed; then echo junk > "$3"; exit 0; fi
 if test -f empty; then echo '{"domains":[]}' > "$3"; exit 0; fi
@@ -604,6 +675,33 @@ printf '%s' '{"domains":[{"id":"web","name":"Web","glob_scope":"web/**","evidenc
         assert_eq!(domains[0].source, "ai:rovo");
         let output = std::fs::read_to_string(project.path().join("output-path")).unwrap();
         assert!(!Path::new(&output).exists());
+        let valid = serde_json::json!({
+            "id": "web", "name": "Web", "glob_scope": "web/**", "evidence": "web/Cargo.toml"
+        });
+        for key in ["id", "name", "glob_scope", "evidence"] {
+            for value in ["", "  "] {
+                let mut invalid = valid.clone();
+                invalid[key] = value.into();
+                let result = serde_json::json!({"domains": [valid, invalid]});
+                std::fs::write(project.path().join("result"), result.to_string()).unwrap();
+                assert_eq!(scan().1, "manifest-fallback", "blank {key}");
+            }
+        }
+        std::fs::write(
+            project.path().join("result"),
+            r#"{"domains":[{"id":"web","name":"Web","glob_scope":"web/**"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(scan().1, "manifest-fallback", "missing evidence");
+        let mut invalid_glob = valid.clone();
+        invalid_glob["glob_scope"] = "[".into();
+        std::fs::write(
+            project.path().join("result"),
+            serde_json::json!({"domains":[invalid_glob]}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(scan().1, "manifest-fallback", "invalid glob pattern");
+        std::fs::remove_file(project.path().join("result")).unwrap();
         for flag in ["missing", "malformed", "empty", "fail"] {
             std::fs::write(project.path().join(flag), "").unwrap();
             assert_eq!(scan().1, "manifest-fallback");
@@ -611,6 +709,37 @@ printf '%s' '{"domains":[{"id":"web","name":"Web","glob_scope":"web/**","evidenc
             let output = std::fs::read_to_string(project.path().join("output-path")).unwrap();
             assert!(!Path::new(&output).exists());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rovo_timeout_stops_the_scan_and_its_helper() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let project = tempfile::tempdir().unwrap();
+        let cli = project.path().join("slow rovo");
+        std::fs::write(
+            &cli,
+            r#"#!/bin/sh
+printf '%s' "$3" > output-path
+(sleep 4; touch helper-survived) &
+sleep 12
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let start = Instant::now();
+        let result = run_rovo_scan(
+            project.path(),
+            cli.to_str(),
+            "fixture",
+            Duration::from_secs(2),
+        );
+        assert!(result.unwrap_err().to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(10));
+        let output = std::fs::read_to_string(project.path().join("output-path")).unwrap();
+        assert!(!Path::new(&output).parent().unwrap().exists());
+        std::thread::sleep(Duration::from_millis(4200));
+        assert!(!project.path().join("helper-survived").exists());
     }
 
     #[test]

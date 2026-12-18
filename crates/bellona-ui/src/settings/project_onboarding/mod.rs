@@ -5,8 +5,8 @@ use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
 use bellona_core::settings::{
-    AgentConnection, AgentConnectionType, ApiDialect, BellonaSettings, ProjectSettings, RpcTransport,
-    project_icons_dir,
+    AgentConnection, AgentConnectionType, ApiDialect, BellonaSettings, ProjectSettings,
+    RpcTransport, project_icons_dir,
 };
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, RoleNames, RoleSvgPaths, RoutingRule,
@@ -679,12 +679,7 @@ impl OnboardingView {
             return;
         }
         let bin_override = self.scan_agent_binary(cx);
-        let cmd = build_ai_scan_command(
-            &path,
-            prov,
-            bin_override.as_deref(),
-            Some(&custom_prompt),
-        );
+        let cmd = build_ai_scan_command(&path, prov, bin_override.as_deref(), Some(&custom_prompt));
 
         let Some(term_view) = cx
             .try_global::<TerminalTaskSink>()

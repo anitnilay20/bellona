@@ -527,9 +527,9 @@ impl RenderOnce for DetectedClisCard {
                     self.clis.into_iter().enumerate().map(|(idx, cli)| {
                         let on_select = self.on_select.clone();
                         let found = cli.path.is_some();
-                        let added = onboarded_binaries.iter().any(|b| {
-                            b == cli.binary || b == super::preset_binary(&cli)
-                        });
+                        let added = onboarded_binaries
+                            .iter()
+                            .any(|b| b == cli.binary || b == super::preset_binary(&cli));
                         h_flex()
                             .id(("detected-cli", idx))
                             .w_full()

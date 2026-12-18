@@ -2,8 +2,8 @@ use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::io::Read as _;
 use std::path::Path;
-use std::time::{Duration, Instant};
 use std::process::{Command as StdCommand, Stdio};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveredDomain {
@@ -371,7 +371,10 @@ fn run_rovo_scan(
         .collect()
 }
 
-fn run_rovo_command(mut command: StdCommand, timeout: Duration) -> Result<std::process::ExitStatus> {
+fn run_rovo_command(
+    mut command: StdCommand,
+    timeout: Duration,
+) -> Result<std::process::ExitStatus> {
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let mut child = command.spawn()?;

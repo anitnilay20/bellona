@@ -41,7 +41,7 @@ impl ExtraCommands {
                 None => Some(options.cwd.join(d)),
             })
             .collect();
-        if options.environment == crate::Environment::Local && options.cwd.is_absolute() {
+        if options.environment == crate::Environment::Local && !options.cwd.as_os_str().is_empty() {
             // Explicit agent folders take precedence over the local project registry.
             let project_skills = options.cwd.join(".bellona/skills");
             if !dirs.contains(&project_skills) {
@@ -176,6 +176,21 @@ mod tests {
             assert!(ExtraCommands::load(&options).skills().is_empty());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn relative_and_absolute_project_roots_offer_the_same_skills() {
+        let relative = PathBuf::from(format!("chat-relative-project-{}", std::process::id()));
+        let skill = relative.join(".bellona/skills/review");
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "Review the project").unwrap();
+        let commands = |path| ExtraCommands::load(&AgentOptions::new(path)).skills();
+        let absolute_skills = commands(relative.canonicalize().unwrap());
+        let relative_skills = commands(relative.clone());
+        fs::remove_dir_all(relative).unwrap();
+
+        assert_eq!(absolute_skills.len(), 1);
+        assert_eq!(relative_skills, absolute_skills);
     }
 
     #[test]

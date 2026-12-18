@@ -1,16 +1,17 @@
 pub mod ui;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
 use bellona_core::settings::{
-    AgentConnection, AgentConnectionType, ApiDialect, ProjectSettings, project_icons_dir,
+    AgentConnection, AgentConnectionType, ApiDialect, ProjectSettings, RpcTransport,
+    project_icons_dir,
 };
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, RoleNames, RoleSvgPaths, RoutingRule,
-    build_ai_scan_command, discover_workspace_domains, parse_ai_scan_output,
-    restyle_svg_with_ai_streaming,
+    ai_discover_workspace_domains_streaming_with_binary, build_ai_scan_command,
+    discover_workspace_domains, parse_ai_scan_output, restyle_svg_with_ai_streaming,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
@@ -66,7 +67,44 @@ impl OnboardingStep {
     }
 }
 
+// Chat uses ACP, but a domain scan needs a one-shot run with a private output file.
+struct RovoScan {
+    binary: String,
+}
+
+impl RovoScan {
+    fn for_agent(agent: &AgentConnection) -> Option<Self> {
+        let binary = match &agent.agent_type {
+            AgentConnectionType::LocalCli { binary, .. } => binary.trim().to_owned(),
+            AgentConnectionType::Protocol {
+                transport: RpcTransport::Stdio,
+                endpoint,
+            } => crate::app::split_command(endpoint).into_iter().next()?,
+            _ => return None,
+        };
+        (Path::new(&binary).file_name()? == "rovo").then_some(Self { binary })
+    }
+
+    fn run(
+        &self,
+        path: &Path,
+        prompt: &str,
+        log: impl FnMut(&str),
+    ) -> (Vec<DiscoveredDomain>, String) {
+        ai_discover_workspace_domains_streaming_with_binary(
+            path,
+            "rovo",
+            Some(&self.binary),
+            Some(prompt),
+            log,
+        )
+    }
+}
+
 pub fn agent_provider_key(agent: &AgentConnection) -> &'static str {
+    if RovoScan::for_agent(agent).is_some() {
+        return "rovo";
+    }
     let lower = agent.name.to_ascii_lowercase();
     if lower.contains("claude") || lower.contains("anthropic") {
         return "anthropic";
@@ -123,6 +161,7 @@ struct ProviderInfo {
 }
 
 const PROVIDERS: &[ProviderInfo] = &[
+    ProviderInfo { id: "rovo", name: "Rovo", short: "Rovo" },
     ProviderInfo { id: "anthropic", name: "Claude (Anthropic)", short: "Claude" },
     ProviderInfo { id: "openai", name: "Codex / GPT (OpenAI)", short: "Codex" },
     ProviderInfo { id: "antigravity", name: "Antigravity (agy)", short: "Antigravity" },
@@ -142,7 +181,7 @@ fn provider_short(id: &str) -> &'static str {
 fn provider_accent(id: &str, t: &gpui_kit::component::Theme) -> Rgba {
     match id {
         "anthropic" => t.warning_foreground.into(),
-        "openai" => t.info_foreground.into(),
+        "openai" | "rovo" => t.info_foreground.into(),
         "coderabbit" => t.danger_foreground.into(),
         "antigravity" | "gemini" => t.success_foreground.into(),
         _ => rgb(0xa78bfa),
@@ -547,9 +586,58 @@ impl OnboardingView {
         let path_str = self.project_path_input.read(cx).value().to_string();
         let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
         let path = PathBuf::from(path_str.trim());
-        let prov = self.scan_provider(cx);
-        let bin_override = self.scan_agent_binary(cx);
         let label = self.scan_agent_label(cx);
+        if let Some(scan) = self
+            .selected_agent(self.scan_agent_id, cx)
+            .and_then(RovoScan::for_agent)
+        {
+            self.scanning = true;
+            self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
+            self.push_terminal_line(format!("Scanning with {}", scan.binary), cx);
+            cx.notify();
+            let task = cx.background_executor().spawn(async move {
+                let mut lines = Vec::new();
+                let (domains, source) =
+                    scan.run(&path, &custom_prompt, |line| lines.push(line.to_owned()));
+                (path, domains, source, lines)
+            });
+            cx.spawn(async move |this, cx| {
+                let (path, domains, source, lines) = task.await;
+                let _ = this.update(cx, |view, cx| {
+                    for line in lines {
+                        view.push_terminal_line(line, cx);
+                    }
+                    view.scanning = false;
+                    if Path::new(view.project_path_input.read(cx).value().trim()) != path {
+                        view.scan_status =
+                            "Project folder changed. Scan again to update domains.".into();
+                        view.domains.clear();
+                    } else {
+                        let via = if source == "ai:rovo" {
+                            &label
+                        } else {
+                            "Manifest fallback"
+                        };
+                        view.scan_status = format!(
+                            "Scan complete ({via}) · {} domains discovered",
+                            domains.len()
+                        )
+                        .into();
+                        view.domains = domains;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+            return;
+        }
+        let prov = self.scan_provider(cx);
+        if prov == "rovo" {
+            self.scan_status = "Rovo connection unavailable. Choose a scan agent.".into();
+            cx.notify();
+            return;
+        }
+        let bin_override = self.scan_agent_binary(cx);
         let cmd = build_ai_scan_command(
             &path,
             prov,
@@ -669,7 +757,7 @@ impl OnboardingView {
     }
 
     fn restyle_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
-        if self.svg_restyling[role_idx] {
+        if self.initial_provider == "rovo" || self.svg_restyling[role_idx] {
             return;
         }
         let src_path = match role_idx {
@@ -848,4 +936,85 @@ fn copy_svg_to_dir(icons_dir: &std::path::Path, role_key: &str, src: &std::path:
         }
     }
     src.to_path_buf()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        AgentConnection, AgentConnectionType, RovoScan, RpcTransport, Uuid, agent_provider_key,
+        provider_short,
+    };
+
+    fn local(binary: &str) -> AgentConnection {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "name": "My Claude alternative",
+            "agent_type": {"type": "local_cli", "binary": binary, "args": ["acp"]}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn saved_rovo_is_identified_by_executable_before_display_name() {
+        let agent = local("/opt/custom tools/rovo");
+        assert_eq!(agent_provider_key(&agent), "rovo");
+        assert_eq!(provider_short("rovo"), "Rovo");
+        let mut unrelated = local("/opt/rovo/codex");
+        unrelated.name = "Rovo".into();
+        assert_eq!(agent_provider_key(&unrelated), "openai");
+        assert_ne!(agent_provider_key(&local("my-rovo")), "rovo");
+        assert!(RovoScan::for_agent(&unrelated).is_none());
+    }
+
+    #[test]
+    fn stdio_rovo_preserves_a_quoted_program_path() {
+        let mut agent = local("codex");
+        agent.agent_type = AgentConnectionType::Protocol {
+            transport: RpcTransport::Stdio,
+            endpoint: r#""/opt/my tools/rovo" acp"#.into(),
+        };
+        assert_eq!(agent_provider_key(&agent), "rovo");
+        assert_eq!(
+            RovoScan::for_agent(&agent).unwrap().binary,
+            "/opt/my tools/rovo"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wizard_runs_the_selected_rovo_and_reports_manifest_fallback() {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path();
+        let tools = root.join("custom tools");
+        fs::create_dir(&tools).unwrap();
+        let binary = tools.join("rovo");
+        fs::write(&binary, r#"#!/bin/sh
+set -eu
+test "$1" = run && test "$2" = --output-file || exit 1
+case "$7" in *"Map the weather CLI"*) ;; *) exit 2 ;; esac
+echo "$0" > invoked
+echo '{"domains":[{"id":"weather","name":"Weather","glob_scope":"tools/weather/**","evidence":"tools/weather/Cargo.toml"}]}' > "$3"
+"#).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        let agent = local(binary.to_str().unwrap());
+        let scan = RovoScan::for_agent(&agent).unwrap();
+        let (domains, source) = scan.run(root, "Map the weather CLI", |_| {});
+        assert_eq!(source, "ai:rovo");
+        assert_eq!(domains[0].glob_scope, "tools/weather/**");
+        assert_eq!(
+            fs::read_to_string(root.join("invoked")).unwrap().trim(),
+            scan.binary
+        );
+
+        fs::write(&binary, "#!/bin/sh\necho offline >&2\nexit 1\n").unwrap();
+        let mut log = String::new();
+        let (_, source) = scan.run(root, "", |line| log.push_str(line));
+        assert_eq!(source, "manifest-fallback");
+        assert!(log.contains("offline"));
+        fs::remove_file(binary).unwrap();
+        assert_eq!(scan.run(root, "", |_| {}).1, "manifest-fallback");
+    }
 }

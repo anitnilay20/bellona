@@ -1005,6 +1005,7 @@ dependencies = [
  "orchestrator-ui",
  "serde",
  "serde_json",
+ "tempfile",
  "terminal-core",
  "terminal-ui",
  "tokio",

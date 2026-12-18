@@ -609,7 +609,9 @@ pub fn run_provider_cli_in_dir_streaming_with_binary(
 
 fn normalize_provider_id(raw: &str) -> &str {
     let lower = raw.trim().to_ascii_lowercase();
-    if lower.contains("claude") || lower.contains("anthropic") {
+    if lower == "rovo" {
+        "rovo"
+    } else if lower.contains("claude") || lower.contains("anthropic") {
         "anthropic"
     } else if lower.contains("codex") || lower.contains("openai") || lower.contains("gpt") {
         "openai"
@@ -628,6 +630,24 @@ fn normalize_provider_id(raw: &str) -> &str {
 mod tests {
     use super::*;
     use uuid::Uuid;
+
+    #[test]
+    fn rovo_can_be_a_routing_target_without_running_suggestion_commands() {
+        assert_eq!(normalize_provider_id(" Rovo "), "rovo");
+        let result = generate_rule_suggestions_streaming_with_binary(
+            "rovo",
+            None,
+            &["rovo".into()],
+            &[],
+            |_| {},
+        );
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("Unsupported provider")
+        );
+    }
 
     #[test]
     fn project_config_roundtrip() {

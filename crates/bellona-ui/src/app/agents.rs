@@ -276,7 +276,7 @@ fn coderabbit_args(args: &[String]) -> Vec<String> {
 }
 
 /// A command line split into words: spaces separate them, quotes keep them together.
-fn split_command(line: &str) -> Vec<String> {
+pub(crate) fn split_command(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;

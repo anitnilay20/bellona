@@ -319,6 +319,9 @@ impl OnboardingView {
     }
 
     fn suggest_rules_with_ai(&mut self, cx: &mut Context<Self>) {
+        if self.suggest_provider(cx) == "rovo" {
+            return;
+        }
         if self.suggesting_rules {
             self.open_output_terminal(cx);
             return;
@@ -515,6 +518,28 @@ impl OnboardingView {
                             self.suggest_agent_id.or_else(|| agents.first().map(|a| a.id));
                         let view_entity = cx.entity().clone();
                         let t = cx.theme();
+                        let available = self.suggest_provider(cx) != "rovo";
+                        let suggest_button = div()
+                            .id("ai-suggest-rules")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.muted_foreground)
+                            .when(!available, |el| el.child("Suggestions unavailable for Rovo"))
+                            .when(available, |el| {
+                                el.cursor_pointer()
+                                    .text_color(t.warning_foreground)
+                                    .child(IconName::Sparkles)
+                                    .child(if self.suggesting_rules { "Suggesting..." } else { "Suggest with AI" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.suggest_rules_with_ai(cx);
+                                        cx.notify();
+                                    }))
+                            });
 
                         h_flex()
                             .flex_wrap()
@@ -527,30 +552,7 @@ impl OnboardingView {
                                     .bg(t.secondary)
                                     .border_1()
                                     .border_color(t.border)
-                                    .child(
-                                        div()
-                                            .id("ai-suggest-rules")
-                                            .cursor_pointer()
-                                            .px(px(10.0))
-                                            .py(px(5.0))
-                                            .rounded_l(radius::PILL)
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(5.0))
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(t.warning_foreground)
-                                            .child(IconName::Sparkles)
-                                            .child(if self.suggesting_rules {
-                                                "Suggesting..."
-                                            } else {
-                                                "Suggest with AI"
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.suggest_rules_with_ai(cx);
-                                                cx.notify();
-                                            })),
-                                    )
+                                    .child(suggest_button.rounded_l(radius::PILL))
                                     .child(div().w(px(1.0)).h(px(14.0)).bg(t.border))
                                     .child(
                                         Popover::new("suggest-agent-popover")
@@ -623,31 +625,11 @@ impl OnboardingView {
                                     )
                                     .into_any_element()
                             } else {
-                                div()
-                                    .id("ai-suggest-rules")
-                                    .cursor_pointer()
-                                    .px(px(10.0))
-                                    .py(px(5.0))
+                                suggest_button
                                     .rounded(radius::PILL)
                                     .bg(t.secondary)
                                     .border_1()
                                     .border_color(t.border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(t.warning_foreground)
-                                    .child(IconName::Sparkles)
-                                    .child(if self.suggesting_rules {
-                                        "Suggesting..."
-                                    } else {
-                                        "Suggest with AI"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.suggest_rules_with_ai(cx);
-                                        cx.notify();
-                                    }))
                                     .into_any_element()
                             })
                             .children(available_suggestions.into_iter().map(|(idx, sug)| {
@@ -972,7 +954,11 @@ impl OnboardingView {
                         v_flex()
                             .gap(px(4.0))
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Name Your Units & Icons"))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(format!("Keep defaults or rename each tier, and optionally upload a .svg icon (restyled by {} to match Bellona).", provider_short(self.initial_provider)))),
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.initial_provider == "rovo" {
+                                "Rename each tier or upload an SVG icon. AI restyling is unavailable for Rovo.".to_string()
+                            } else {
+                                format!("Keep defaults or rename each tier, and optionally upload a .svg icon (restyled by {} to match Bellona).", provider_short(self.initial_provider))
+                            })),
                     )
                     .child(
                         v_flex()
@@ -1042,7 +1028,7 @@ impl OnboardingView {
                                                         this.pick_svg_for_role(idx, cx);
                                                     })),
                                             )
-                                            .when(svg_path.is_some(), |this| {
+                                            .when(svg_path.is_some() && self.initial_provider != "rovo", |this| {
                                                 let busy = self.svg_restyling[idx];
                                                 this.child(
                                                     div()

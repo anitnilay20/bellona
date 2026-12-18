@@ -30,7 +30,7 @@ impl ExtraCommands {
     /// The agent's configured commands, and the skills in its folders now.
     pub fn load(options: &AgentOptions) -> Self {
         let home = crate::env::home();
-        let dirs: Vec<PathBuf> = options
+        let mut dirs: Vec<PathBuf> = options
             .skill_dirs
             .iter()
             .map(|d| d.trim())
@@ -41,6 +41,13 @@ impl ExtraCommands {
                 None => Some(options.cwd.join(d)),
             })
             .collect();
+        if options.environment == crate::Environment::Local && options.cwd.is_absolute() {
+            // Explicit agent folders take precedence over the local project registry.
+            let project_skills = options.cwd.join(".bellona/skills");
+            if !dirs.contains(&project_skills) {
+                dirs.push(project_skills);
+            }
+        }
         Self {
             custom: options
                 .commands
@@ -126,6 +133,50 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn discovers_project_skills_in_local_chat() {
+        let root = std::env::temp_dir().join(format!("chat-registry-{}", std::process::id()));
+        let project = root.join(".bellona/skills/roadmap");
+        let custom = root.join("custom/roadmap");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&custom).unwrap();
+        fs::write(project.join("SKILL.md"), "Project instructions").unwrap();
+        fs::write(custom.join("SKILL.md"), "Agent instructions").unwrap();
+
+        let mut options = AgentOptions::new(&root);
+        let local = ExtraCommands::load(&options);
+        assert_eq!(local.skills().len(), 1);
+        assert!(
+            local
+                .expand("/roadmap", |_| false)
+                .unwrap()
+                .contains("Project instructions")
+        );
+        assert_eq!(local.expand("/roadmap", |_| true), None);
+
+        options.skill_dirs = vec!["custom".into()];
+        let configured = ExtraCommands::load(&options);
+        assert_eq!(configured.skills().len(), 1);
+        assert!(
+            configured
+                .expand("/roadmap", |_| false)
+                .unwrap()
+                .contains("Agent instructions")
+        );
+
+        options.skill_dirs.clear();
+        for environment in [
+            crate::Environment::Ssh {
+                host: "build".into(),
+            },
+            crate::Environment::Cloud,
+        ] {
+            options.environment = environment;
+            assert!(ExtraCommands::load(&options).skills().is_empty());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn expands_configured_commands_and_skills() {

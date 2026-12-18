@@ -14,7 +14,7 @@ pub struct RailButton {
     icon: AnyElement,
     active: bool,
     tooltip: Option<SharedString>,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::ClickHandler>,
 }
 
 impl RailButton {
@@ -38,7 +38,10 @@ impl RailButton {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -52,7 +55,11 @@ impl RenderOnce for RailButton {
         let active_bg = t.secondary;
         let border = t.border;
         let hover_bg = t.accent;
-        let fg = if self.active { t.foreground } else { t.muted_foreground };
+        let fg = if self.active {
+            t.foreground
+        } else {
+            t.muted_foreground
+        };
 
         div()
             .id(self.id)

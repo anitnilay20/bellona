@@ -118,17 +118,42 @@ pub fn agent_provider_key(agent: &AgentConnection) -> &'static str {
 #[derive(Clone, Copy)]
 struct ProviderInfo {
     id: &'static str,
+    #[allow(dead_code)]
     name: &'static str,
     short: &'static str,
 }
 
 const PROVIDERS: &[ProviderInfo] = &[
-    ProviderInfo { id: "anthropic", name: "Claude (Anthropic)", short: "Claude" },
-    ProviderInfo { id: "openai", name: "Codex / GPT (OpenAI)", short: "Codex" },
-    ProviderInfo { id: "antigravity", name: "Antigravity (agy)", short: "Antigravity" },
-    ProviderInfo { id: "gemini", name: "Gemini (Google)", short: "Gemini" },
-    ProviderInfo { id: "coderabbit", name: "CodeRabbit Cloud", short: "CodeRabbit" },
-    ProviderInfo { id: "ollama", name: "Ollama (Local)", short: "Ollama" },
+    ProviderInfo {
+        id: "anthropic",
+        name: "Claude (Anthropic)",
+        short: "Claude",
+    },
+    ProviderInfo {
+        id: "openai",
+        name: "Codex / GPT (OpenAI)",
+        short: "Codex",
+    },
+    ProviderInfo {
+        id: "antigravity",
+        name: "Antigravity (agy)",
+        short: "Antigravity",
+    },
+    ProviderInfo {
+        id: "gemini",
+        name: "Gemini (Google)",
+        short: "Gemini",
+    },
+    ProviderInfo {
+        id: "coderabbit",
+        name: "CodeRabbit Cloud",
+        short: "CodeRabbit",
+    },
+    ProviderInfo {
+        id: "ollama",
+        name: "Ollama (Local)",
+        short: "Ollama",
+    },
 ];
 
 fn provider_short(id: &str) -> &'static str {
@@ -210,9 +235,8 @@ impl OnboardingView {
             st.set_value(AI_DOMAIN_SCAN_PROMPT, window, cx);
             st
         });
-        let rule_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("e.g. UI-only tasks -> Claude")
-        });
+        let rule_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("e.g. UI-only tasks -> Claude"));
         let role_orch_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("Orchestrator");
             st.set_value("Orchestrator", window, cx);
@@ -335,12 +359,14 @@ impl OnboardingView {
             suggested_rules: vec![
                 RoutingRule {
                     tag: "UI & Layout".into(),
-                    instruction: "All UI-only tasks (components, styling, animations) -> Claude".into(),
+                    instruction: "All UI-only tasks (components, styling, animations) -> Claude"
+                        .into(),
                     provider: "anthropic".into(),
                 },
                 RoutingRule {
                     tag: "Architecture".into(),
-                    instruction: "Deep thinking, concurrency, state & merge-tree logic -> Codex".into(),
+                    instruction: "Deep thinking, concurrency, state & merge-tree logic -> Codex"
+                        .into(),
                     provider: "openai".into(),
                 },
                 RoutingRule {
@@ -509,6 +535,7 @@ impl OnboardingView {
         .detach();
     }
 
+    #[allow(dead_code)]
     fn toggle_connected(&mut self, id: &str) {
         if id == self.initial_provider && self.connected.iter().any(|p| p == id) {
             return;
@@ -550,17 +577,14 @@ impl OnboardingView {
         let prov = self.scan_provider(cx);
         let bin_override = self.scan_agent_binary(cx);
         let label = self.scan_agent_label(cx);
-        let cmd = build_ai_scan_command(
-            &path,
-            prov,
-            bin_override.as_deref(),
-            Some(&custom_prompt),
-        );
+        let cmd = build_ai_scan_command(&path, prov, bin_override.as_deref(), Some(&custom_prompt));
 
         let Some(term_view) = cx
             .try_global::<TerminalTaskSink>()
             .map(|s| s.0.clone())
-            .and_then(|cb| cx.update_global::<TerminalTaskSink, _>(|_, cx| cb(path.clone(), window, cx)))
+            .and_then(|cb| {
+                cx.update_global::<TerminalTaskSink, _>(|_, cx| cb(path.clone(), window, cx))
+            })
         else {
             self.scan_status = "Terminal unavailable; running manifest scan...".into();
             self.domains = discover_workspace_domains(&path);
@@ -615,9 +639,11 @@ impl OnboardingView {
 
             let _ = this.update(cx, |view, cx| {
                 view.scanning = false;
-                view.scan_status =
-                    format!("Scan complete ({via}) · {} domains discovered", domains.len())
-                        .into();
+                view.scan_status = format!(
+                    "Scan complete ({via}) · {} domains discovered",
+                    domains.len()
+                )
+                .into();
                 view.domains = domains;
                 cx.notify();
             });
@@ -692,7 +718,8 @@ impl OnboardingView {
             format!("── Restyle {} SVG ({}) ──", role_name, provider_short(prov)),
             cx,
         );
-        self.svg_restyle_note = Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
+        self.svg_restyle_note =
+            Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
 
         enum RestyleMsg {
             Line(String),
@@ -719,7 +746,9 @@ impl OnboardingView {
         cx.spawn(async move |this, cx| {
             let mut last_tick = Instant::now();
             loop {
-                cx.background_executor().timer(Duration::from_millis(50)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
                 let mut finished = false;
                 let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
                 if tick_elapsed {
@@ -743,12 +772,17 @@ impl OnboardingView {
                                             }
                                             view.svg_restyled[role_idx] = true;
                                             view.svg_restyle_note = Some(
-                                                format!("Restyled {role_name} SVG via {} ✓", provider_short(prov)).into(),
+                                                format!(
+                                                    "Restyled {role_name} SVG via {} ✓",
+                                                    provider_short(prov)
+                                                )
+                                                .into(),
                                             );
                                         }
                                         Err(e) => {
                                             view.push_terminal_line(format!("error: {e}"), cx);
-                                            view.svg_restyle_note = Some(format!("Restyle failed: {e}").into());
+                                            view.svg_restyle_note =
+                                                Some(format!("Restyle failed: {e}").into());
                                         }
                                     }
                                     finished = true;
@@ -825,7 +859,6 @@ impl OnboardingView {
             domains: self.domains.clone(),
         });
     }
-
 }
 
 fn copy_svg_to_dir(icons_dir: &std::path::Path, role_key: &str, src: &std::path::Path) -> PathBuf {

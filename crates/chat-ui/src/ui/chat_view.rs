@@ -103,6 +103,14 @@ pub enum ChatEvent {
     LocalServer(String),
 }
 
+/// An environment configured by the host app (e.g. Bellona Settings).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfiguredEnvironment {
+    pub label: String,
+    pub subtitle: Option<String>,
+    pub environment: Environment,
+}
+
 /// How to open a chat.
 #[derive(Clone, Debug)]
 pub struct ChatOptions {
@@ -130,6 +138,8 @@ pub struct ChatOptions {
     /// The folder picker below the message box. Off for a host that picks the project
     /// itself.
     pub project_picker: bool,
+    /// When `Some`, the environment picker only shows these host-configured environments.
+    pub configured_environments: Option<Vec<ConfiguredEnvironment>>,
 }
 
 impl ChatOptions {
@@ -146,6 +156,7 @@ impl ChatOptions {
             file_links: false,
             conversations: true,
             project_picker: true,
+            configured_environments: None,
         }
     }
 }
@@ -233,6 +244,7 @@ pub struct ChatView {
     pub(crate) mcp: Vec<McpServer>,
     pub(crate) recent_projects: Vec<PathBuf>,
     pub(crate) ssh_hosts: Vec<String>,
+    pub(crate) configured_environments: Option<Vec<ConfiguredEnvironment>>,
     /// Folders typed for SSH hosts this run, newest first.
     pub(crate) remote_folders: Vec<(String, String)>,
     /// The "folder on host" box, while it shows.
@@ -417,6 +429,7 @@ impl ChatView {
             mcp: Vec::new(),
             recent_projects: Vec::new(),
             ssh_hosts: Vec::new(),
+            configured_environments: options.configured_environments,
             remote_folders: Vec::new(),
             remote_folder: None,
             dictation_program: options.dictation.filter(|p| p.exists()),
@@ -1947,21 +1960,40 @@ impl ChatView {
 
     // Places: projects, environments, extra folders.
 
+    /// Updates the host-configured environments list shown in the environment picker.
+    pub fn set_configured_environments(
+        &mut self,
+        envs: Vec<ConfiguredEnvironment>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.configured_environments.as_ref() != Some(&envs) {
+            self.configured_environments = Some(envs);
+            cx.notify();
+        }
+    }
+
     /// Recent projects and SSH hosts, read off the main thread.
     fn refresh_places(&mut self, cx: &mut Context<Self>) {
         let claude = history::claude_dir_for(&self.template.env);
+        let load_ssh = self.configured_environments.is_none();
         cx.spawn(async move |this, cx| {
             let (projects, hosts) = cx
                 .background_spawn(async move {
                     (
                         history::recent_projects(claude, 12),
-                        crate::chat_core::environment::ssh_hosts(),
+                        if load_ssh {
+                            crate::chat_core::environment::ssh_hosts()
+                        } else {
+                            Vec::new()
+                        },
                     )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.recent_projects = projects;
-                this.ssh_hosts = hosts;
+                if load_ssh {
+                    this.ssh_hosts = hosts;
+                }
                 cx.notify();
             });
         })

@@ -12,20 +12,63 @@ pub type TabRef = Option<u64>;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     ListTabs,
-    NewTab { url: Option<String>, background: bool },
-    CloseTab { tab: TabRef },
-    SelectTab { tab: u64 },
+    NewTab {
+        url: Option<String>,
+        background: bool,
+    },
+    CloseTab {
+        tab: TabRef,
+    },
+    SelectTab {
+        tab: u64,
+    },
     /// `url` is an address, search text, or one of `back`, `forward`, `reload`.
-    Navigate { tab: TabRef, url: String },
-    ReadPage { tab: TabRef, max_chars: usize },
-    GetText { tab: TabRef, max_chars: usize },
-    Click { tab: TabRef, element: String },
-    Type { tab: TabRef, element: String, text: String, submit: bool, clear: bool },
-    PressKey { tab: TabRef, key: String, element: Option<String> },
-    Scroll { tab: TabRef, direction: ScrollDirection, amount: Option<f64>, element: Option<String> },
-    WaitFor { tab: TabRef, text: Option<String>, timeout_ms: u64 },
-    Screenshot { tab: TabRef },
-    Evaluate { tab: TabRef, script: String },
+    Navigate {
+        tab: TabRef,
+        url: String,
+    },
+    ReadPage {
+        tab: TabRef,
+        max_chars: usize,
+    },
+    GetText {
+        tab: TabRef,
+        max_chars: usize,
+    },
+    Click {
+        tab: TabRef,
+        element: String,
+    },
+    Type {
+        tab: TabRef,
+        element: String,
+        text: String,
+        submit: bool,
+        clear: bool,
+    },
+    PressKey {
+        tab: TabRef,
+        key: String,
+        element: Option<String>,
+    },
+    Scroll {
+        tab: TabRef,
+        direction: ScrollDirection,
+        amount: Option<f64>,
+        element: Option<String>,
+    },
+    WaitFor {
+        tab: TabRef,
+        text: Option<String>,
+        timeout_ms: u64,
+    },
+    Screenshot {
+        tab: TabRef,
+    },
+    Evaluate {
+        tab: TabRef,
+        script: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -76,7 +119,10 @@ const MAX_WAIT_MS: u64 = 30_000;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text(String),
-    Image { data_base64: String, mime_type: &'static str },
+    Image {
+        data_base64: String,
+        mime_type: &'static str,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,16 +133,28 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
-        Self { content: vec![Content::Text(text.into())], is_error: false }
+        Self {
+            content: vec![Content::Text(text.into())],
+            is_error: false,
+        }
     }
 
     pub fn error(text: impl Into<String>) -> Self {
-        Self { content: vec![Content::Text(text.into())], is_error: true }
+        Self {
+            content: vec![Content::Text(text.into())],
+            is_error: true,
+        }
     }
 
     pub fn image(data_base64: String, mime_type: &'static str, caption: impl Into<String>) -> Self {
         Self {
-            content: vec![Content::Image { data_base64, mime_type }, Content::Text(caption.into())],
+            content: vec![
+                Content::Image {
+                    data_base64,
+                    mime_type,
+                },
+                Content::Text(caption.into()),
+            ],
             is_error: false,
         }
     }
@@ -107,7 +165,10 @@ impl ToolOutput {
             .iter()
             .map(|c| match c {
                 Content::Text(text) => json!({ "type": "text", "text": text }),
-                Content::Image { data_base64, mime_type } => {
+                Content::Image {
+                    data_base64,
+                    mime_type,
+                } => {
                     json!({ "type": "image", "data": data_base64, "mimeType": mime_type })
                 }
             })
@@ -212,12 +273,20 @@ struct EvaluateArgs {
 }
 
 fn args<T: for<'de> Deserialize<'de>>(value: &Value) -> Result<T, String> {
-    let value = if value.is_null() { json!({}) } else { value.clone() };
+    let value = if value.is_null() {
+        json!({})
+    } else {
+        value.clone()
+    };
     serde_json::from_value(value).map_err(|err| format!("Invalid arguments: {err}"))
 }
 
 fn not_blank(value: String, what: &str) -> Result<String, String> {
-    if value.trim().is_empty() { Err(format!("`{what}` must not be empty")) } else { Ok(value) }
+    if value.trim().is_empty() {
+        Err(format!("`{what}` must not be empty"))
+    } else {
+        Ok(value)
+    }
 }
 
 /// Turns a `tools/call` name and arguments into a command.
@@ -230,25 +299,44 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
         }
         "new_tab" => {
             let a: NewTabArgs = args(arguments)?;
-            Command::NewTab { url: a.url.filter(|u| !u.trim().is_empty()), background: a.background }
+            Command::NewTab {
+                url: a.url.filter(|u| !u.trim().is_empty()),
+                background: a.background,
+            }
         }
-        "close_tab" => Command::CloseTab { tab: args::<TabArgs>(arguments)?.tab_id },
-        "select_tab" => Command::SelectTab { tab: args::<SelectTabArgs>(arguments)?.tab_id },
+        "close_tab" => Command::CloseTab {
+            tab: args::<TabArgs>(arguments)?.tab_id,
+        },
+        "select_tab" => Command::SelectTab {
+            tab: args::<SelectTabArgs>(arguments)?.tab_id,
+        },
         "navigate" => {
             let a: NavigateArgs = args(arguments)?;
-            Command::Navigate { tab: a.tab_id, url: not_blank(a.url, "url")? }
+            Command::Navigate {
+                tab: a.tab_id,
+                url: not_blank(a.url, "url")?,
+            }
         }
         "read_page" => {
             let a: ReadArgs = args(arguments)?;
-            Command::ReadPage { tab: a.tab_id, max_chars: max(a.max_chars) }
+            Command::ReadPage {
+                tab: a.tab_id,
+                max_chars: max(a.max_chars),
+            }
         }
         "get_text" => {
             let a: ReadArgs = args(arguments)?;
-            Command::GetText { tab: a.tab_id, max_chars: max(a.max_chars) }
+            Command::GetText {
+                tab: a.tab_id,
+                max_chars: max(a.max_chars),
+            }
         }
         "click" => {
             let a: ClickArgs = args(arguments)?;
-            Command::Click { tab: a.tab_id, element: not_blank(a.element, "ref")? }
+            Command::Click {
+                tab: a.tab_id,
+                element: not_blank(a.element, "ref")?,
+            }
         }
         "type" => {
             let a: TypeArgs = args(arguments)?;
@@ -262,7 +350,11 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
         }
         "press_key" => {
             let a: KeyArgs = args(arguments)?;
-            Command::PressKey { tab: a.tab_id, key: not_blank(a.key, "key")?, element: a.element }
+            Command::PressKey {
+                tab: a.tab_id,
+                key: not_blank(a.key, "key")?,
+                element: a.element,
+            }
         }
         "scroll" => {
             let a: ScrollArgs = args(arguments)?;
@@ -284,10 +376,15 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
                 timeout_ms: a.timeout_ms.unwrap_or(10_000).min(MAX_WAIT_MS),
             }
         }
-        "screenshot" => Command::Screenshot { tab: args::<TabArgs>(arguments)?.tab_id },
+        "screenshot" => Command::Screenshot {
+            tab: args::<TabArgs>(arguments)?.tab_id,
+        },
         "evaluate" => {
             let a: EvaluateArgs = args(arguments)?;
-            Command::Evaluate { tab: a.tab_id, script: not_blank(a.script, "script")? }
+            Command::Evaluate {
+                tab: a.tab_id,
+                script: not_blank(a.script, "script")?,
+            }
         }
         other => return Err(format!("Unknown tool: {other}")),
     })
@@ -303,7 +400,14 @@ fn element_ref() -> Value {
     json!({ "type": "string", "description": "Element reference from read_page, like \"e12\"." })
 }
 
-fn tool(name: &str, title: &str, description: &str, properties: Value, required: &[&str], read_only: bool) -> Value {
+fn tool(
+    name: &str,
+    title: &str,
+    description: &str,
+    properties: Value,
+    required: &[&str],
+    read_only: bool,
+) -> Value {
     json!({
         "name": name,
         "title": title,
@@ -425,8 +529,12 @@ mod tests {
             ("screenshot", json!(null)),
             ("evaluate", json!({ "script": "return 1" })),
         ];
-        let listed: Vec<String> =
-            list()["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let listed: Vec<String> = list()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect();
         assert_eq!(listed.len(), samples.len());
         for (name, arguments) in samples {
             assert!(listed.contains(&name.to_string()), "{name} not listed");
@@ -447,15 +555,28 @@ mod tests {
     fn applies_defaults_and_limits() {
         assert_eq!(
             parse("type", &json!({ "ref": "e1", "text": "x" })).unwrap(),
-            Command::Type { tab: None, element: "e1".into(), text: "x".into(), submit: false, clear: true }
+            Command::Type {
+                tab: None,
+                element: "e1".into(),
+                text: "x".into(),
+                submit: false,
+                clear: true
+            }
         );
         assert_eq!(
             parse("wait_for", &json!({ "timeout_ms": 999_999 })).unwrap(),
-            Command::WaitFor { tab: None, text: None, timeout_ms: MAX_WAIT_MS }
+            Command::WaitFor {
+                tab: None,
+                text: None,
+                timeout_ms: MAX_WAIT_MS
+            }
         );
         assert_eq!(
             parse("read_page", &json!({ "max_chars": 1, "tab_id": 2 })).unwrap(),
-            Command::ReadPage { tab: Some(2), max_chars: 500 }
+            Command::ReadPage {
+                tab: Some(2),
+                max_chars: 500
+            }
         );
     }
 }

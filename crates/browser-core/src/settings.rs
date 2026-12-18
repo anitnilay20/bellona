@@ -108,8 +108,13 @@ pub enum PasskeyProvider {
 }
 
 impl PasskeyProvider {
-    pub const ALL: [PasskeyProvider; 5] =
-        [Self::Auto, Self::Hybrid, Self::BuiltIn, Self::System, Self::Off];
+    pub const ALL: [PasskeyProvider; 5] = [
+        Self::Auto,
+        Self::Hybrid,
+        Self::BuiltIn,
+        Self::System,
+        Self::Off,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {

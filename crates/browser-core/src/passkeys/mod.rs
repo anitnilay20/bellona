@@ -40,7 +40,10 @@ pub struct WebAuthnError {
 
 impl WebAuthnError {
     fn new(name: &'static str, message: impl Into<String>) -> Self {
-        Self { name, message: message.into() }
+        Self {
+            name,
+            message: message.into(),
+        }
     }
 
     /// The user declined, timed out, or no credential was available. Deliberately vague,
@@ -148,7 +151,10 @@ pub struct PasskeyService {
 
 impl PasskeyService {
     pub fn new(store: Box<dyn CredentialStore>) -> Self {
-        Self { store, cache: RefCell::new(None) }
+        Self {
+            store,
+            cache: RefCell::new(None),
+        }
     }
 
     /// The Keychain on macOS, a private file elsewhere.
@@ -182,13 +188,19 @@ impl PasskeyService {
     pub fn list(&self) -> Result<Vec<PasskeySummary>, StoreError> {
         self.ensure_loaded()?;
         let cache = self.cache.borrow();
-        let mut list: Vec<PasskeySummary> = cache.as_deref().unwrap_or_default().iter().map(Into::into).collect();
+        let mut list: Vec<PasskeySummary> = cache
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(Into::into)
+            .collect();
         list.sort_by(|a, b| a.rp_id.cmp(&b.rp_id).then(a.user_name.cmp(&b.user_name)));
         Ok(list)
     }
 
     pub fn delete(&mut self, credential_id: &[u8]) -> Result<(), StoreError> {
-        self.passkeys()?.retain(|p| p.credential_id != credential_id);
+        self.passkeys()?
+            .retain(|p| p.credential_id != credential_id);
         self.persist()
     }
 
@@ -232,9 +244,15 @@ impl PasskeyService {
         }
 
         let passkeys = self.passkeys()?;
-        let excluded = options.exclude_credentials.iter().filter_map(|d| unb64(&d.id));
+        let excluded = options
+            .exclude_credentials
+            .iter()
+            .filter_map(|d| unb64(&d.id));
         for id in excluded {
-            if passkeys.iter().any(|p| p.rp_id == rp_id && p.credential_id == id) {
+            if passkeys
+                .iter()
+                .any(|p| p.rp_id == rp_id && p.credential_id == id)
+            {
                 return Err(WebAuthnError::new(
                     "InvalidStateError",
                     "A passkey for this account is already saved in this browser.",
@@ -278,8 +296,11 @@ impl PasskeyService {
         let cose = authenticator::cose_key(&public);
         let spki = authenticator::public_key_spki(&key.secret).map_err(WebAuthnError::unknown)?;
 
-        let client_data =
-            authenticator::client_data_json("webauthn.create", &ceremony.challenge, &ceremony.origin);
+        let client_data = authenticator::client_data_json(
+            "webauthn.create",
+            &ceremony.challenge,
+            &ceremony.origin,
+        );
         let auth_data = authenticator::authenticator_data(
             &ceremony.rp_id,
             user_verified,
@@ -368,7 +389,11 @@ impl PasskeyService {
         if ceremony.user_verification_required && !user_verified {
             return Err(WebAuthnError::not_allowed());
         }
-        if !ceremony.candidates.iter().any(|c| c.credential_id == credential_id) {
+        if !ceremony
+            .candidates
+            .iter()
+            .any(|c| c.credential_id == credential_id)
+        {
             return Err(WebAuthnError::not_allowed());
         }
         let passkeys = self.passkeys()?;

@@ -67,7 +67,10 @@ pub fn is_secure(url: &str) -> bool {
 pub fn display_host(url: &str) -> String {
     url::Url::parse(url)
         .ok()
-        .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+        .and_then(|u| {
+            u.host_str()
+                .map(|h| h.trim_start_matches("www.").to_string())
+        })
         .unwrap_or_else(|| url.to_string())
 }
 
@@ -82,7 +85,10 @@ mod tests {
     #[test]
     fn resolves_inputs() {
         assert_eq!(resolve("example.com").unwrap(), "https://example.com");
-        assert_eq!(resolve("localhost:3000/a").unwrap(), "http://localhost:3000/a");
+        assert_eq!(
+            resolve("localhost:3000/a").unwrap(),
+            "http://localhost:3000/a"
+        );
         assert_eq!(resolve("https://x.y/z").unwrap(), "https://x.y/z");
         assert_eq!(
             resolve("rust gpui").unwrap(),

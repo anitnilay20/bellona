@@ -61,7 +61,10 @@ pub enum ShellKind {
 
 impl ShellKind {
     pub fn from_program(program: &str) -> Self {
-        let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program);
+        let name = Path::new(program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(program);
         let name = name.trim_start_matches('-');
         if name.starts_with("zsh") {
             Self::Zsh
@@ -76,7 +79,9 @@ impl ShellKind {
     /// space keeps it out of history where the shell supports that.
     pub fn wrap(self, command: &str) -> String {
         let status = if self == Self::Fish { "$status" } else { "$?" };
-        format!(" printf '\\033]6973;start\\007'; {command}; printf '\\033]6973;done;%s\\007' {status}")
+        format!(
+            " printf '\\033]6973;start\\007'; {command}; printf '\\033]6973;done;%s\\007' {status}"
+        )
     }
 }
 
@@ -89,16 +94,23 @@ pub fn zsh_dir() -> Option<&'static Path> {
 
 fn write_zsh_dir() -> io::Result<PathBuf> {
     let uid = unsafe { libc::getuid() };
-    let dir = std::env::temp_dir().join(format!("gpui-terminal-{uid}")).join("zsh");
+    let dir = std::env::temp_dir()
+        .join(format!("gpui-terminal-{uid}"))
+        .join("zsh");
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
         // The temp directory may be shared: refuse a directory someone else made.
         for path in [dir.parent().unwrap(), &dir] {
             let meta = std::fs::symlink_metadata(path)?;
             if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o022 != 0 {
-                return Err(io::Error::other("the shell integration directory isn't private"));
+                return Err(io::Error::other(
+                    "the shell integration directory isn't private",
+                ));
             }
         }
     }
@@ -200,7 +212,9 @@ fn parse_mark(osc: &[u8]) -> Option<Mark> {
     } else if let Some(rest) = text.strip_prefix("6973;") {
         match rest {
             "start" => Some(Mark::WrapperStart),
-            _ => rest.strip_prefix("done").map(|code| Mark::WrapperEnd(exit(code.strip_prefix(';')))),
+            _ => rest
+                .strip_prefix("done")
+                .map(|code| Mark::WrapperEnd(exit(code.strip_prefix(';')))),
         }
     } else {
         None
@@ -292,16 +306,25 @@ mod tests {
     fn finds_marks_across_reads() {
         let mut scanner = MarkScanner::default();
         assert_eq!(scanner.scan(b"$ \x1b]133;"), vec![]);
-        assert_eq!(scanner.scan(b"C\x07out\n\x1b]133;D;1"), vec![(2, Mark::CommandStart)]);
-        assert_eq!(scanner.scan(b"7\x1b\\\x1b]133;A\x07"), vec![(3, Mark::CommandEnd(Some(17))), (11, Mark::Prompt)]);
-        assert_eq!(scanner.scan(b"\x1b]6973;start\x07x\x1b]6973;done;0\x07"), vec![
-            (13, Mark::WrapperStart),
-            (28, Mark::WrapperEnd(Some(0)))
-        ]);
+        assert_eq!(
+            scanner.scan(b"C\x07out\n\x1b]133;D;1"),
+            vec![(2, Mark::CommandStart)]
+        );
+        assert_eq!(
+            scanner.scan(b"7\x1b\\\x1b]133;A\x07"),
+            vec![(3, Mark::CommandEnd(Some(17))), (11, Mark::Prompt)]
+        );
+        assert_eq!(
+            scanner.scan(b"\x1b]6973;start\x07x\x1b]6973;done;0\x07"),
+            vec![(13, Mark::WrapperStart), (28, Mark::WrapperEnd(Some(0)))]
+        );
         // Other OSC strings (titles) aren't marks, however long.
         let title = format!("\x1b]0;{}\x07", "t".repeat(200));
         assert_eq!(scanner.scan(title.as_bytes()), vec![]);
-        assert_eq!(scanner.scan(b"\x1b]133;D\x07"), vec![(8, Mark::CommandEnd(None))]);
+        assert_eq!(
+            scanner.scan(b"\x1b]133;D\x07"),
+            vec![(8, Mark::CommandEnd(None))]
+        );
     }
 
     #[test]
@@ -314,7 +337,10 @@ mod tests {
     fn shell_kinds() {
         assert_eq!(ShellKind::from_program("/bin/zsh"), ShellKind::Zsh);
         assert_eq!(ShellKind::from_program("-zsh"), ShellKind::Zsh);
-        assert_eq!(ShellKind::from_program("/opt/homebrew/bin/fish"), ShellKind::Fish);
+        assert_eq!(
+            ShellKind::from_program("/opt/homebrew/bin/fish"),
+            ShellKind::Fish
+        );
         assert_eq!(ShellKind::from_program("bash"), ShellKind::Posix);
         assert!(ShellKind::Fish.wrap("ls").ends_with("$status"));
     }

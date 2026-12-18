@@ -22,7 +22,10 @@ pub enum ImportError {
 
 impl ImportError {
     pub(crate) fn invalid(path: &Path, message: impl ToString) -> Self {
-        Self::Invalid { path: path.to_path_buf(), message: message.to_string() }
+        Self::Invalid {
+            path: path.to_path_buf(),
+            message: message.to_string(),
+        }
     }
 
     pub(crate) fn io(path: &Path, err: std::io::Error) -> Self {
@@ -85,5 +88,9 @@ pub struct ImportSelection {
 }
 
 impl ImportSelection {
-    pub const ALL: Self = Self { bookmarks: true, history: true, cookies: true };
+    pub const ALL: Self = Self {
+        bookmarks: true,
+        history: true,
+        cookies: true,
+    };
 }

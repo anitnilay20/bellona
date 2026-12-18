@@ -586,12 +586,10 @@ pub fn run_provider_cli_in_dir_streaming_with_binary(
         }
     }
     let final_out = if is_claude_stream {
-        claude_result.unwrap_or_else(|| {
-            if !claude_text_acc.is_empty() {
-                claude_text_acc
-            } else {
-                raw_out
-            }
+        claude_result.unwrap_or(if !claude_text_acc.is_empty() {
+            claude_text_acc
+        } else {
+            raw_out
         })
     } else {
         raw_out

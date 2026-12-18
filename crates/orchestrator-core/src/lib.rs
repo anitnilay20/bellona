@@ -31,6 +31,7 @@ pub struct ProjectSnapshot {
     pub worktrees: Vec<WorktreeInfo>,
     pub contracts: Vec<DependencyContractRecord>,
     pub sandbox_denials: Vec<SandboxDenialRecord>,
+    pub active_domains: Vec<String>,
 }
 
 impl ProjectSnapshot {
@@ -44,6 +45,7 @@ impl ProjectSnapshot {
             worktrees: Vec::new(),
             contracts: Vec::new(),
             sandbox_denials: Vec::new(),
+            active_domains: Vec::new(),
         }
     }
 
@@ -81,15 +83,19 @@ impl ProjectSnapshot {
             .list_worktrees()
             .unwrap_or_default();
         let db_path = cwd.join(".bellona").join("bellona.db");
-        let (contracts, sandbox_denials) = if db_path.is_file()
+        let (contracts, sandbox_denials, active_domains) = if db_path.is_file()
             && let Ok(store) = StateStore::open(&db_path)
         {
+            let active = store
+                .list_active_worker_coordinators("epic-cow-worktrees")
+                .unwrap_or_default();
             (
                 store.list_dependency_contracts().unwrap_or_default(),
                 store.list_open_sandbox_denials().unwrap_or_default(),
+                active,
             )
         } else {
-            (Vec::new(), Vec::new())
+            (Vec::new(), Vec::new(), Vec::new())
         };
 
         Self {
@@ -101,6 +107,7 @@ impl ProjectSnapshot {
             worktrees,
             contracts,
             sandbox_denials,
+            active_domains,
         }
     }
 }
@@ -160,7 +167,8 @@ pub fn set_contract_approval(
     contract_id: &str,
     approved: bool,
 ) -> std::result::Result<(), String> {
-    let store = StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
+    let store =
+        StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
     let status = if approved { "approved" } else { "rejected" };
     store
         .set_dependency_contract_status(contract_id, status, None)
@@ -173,9 +181,16 @@ pub fn approve_temp_lease(
     worker_id: &str,
     path_pattern: &str,
 ) -> std::result::Result<String, String> {
-    let store = StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
-    grant_temporary_lease(&store, "epic-cow-worktrees", denial_id, worker_id, path_pattern)
-        .map_err(|e| e.to_string())
+    let store =
+        StateStore::open(cwd.join(".bellona").join("bellona.db")).map_err(|e| e.to_string())?;
+    grant_temporary_lease(
+        &store,
+        "epic-cow-worktrees",
+        denial_id,
+        worker_id,
+        path_pattern,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,7 +269,13 @@ pub fn write_artifact(cwd: &Path, filename: &str, content: &str) -> std::io::Res
     std::fs::create_dir_all(&dir)?;
     let safe_name: String = filename
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let path = dir.join(safe_name);
     std::fs::write(&path, content)?;
@@ -270,11 +291,7 @@ fn read_artifact_file(cwd: &Path, path: &Path) -> Option<ArtifactItem> {
         _ => return None,
     };
     let content = std::fs::read_to_string(path).ok()?;
-    let rel_path = path
-        .strip_prefix(cwd)
-        .unwrap_or(path)
-        .display()
-        .to_string();
+    let rel_path = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
     let title = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -360,7 +377,12 @@ pub fn parse_mermaid_graph(source: &str) -> MermaidGraph {
                 break;
             }
         }
-        if !matched && !line.contains('{') && !line.contains('}') && !line.starts_with("subgraph") && line != "end" {
+        if !matched
+            && !line.contains('{')
+            && !line.contains('}')
+            && !line.starts_with("subgraph")
+            && line != "end"
+        {
             let node = clean_mermaid_node(line);
             if !node.is_empty() {
                 push_node(node);
@@ -373,10 +395,18 @@ pub fn parse_mermaid_graph(source: &str) -> MermaidGraph {
 fn clean_mermaid_node(raw: &str) -> String {
     let s = raw.trim().trim_end_matches(';').trim();
     if let Some((_, inner)) = s.split_once('[') {
-        return inner.trim_end_matches(']').trim_matches('"').trim().to_string();
+        return inner
+            .trim_end_matches(']')
+            .trim_matches('"')
+            .trim()
+            .to_string();
     }
     if let Some((_, inner)) = s.split_once('(') {
-        return inner.trim_end_matches(')').trim_matches('"').trim().to_string();
+        return inner
+            .trim_end_matches(')')
+            .trim_matches('"')
+            .trim()
+            .to_string();
     }
     s.trim_matches('"').trim().to_string()
 }
@@ -423,7 +453,8 @@ mod tests {
 
     #[test]
     fn extracts_and_parses_mermaid_graph() {
-        let md = "# Plan\n```mermaid\nflowchart TD\n  A[Orchestrator] -->|assigns| B[Worker]\n```\n";
+        let md =
+            "# Plan\n```mermaid\nflowchart TD\n  A[Orchestrator] -->|assigns| B[Worker]\n```\n";
         let blocks = extract_mermaid_blocks(md);
         assert_eq!(blocks.len(), 1);
         let graph = parse_mermaid_graph(&blocks[0]);

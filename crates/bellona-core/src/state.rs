@@ -57,10 +57,10 @@ pub struct StateStore {
 
 impl StateStore {
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self> {
-        if let Some(parent) = db_path.as_ref().parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = db_path.as_ref().parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(db_path)?;
         Self::init_conn(conn)
@@ -243,7 +243,12 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn update_worker_status(&self, task_id: &str, status: &str, is_conflict: bool) -> Result<()> {
+    pub fn update_worker_status(
+        &self,
+        task_id: &str,
+        status: &str,
+        is_conflict: bool,
+    ) -> Result<()> {
         self.conn.lock().unwrap().execute(
             "UPDATE workers SET status = ?2, is_conflict = ?3, updated_at = CURRENT_TIMESTAMP WHERE task_id = ?1",
             params![task_id, status, is_conflict as i64],
@@ -270,6 +275,7 @@ impl StateStore {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn record_token_usage(
         &self,
         epic_id: &str,
@@ -328,6 +334,18 @@ impl StateStore {
             |r| r.get(0),
         )?;
         Ok(c.max(0) as usize)
+    }
+
+    pub fn list_active_worker_coordinators(&self, epic_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT coordinator_id FROM workers
+             WHERE epic_id = ?1 AND status IN ('queued', 'running', 'waiting_approval', 'conflict_detected')",
+        )?;
+        let rows = stmt
+            .query_map(params![epic_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn record_path_lease(
@@ -529,10 +547,20 @@ mod tests {
     fn sqlite_wal_epic_worker_and_ledger_roundtrip() {
         let store = StateStore::open_in_memory().unwrap();
         store
-            .upsert_epic("epic-1", "CoW Worktrees", "bellona/epic/cow-worktrees", "running")
+            .upsert_epic(
+                "epic-1",
+                "CoW Worktrees",
+                "bellona/epic/cow-worktrees",
+                "running",
+            )
             .unwrap();
         store
-            .upsert_coordinator("coord-core", "epic-1", "Core Engine", "crates/bellona-core/**")
+            .upsert_coordinator(
+                "coord-core",
+                "epic-1",
+                "Core Engine",
+                "crates/bellona-core/**",
+            )
             .unwrap();
         store
             .upsert_worker(&WorkerRecord {

@@ -45,16 +45,28 @@ fn json_of(cred: &PublicKeyCredentialJson) -> serde_json::Value {
 }
 
 fn field(v: &serde_json::Value, path: &str) -> Vec<u8> {
-    let s = v.pointer(path).and_then(|s| s.as_str()).unwrap_or_else(|| panic!("missing {path}"));
+    let s = v
+        .pointer(path)
+        .and_then(|s| s.as_str())
+        .unwrap_or_else(|| panic!("missing {path}"));
     unb64(s).unwrap()
 }
 
 fn map_get<'a>(map: &'a Value, key: &Value) -> &'a Value {
-    map.as_map().unwrap().iter().find(|(k, _)| k == key).map(|(_, v)| v).unwrap()
+    map.as_map()
+        .unwrap()
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v)
+        .unwrap()
 }
 
 /// Verifies a registration as a relying party would; returns (credential id, public key).
-fn verify_registration(cred: &serde_json::Value, rp_id: &str, origin: &str) -> (Vec<u8>, VerifyingKey) {
+fn verify_registration(
+    cred: &serde_json::Value,
+    rp_id: &str,
+    origin: &str,
+) -> (Vec<u8>, VerifyingKey) {
     let client_data: serde_json::Value =
         serde_json::from_slice(&field(cred, "/response/clientDataJSON")).unwrap();
     assert_eq!(client_data["type"], "webauthn.create");
@@ -62,12 +74,22 @@ fn verify_registration(cred: &serde_json::Value, rp_id: &str, origin: &str) -> (
     assert_eq!(client_data["origin"], origin);
     assert_eq!(client_data["crossOrigin"], false);
 
-    let att: Value = ciborium::from_reader(&field(cred, "/response/attestationObject")[..]).unwrap();
-    assert_eq!(map_get(&att, &Value::Text("fmt".into())), &Value::Text("none".into()));
-    let auth_data = map_get(&att, &Value::Text("authData".into())).as_bytes().unwrap().clone();
+    let att: Value =
+        ciborium::from_reader(&field(cred, "/response/attestationObject")[..]).unwrap();
+    assert_eq!(
+        map_get(&att, &Value::Text("fmt".into())),
+        &Value::Text("none".into())
+    );
+    let auth_data = map_get(&att, &Value::Text("authData".into()))
+        .as_bytes()
+        .unwrap()
+        .clone();
     assert_eq!(auth_data, field(cred, "/response/authenticatorData"));
 
-    assert_eq!(&auth_data[..32], Sha256::digest(rp_id.as_bytes()).as_slice());
+    assert_eq!(
+        &auth_data[..32],
+        Sha256::digest(rp_id.as_bytes()).as_slice()
+    );
     let flags = auth_data[32];
     assert_eq!(flags & 0x01, 0x01, "user present");
     assert_eq!(flags & 0x40, 0x40, "attested credential data");
@@ -95,20 +117,26 @@ fn verify_assertion(cred: &serde_json::Value, rp_id: &str, origin: &str, key: &V
     assert_eq!(client_data["type"], "webauthn.get");
     assert_eq!(client_data["origin"], origin);
     let auth_data = field(cred, "/response/authenticatorData");
-    assert_eq!(&auth_data[..32], Sha256::digest(rp_id.as_bytes()).as_slice());
+    assert_eq!(
+        &auth_data[..32],
+        Sha256::digest(rp_id.as_bytes()).as_slice()
+    );
     assert_eq!(auth_data.len(), 37, "no attested data in assertions");
 
     let mut signed = auth_data.clone();
     signed.extend_from_slice(&Sha256::digest(&client_data_bytes));
     let signature = Signature::from_der(&field(cred, "/response/signature")).unwrap();
-    key.verify(&signed, &signature).expect("assertion signature verifies");
+    key.verify(&signed, &signature)
+        .expect("assertion signature verifies");
     auth_data[32]
 }
 
 #[test]
 fn register_then_sign_in() {
     let mut svc = service();
-    let ceremony = svc.begin_create(PAGE, &creation(Some("example.com"), b"user-1")).unwrap();
+    let ceremony = svc
+        .begin_create(PAGE, &creation(Some("example.com"), b"user-1"))
+        .unwrap();
     assert_eq!(ceremony.rp_id, "example.com");
     assert_eq!(ceremony.origin, "https://login.example.com");
     assert!(!ceremony.replaces_existing);
@@ -116,12 +144,21 @@ fn register_then_sign_in() {
     let reg = json_of(&svc.finish_create(ceremony, false).unwrap());
     assert_eq!(reg["clientExtensionResults"]["credProps"]["rk"], true);
     assert_eq!(reg["type"], "public-key");
-    let (credential_id, key) = verify_registration(&reg, "example.com", "https://login.example.com");
+    let (credential_id, key) =
+        verify_registration(&reg, "example.com", "https://login.example.com");
 
     // A sibling subdomain of the same site can sign in with an RP ID of example.com.
-    let get = svc.begin_get("https://www.example.com/", &request(Some("example.com"), &[])).unwrap();
+    let get = svc
+        .begin_get(
+            "https://www.example.com/",
+            &request(Some("example.com"), &[]),
+        )
+        .unwrap();
     assert_eq!(get.candidates.len(), 1);
-    assert_eq!(get.candidates[0].account_label(), "Alice (alice@example.com)");
+    assert_eq!(
+        get.candidates[0].account_label(),
+        "Alice (alice@example.com)"
+    );
     let assertion = json_of(&svc.finish_get(get, &credential_id, true).unwrap());
     let flags = verify_assertion(&assertion, "example.com", "https://www.example.com", &key);
     assert_eq!(flags & 0x05, 0x05, "user present and verified");
@@ -132,19 +169,27 @@ fn register_then_sign_in() {
 #[test]
 fn other_sites_cannot_see_or_use_passkeys() {
     let mut svc = service();
-    let c = svc.begin_create(PAGE, &creation(Some("example.com"), b"u")).unwrap();
+    let c = svc
+        .begin_create(PAGE, &creation(Some("example.com"), b"u"))
+        .unwrap();
     let reg = json_of(&svc.finish_create(c, true).unwrap());
     let id = field(&reg, "/rawId");
 
     // Different site: no candidates, and claiming the RP ID is a SecurityError.
-    let get = svc.begin_get("https://evil.test/", &request(None, &[])).unwrap();
+    let get = svc
+        .begin_get("https://evil.test/", &request(None, &[]))
+        .unwrap();
     assert!(get.candidates.is_empty());
     assert!(svc.finish_get(get, &id, true).is_err());
-    let err = svc.begin_get("https://evil.test/", &request(Some("example.com"), &[])).unwrap_err();
+    let err = svc
+        .begin_get("https://evil.test/", &request(Some("example.com"), &[]))
+        .unwrap_err();
     assert_eq!(err.name, "SecurityError");
 
     // Insecure page.
-    let err = svc.begin_get("http://example.com/", &request(None, &[])).unwrap_err();
+    let err = svc
+        .begin_get("http://example.com/", &request(None, &[]))
+        .unwrap_err();
     assert_eq!(err.name, "SecurityError");
 }
 
@@ -155,22 +200,35 @@ fn user_verification_required_is_enforced() {
     opts.authenticator_selection.user_verification = Some("required".into());
     let c = svc.begin_create(PAGE, &opts).unwrap();
     assert!(c.user_verification_required);
-    assert_eq!(svc.finish_create(c, false).unwrap_err().name, "NotAllowedError");
+    assert_eq!(
+        svc.finish_create(c, false).unwrap_err().name,
+        "NotAllowedError"
+    );
     assert!(svc.list().unwrap().is_empty());
 }
 
 #[test]
 fn exclude_list_and_replacement() {
     let mut svc = service();
-    let c = svc.begin_create(PAGE, &creation(None, b"same-user")).unwrap();
+    let c = svc
+        .begin_create(PAGE, &creation(None, b"same-user"))
+        .unwrap();
     let first = field(&json_of(&svc.finish_create(c, true).unwrap()), "/rawId");
 
     let mut opts = creation(None, b"same-user");
-    opts.exclude_credentials = vec![CredentialDescriptor { kind: "public-key".into(), id: b64(&first) }];
-    assert_eq!(svc.begin_create(PAGE, &opts).unwrap_err().name, "InvalidStateError");
+    opts.exclude_credentials = vec![CredentialDescriptor {
+        kind: "public-key".into(),
+        id: b64(&first),
+    }];
+    assert_eq!(
+        svc.begin_create(PAGE, &opts).unwrap_err().name,
+        "InvalidStateError"
+    );
 
     // Without the exclude list, the account's passkey is replaced, not duplicated.
-    let c = svc.begin_create(PAGE, &creation(None, b"same-user")).unwrap();
+    let c = svc
+        .begin_create(PAGE, &creation(None, b"same-user"))
+        .unwrap();
     assert!(c.replaces_existing);
     let second = field(&json_of(&svc.finish_create(c, true).unwrap()), "/rawId");
     let list = svc.list().unwrap();
@@ -188,8 +246,14 @@ fn exclude_list_and_replacement() {
 fn rejects_bad_options() {
     let mut svc = service();
     let mut opts = creation(None, b"u");
-    opts.pub_key_cred_params = vec![CredentialParameter { kind: "public-key".into(), alg: -257 }];
-    assert_eq!(svc.begin_create(PAGE, &opts).unwrap_err().name, "NotSupportedError");
+    opts.pub_key_cred_params = vec![CredentialParameter {
+        kind: "public-key".into(),
+        alg: -257,
+    }];
+    assert_eq!(
+        svc.begin_create(PAGE, &opts).unwrap_err().name,
+        "NotSupportedError"
+    );
 
     let mut opts = creation(None, &[0u8; 65]);
     assert_eq!(svc.begin_create(PAGE, &opts).unwrap_err().name, "TypeError");

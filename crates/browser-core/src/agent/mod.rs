@@ -96,6 +96,9 @@ mod tests {
         assert!(cmd.contains("http://127.0.0.1:9000/mcp"));
         assert!(cmd.contains("Bearer abc"));
         let config: serde_json::Value = serde_json::from_str(&json_config(9000, "abc")).unwrap();
-        assert_eq!(config["mcpServers"][SERVER_NAME]["url"], "http://127.0.0.1:9000/mcp");
+        assert_eq!(
+            config["mcpServers"][SERVER_NAME]["url"],
+            "http://127.0.0.1:9000/mcp"
+        );
     }
 }

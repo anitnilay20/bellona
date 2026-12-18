@@ -10,7 +10,10 @@ use crate::ui::{
 };
 
 impl BrowserWindow {
-    pub(in crate::ui) fn render_link_preview(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(in crate::ui) fn render_link_preview(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let link = self.hovered_link.clone()?;
         let colors = IslandColors::get(cx);
         Some(

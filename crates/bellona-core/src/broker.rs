@@ -6,7 +6,9 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-use crate::backends::{CodeRabbitBackend, LocalCliBackend, WorkerBackend, WorkerEvent, WorkerTaskSpec};
+use crate::backends::{
+    CodeRabbitBackend, LocalCliBackend, WorkerBackend, WorkerEvent, WorkerTaskSpec,
+};
 use crate::discovery::{DiscoveredDomain, discover_workspace_domains};
 use crate::hierarchy::{Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 use crate::mcp::{McpServer, McpSocketHandle};
@@ -76,7 +78,12 @@ impl CoreEngine {
 
         let epic_id = "epic-cow-worktrees".to_string();
         let epic_branch = "bellona/epic/cow-worktrees".to_string();
-        store.upsert_epic(&epic_id, "CoW Worktree & Orchestrator", &epic_branch, "running")?;
+        store.upsert_epic(
+            &epic_id,
+            "CoW Worktree & Orchestrator",
+            &epic_branch,
+            "running",
+        )?;
 
         for d in &domains {
             store.upsert_coordinator(&d.id, &epic_id, &d.name, &d.glob_scope)?;
@@ -172,12 +179,14 @@ impl CoreEngine {
 
     pub fn approve_worker(&self, task_id: &str) -> Result<()> {
         let cid = Uuid::new_v4().to_string();
-        self.store.update_worker_status(task_id, "approved", false)?;
+        self.store
+            .update_worker_status(task_id, "approved", false)?;
         self.store.record_event(
             &self.active_epic_id,
             &cid,
             "WorkerApproved",
-            &serde_json::json!({ "task_id": task_id, "epic_branch": self.active_epic_branch }).to_string(),
+            &serde_json::json!({ "task_id": task_id, "epic_branch": self.active_epic_branch })
+                .to_string(),
         )?;
         if let Ok(uuid) = Uuid::parse_str(task_id) {
             self.bus.publish(HierarchyEvent::WorkerStatusChanged {
@@ -557,7 +566,10 @@ mod tests {
 
         let ok_o = ok_outcome.expect("expected passing worker");
         assert!(ok_o.passed);
-        assert!(ok_o.changed_files.contains(&"crates/core/lib.rs".to_string()));
+        assert!(
+            ok_o.changed_files
+                .contains(&"crates/core/lib.rs".to_string())
+        );
 
         let vio_o = vio_outcome.expect("expected glob violation worker");
         assert!(!vio_o.passed);
@@ -651,7 +663,10 @@ mod tests {
             .await
             .unwrap();
         assert!(!m2.merged);
-        assert!(m2.conflicting_files.contains(&"crates/core/lib.rs".to_string()));
+        assert!(
+            m2.conflicting_files
+                .contains(&"crates/core/lib.rs".to_string())
+        );
 
         let _ = WorktreeManager::new(&repo).remove_worktree(&r2.domain, r2.task_id);
         let _ = std::fs::remove_dir_all(&repo);

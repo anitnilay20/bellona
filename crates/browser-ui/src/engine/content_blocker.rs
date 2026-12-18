@@ -24,13 +24,15 @@ mod macos {
 
     fn store() -> Result<Retained<WKContentRuleListStore>, String> {
         let mtm = MainThreadMarker::new().ok_or("content blocking must run on the main thread")?;
-        unsafe { WKContentRuleListStore::defaultStore(mtm) }.ok_or_else(|| "WebKit has no content rule list store".into())
+        unsafe { WKContentRuleListStore::defaultStore(mtm) }
+            .ok_or_else(|| "WebKit has no content rule list store".into())
     }
 
     type Reply = Result<Option<CompiledList>, String>;
+    type ReplyBlock = RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>;
 
     /// Wraps a WebKit `(WKContentRuleList?, NSError?)` completion handler in a future.
-    fn reply_block() -> (RcBlock<dyn Fn(*mut WKContentRuleList, *mut NSError)>, oneshot::Receiver<Reply>) {
+    fn reply_block() -> (ReplyBlock, oneshot::Receiver<Reply>) {
         let (tx, rx) = oneshot::channel();
         let tx = RefCell::new(Some(tx));
         let block = RcBlock::new(move |list: *mut WKContentRuleList, error: *mut NSError| {
@@ -52,7 +54,10 @@ mod macos {
         let store = store().ok()?;
         let (block, rx) = reply_block();
         unsafe {
-            store.lookUpContentRuleListForIdentifier_completionHandler(Some(&NSString::from_str(identifier)), Some(&block))
+            store.lookUpContentRuleListForIdentifier_completionHandler(
+                Some(&NSString::from_str(identifier)),
+                Some(&block),
+            )
         };
         rx.await.ok()?.ok().flatten()
     }
@@ -67,7 +72,9 @@ mod macos {
                 Some(&block),
             )
         };
-        rx.await.map_err(|_| "WebKit dropped the request".to_string())?.and_then(|l| l.ok_or_else(|| "WebKit returned no list".into()))
+        rx.await
+            .map_err(|_| "WebKit dropped the request".to_string())?
+            .and_then(|l| l.ok_or_else(|| "WebKit returned no list".into()))
     }
 
     /// Returns the compiled list and whether element hiding had to be dropped.
@@ -82,8 +89,13 @@ mod macos {
         match compile_json(&set.identifier, &set.json).await {
             Ok(list) => Ok((list, false)),
             Err(err) => {
-                eprintln!("{} rules rejected ({err}); retrying without element hiding", set.name);
-                compile_json(&fallback_id, &set.fallback_json).await.map(|l| (l, true))
+                eprintln!(
+                    "{} rules rejected ({err}); retrying without element hiding",
+                    set.name
+                );
+                compile_json(&fallback_id, &set.fallback_json)
+                    .await
+                    .map(|l| (l, true))
             }
         }
     }
@@ -104,13 +116,22 @@ mod macos {
         let Ok(store) = store() else { return };
         let store_for_block = store.clone();
         let block = RcBlock::new(move |ids: *mut NSArray<NSString>| {
-            let Some(ids) = (unsafe { Retained::retain(ids) }) else { return };
+            let Some(ids) = (unsafe { Retained::retain(ids) }) else {
+                return;
+            };
             for id in ids.iter() {
                 let id_str = id.to_string();
                 let ours = id_str.starts_with(browser_core::adblock::IDENTIFIER_PREFIX);
-                let kept = keep.iter().any(|k| id_str == *k || id_str == format!("{k}-net"));
+                let kept = keep
+                    .iter()
+                    .any(|k| id_str == *k || id_str == format!("{k}-net"));
                 if ours && !kept {
-                    unsafe { store_for_block.removeContentRuleListForIdentifier_completionHandler(Some(&id), Some(&RcBlock::new(|_: *mut NSError| {}))) };
+                    unsafe {
+                        store_for_block.removeContentRuleListForIdentifier_completionHandler(
+                            Some(&id),
+                            Some(&RcBlock::new(|_: *mut NSError| {})),
+                        )
+                    };
                 }
             }
         });

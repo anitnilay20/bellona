@@ -6,9 +6,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use orchestrator_core::{
-    ArtifactItem, ArtifactKind, extract_mermaid_blocks, parse_mermaid_graph,
-};
+use orchestrator_core::{ArtifactItem, ArtifactKind, extract_mermaid_blocks, parse_mermaid_graph};
 
 use crate::{OrchestratorEvent, OrchestratorView};
 
@@ -167,19 +165,22 @@ fn render_artifact_body(
                 .truncate()
                 .child(item.rel_path.clone()),
         )
-        .when(matches!(item.kind, ArtifactKind::Html | ArtifactKind::Mermaid), |row| {
-            let p = abs_path.clone();
-            row.child(
-                Button::new("artifact-open-browser")
-                    .small()
-                    .outline()
-                    .icon(IconName::Globe)
-                    .label("Preview in Browser")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(OrchestratorEvent::OpenArtifactInBrowser(p.clone()));
-                    })),
-            )
-        });
+        .when(
+            matches!(item.kind, ArtifactKind::Html | ArtifactKind::Mermaid),
+            |row| {
+                let p = abs_path.clone();
+                row.child(
+                    Button::new("artifact-open-browser")
+                        .small()
+                        .outline()
+                        .icon(IconName::Globe)
+                        .label("Preview in Browser")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(OrchestratorEvent::OpenArtifactInBrowser(p.clone()));
+                        })),
+                )
+            },
+        );
 
     match item.kind {
         ArtifactKind::Markdown => {
@@ -261,61 +262,56 @@ fn render_mermaid_card<T: Into<ElementId>>(
     };
 
     div().id(id).child(
-        SquircleCard::new()
-            .padding(px(12.0))
-            .child(
-                v_flex()
-                    .gap(px(8.0))
-                    .child(
+        SquircleCard::new().padding(px(12.0)).child(
+            v_flex()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.primary)
+                        .child(title),
+                )
+                .when(!graph.edges.is_empty(), |col| {
+                    col.children(graph.edges.into_iter().map(|edge| {
+                        h_flex()
+                            .gap(px(6.0))
+                            .items_center()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(radius::PILL)
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .child(edge.from),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                match edge.label {
+                                    Some(lbl) => format!("— {lbl} →"),
+                                    None => "→".to_string(),
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(radius::PILL)
+                                    .bg(theme.secondary)
+                                    .text_xs()
+                                    .child(edge.to),
+                            )
+                    }))
+                })
+                .when(graph.nodes.is_empty(), |col| {
+                    col.child(
                         div()
                             .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.primary)
-                            .child(title),
+                            .text_color(theme.muted_foreground)
+                            .child(source.to_string()),
                     )
-                    .when(!graph.edges.is_empty(), |col| {
-                        col.children(graph.edges.into_iter().map(|edge| {
-                            h_flex()
-                                .gap(px(6.0))
-                                .items_center()
-                                .flex_wrap()
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(radius::PILL)
-                                        .bg(theme.secondary)
-                                        .text_xs()
-                                        .child(edge.from),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(match edge.label {
-                                            Some(lbl) => format!("— {lbl} →"),
-                                            None => "→".to_string(),
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(radius::PILL)
-                                        .bg(theme.secondary)
-                                        .text_xs()
-                                        .child(edge.to),
-                                )
-                        }))
-                    })
-                    .when(graph.nodes.is_empty(), |col| {
-                        col.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(source.to_string()),
-                        )
-                    }),
-            ),
+                }),
+        ),
     )
 }

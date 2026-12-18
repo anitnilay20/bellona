@@ -89,6 +89,10 @@ impl RenderOnce for TopBar {
                     h_flex()
                         .items_center()
                         .gap(px(6.0))
+                        .when_some(self.extra_controls, |row, controls| {
+                            row.child(controls)
+                                .child(div().w(px(1.0)).h(px(16.0)).mx(px(2.0)).bg(border))
+                        })
                         .child(
                             IconButton::new(
                                 "terminal-sb",

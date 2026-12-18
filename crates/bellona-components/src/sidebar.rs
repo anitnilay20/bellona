@@ -14,7 +14,7 @@ pub struct Sidebar {
     width: Pixels,
     header_action: Option<AnyElement>,
     footer: Option<AnyElement>,
-    on_close: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_close: Option<crate::ClickHandler>,
     fill: bool,
     children: Vec<AnyElement>,
 }

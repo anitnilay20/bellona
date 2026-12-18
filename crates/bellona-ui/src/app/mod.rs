@@ -21,17 +21,19 @@ use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalV
 use crate::router::Router;
 use crate::settings::{Settings, SettingsStore};
 
+pub type TerminalLogCallback = Rc<dyn Fn(Option<String>, &mut GpuiApp)>;
+pub type TerminalTaskCallback =
+    Rc<dyn Fn(PathBuf, &mut Window, &mut GpuiApp) -> Option<Entity<TerminalView>>>;
+
 /// Global sink allowing any view or background task to open/stream lines into
 /// the bottom read-only Agent Output terminal tab.
-pub struct TerminalLogSink(pub Rc<dyn Fn(Option<String>, &mut GpuiApp)>);
+pub struct TerminalLogSink(pub TerminalLogCallback);
 
 impl Global for TerminalLogSink {}
 
 /// Global sink allowing any view to open a new interactive terminal tab in `cwd`
 /// (returning the `Entity<TerminalView>` so the caller can run a task in it).
-pub struct TerminalTaskSink(
-    pub Rc<dyn Fn(PathBuf, &mut Window, &mut GpuiApp) -> Option<Entity<TerminalView>>>,
-);
+pub struct TerminalTaskSink(pub TerminalTaskCallback);
 
 impl Global for TerminalTaskSink {}
 

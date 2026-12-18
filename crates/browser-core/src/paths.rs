@@ -16,7 +16,11 @@ pub fn set_data_dir(dir: PathBuf) -> bool {
 /// `~/Library/Application Support/gpui-browser` on macOS, the XDG data dir on Linux.
 pub fn data_dir() -> PathBuf {
     DATA_DIR
-        .get_or_init(|| dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("gpui-browser"))
+        .get_or_init(|| {
+            dirs::data_dir()
+                .unwrap_or_else(std::env::temp_dir)
+                .join("gpui-browser")
+        })
         .clone()
 }
 

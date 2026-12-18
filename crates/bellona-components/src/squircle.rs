@@ -13,6 +13,12 @@ pub struct SquircleCard {
     children: Vec<AnyElement>,
 }
 
+impl Default for SquircleCard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SquircleCard {
     pub fn new() -> Self {
         Self {
@@ -109,12 +115,12 @@ impl RenderOnce for IconSquircle {
 pub struct DotGridCanvas;
 
 impl RenderOnce for DotGridCanvas {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let dot_color = cx.theme().foreground.opacity(0.08);
         canvas(
             |_bounds, _window, _cx| {},
-            |bounds, _, window, _cx| {
+            move |bounds, _, window, _cx| {
                 let step = 18.0_f32;
-                let dot_color = hsla(0.0, 0.0, 1.0, 0.045);
                 let x0: f32 = bounds.origin.x.into();
                 let y0: f32 = bounds.origin.y.into();
                 let w: f32 = bounds.size.width.into();

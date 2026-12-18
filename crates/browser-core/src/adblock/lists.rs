@@ -69,15 +69,28 @@ pub fn load(list: FilterList, force: bool) -> LoadedList {
             Ok(text) => {
                 let _ = std::fs::create_dir_all(path.parent().unwrap());
                 let tmp = path.with_extension("tmp");
-                if std::fs::write(&tmp, &text).and_then(|_| std::fs::rename(&tmp, &path)).is_ok() {
-                    return LoadedList { list, text: Some(text), updated: Some(SystemTime::now()), error: None };
+                if std::fs::write(&tmp, &text)
+                    .and_then(|_| std::fs::rename(&tmp, &path))
+                    .is_ok()
+                {
+                    return LoadedList {
+                        list,
+                        text: Some(text),
+                        updated: Some(SystemTime::now()),
+                        error: None,
+                    };
                 }
             }
             Err(err) => error = Some(err),
         }
     }
     let text = std::fs::read_to_string(&path).ok();
-    LoadedList { list, updated: text.as_ref().and(cached_at), text, error }
+    LoadedList {
+        list,
+        updated: text.as_ref().and(cached_at),
+        text,
+        error,
+    }
 }
 
 fn download(list: FilterList) -> Result<String, String> {
@@ -110,8 +123,12 @@ mod tests {
 
     #[test]
     fn recognises_filter_lists() {
-        assert!(looks_like_filter_list("[Adblock Plus 2.0]\n! Title: EasyList\n"));
-        assert!(!looks_like_filter_list("<!doctype html><html>captive portal</html>"));
+        assert!(looks_like_filter_list(
+            "[Adblock Plus 2.0]\n! Title: EasyList\n"
+        ));
+        assert!(!looks_like_filter_list(
+            "<!doctype html><html>captive portal</html>"
+        ));
         assert!(looks_like_filter_list(BUILTIN));
     }
 }

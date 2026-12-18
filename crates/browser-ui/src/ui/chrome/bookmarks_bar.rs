@@ -9,7 +9,10 @@ use super::truncate;
 use crate::{state::AppState, ui::browser::BrowserWindow};
 
 impl BrowserWindow {
-    pub(in crate::ui) fn render_bookmarks_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(in crate::ui) fn render_bookmarks_bar(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let bookmarks: Vec<_> = AppState::get(cx).library.bar_bookmarks().cloned().collect();
         if bookmarks.is_empty() {
             return None;

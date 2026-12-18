@@ -100,7 +100,8 @@ pub fn authenticator_data(
     user_verified: bool,
     attested: Option<(&[u8], &[u8])>,
 ) -> Vec<u8> {
-    let mut data = Vec::with_capacity(37 + attested.map_or(0, |(id, key)| 18 + id.len() + key.len()));
+    let mut data =
+        Vec::with_capacity(37 + attested.map_or(0, |(id, key)| 18 + id.len() + key.len()));
     data.extend_from_slice(&Sha256::digest(rp_id.as_bytes()));
     let mut flags = FLAG_UP;
     if user_verified {
@@ -126,12 +127,19 @@ pub fn attestation_object(auth_data: &[u8]) -> Vec<u8> {
     cbor(&Value::Map(vec![
         (Value::Text("fmt".into()), Value::Text("none".into())),
         (Value::Text("attStmt".into()), Value::Map(vec![])),
-        (Value::Text("authData".into()), Value::Bytes(auth_data.to_vec())),
+        (
+            Value::Text("authData".into()),
+            Value::Bytes(auth_data.to_vec()),
+        ),
     ]))
 }
 
 /// DER ECDSA signature over `authData || SHA-256(clientDataJSON)`.
-pub fn sign_assertion(secret: &[u8], auth_data: &[u8], client_data: &[u8]) -> Result<Vec<u8>, String> {
+pub fn sign_assertion(
+    secret: &[u8],
+    auth_data: &[u8],
+    client_data: &[u8],
+) -> Result<Vec<u8>, String> {
     let key = signing_key(secret)?;
     let mut message = auth_data.to_vec();
     message.extend_from_slice(&Sha256::digest(client_data));

@@ -52,8 +52,8 @@ use browser_core::{Session, omnibox, settings::StartupBehavior};
 use state::AppState;
 
 pub use browser_core::Settings;
-pub use ui::{BrowserEvent, BrowserMode, BrowserWindow, PanelOptions};
 pub use ui::settings_page::{SETTINGS_PAGES, SettingsPage};
+pub use ui::{BrowserEvent, BrowserMode, BrowserWindow, PanelOptions};
 
 /// Set-up for [`init`].
 #[derive(Clone, Debug)]
@@ -72,7 +72,12 @@ pub struct Options {
 
 impl Options {
     pub fn new(app_name: impl Into<SharedString>) -> Self {
-        Self { app_name: app_name.into(), data_dir: None, key_bindings: true, menus: true }
+        Self {
+            app_name: app_name.into(),
+            data_dir: None,
+            key_bindings: true,
+            menus: true,
+        }
     }
 
     pub fn data_dir(mut self, dir: impl Into<PathBuf>) -> Self {

@@ -142,7 +142,11 @@ impl AgentKind {
                 images: true,
                 ..none
             },
-            AgentKind::Codex | AgentKind::CodeRabbit => none,
+            AgentKind::Codex => Capabilities {
+                environments: true,
+                ..none
+            },
+            AgentKind::CodeRabbit => none,
             AgentKind::Cli => Capabilities {
                 remembers: false,
                 ..none

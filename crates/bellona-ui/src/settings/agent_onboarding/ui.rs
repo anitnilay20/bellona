@@ -409,17 +409,35 @@ impl AgentOnboarding {
     }
 }
 
+type ActionCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+type IndexCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+type UuidCallback = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
+type ConnTypeCallback = Rc<dyn Fn(AgentConnectionType, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 struct OnboardingHeader {
     project_unlocked: bool,
-    on_continue: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_continue: Option<ActionCallback>,
 }
 
 impl RenderOnce for OnboardingHeader {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
-        let on_continue = self.on_continue;
+        let _on_continue = self.on_continue;
         let unlocked = self.project_unlocked;
+        let (eyebrow, title, subtitle) = if unlocked {
+            (
+                "Settings · Agent Onboarding",
+                "Manage AI agents",
+                "Connect, verify, or remove CLI agents available to Bellona.",
+            )
+        } else {
+            (
+                "First-Time Setup · Step 1 of 2",
+                "Connect your first AI agent",
+                "Bellona needs at least one agent before onboarding a project.",
+            )
+        };
 
         h_flex()
             .w_full()
@@ -436,20 +454,20 @@ impl RenderOnce for OnboardingHeader {
                             .text_xs()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(t.muted_foreground)
-                            .child("First-Time Setup · Step 1 of 2"),
+                            .child(eyebrow),
                     )
                     .child(
                         div()
                             .text_lg()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.foreground)
-                            .child("Connect your first AI agent"),
+                            .child(title),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(t.muted_foreground)
-                            .child("Bellona needs at least one agent before onboarding a project."),
+                            .child(subtitle),
                     ),
             )
     }
@@ -459,8 +477,8 @@ impl RenderOnce for OnboardingHeader {
 struct DetectedClisCard {
     clis: Vec<DetectedCli>,
     onboarded_binaries: Vec<String>,
-    on_rescan: Rc<dyn Fn(&mut Window, &mut App)>,
-    on_select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    on_rescan: ActionCallback,
+    on_select: IndexCallback,
 }
 
 impl RenderOnce for DetectedClisCard {
@@ -602,7 +620,7 @@ impl RenderOnce for DetectedClisCard {
 #[derive(IntoElement)]
 struct ConnectionTypeTabs {
     active: AgentConnectionType,
-    on_select: Rc<dyn Fn(AgentConnectionType, &mut Window, &mut App)>,
+    on_select: ConnTypeCallback,
 }
 
 impl RenderOnce for ConnectionTypeTabs {
@@ -675,7 +693,7 @@ struct OnboardedAgentsCard {
     agents: Vec<AgentConnection>,
     editing: Option<Uuid>,
     entity: Entity<AgentOnboarding>,
-    on_continue: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_continue: Option<ActionCallback>,
 }
 
 impl RenderOnce for OnboardedAgentsCard {
@@ -770,10 +788,8 @@ impl RenderOnce for OnboardedAgentsCard {
                             .when(has_agents, |b| b.cursor_pointer())
                             .label("Continue to Project Onboarding ->")
                             .on_click(move |_, window, cx| {
-                                if has_agents {
-                                    if let Some(cb) = &on_continue {
-                                        cb(window, cx);
-                                    }
+                                if has_agents && let Some(cb) = &on_continue {
+                                    cb(window, cx);
                                 }
                             }),
                     ),
@@ -789,8 +805,8 @@ struct AgentSummaryRow {
     kind: &'static str,
     /// The form is editing this agent.
     editing: bool,
-    on_edit: Rc<dyn Fn(Uuid, &mut Window, &mut App)>,
-    on_remove: Rc<dyn Fn(Uuid, &mut Window, &mut App)>,
+    on_edit: UuidCallback,
+    on_remove: UuidCallback,
 }
 
 impl RenderOnce for AgentSummaryRow {
@@ -874,7 +890,7 @@ fn chip_group(
     options: &[&'static str],
     selected: usize,
     label_color: Hsla,
-    on_select: Rc<dyn Fn(usize, &mut Window, &mut App)>,
+    on_select: IndexCallback,
 ) -> impl IntoElement {
     v_flex()
         .w_full()

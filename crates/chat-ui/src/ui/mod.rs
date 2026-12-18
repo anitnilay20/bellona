@@ -14,8 +14,8 @@ mod rewind;
 mod sessions;
 
 pub use chat_view::{
-    Attachment, ChatEvent, ChatOptions, ChatView, CommandInfo, CommandKind, MODES, ModelChoice,
-    mode_label,
+    Attachment, ChatEvent, ChatOptions, ChatView, CommandInfo, CommandKind, ConfiguredEnvironment,
+    MODES, ModelChoice, mode_label,
 };
 pub use context::ContextUsage;
 pub use rewind::FilesPreview;

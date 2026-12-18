@@ -16,8 +16,17 @@ pub const MAX_RULES: usize = 145_000;
 /// Generic cosmetic selectors are batched into one rule per this many.
 const SELECTORS_PER_RULE: usize = 64;
 
-const ALL_RESOURCE_TYPES: &[&str] =
-    &["document", "image", "style-sheet", "script", "font", "raw", "svg-document", "media", "popup"];
+const ALL_RESOURCE_TYPES: &[&str] = &[
+    "document",
+    "image",
+    "style-sheet",
+    "script",
+    "font",
+    "raw",
+    "svg-document",
+    "media",
+    "popup",
+];
 
 #[derive(Debug, Default)]
 pub struct Conversion {
@@ -57,7 +66,10 @@ pub fn convert(text: &str, cosmetic: bool) -> Conversion {
             }
             match cosmetic_rule(domains, selector) {
                 Some(None) => generic_selectors.push(selector.to_string()),
-                Some(Some(domains)) => site_selectors.entry(domains).or_default().push(selector.to_string()),
+                Some(Some(domains)) => site_selectors
+                    .entry(domains)
+                    .or_default()
+                    .push(selector.to_string()),
                 None => out.skipped += 1,
             }
             continue;
@@ -121,7 +133,9 @@ fn split_cosmetic(line: &str) -> Option<(&str, &str)> {
 }
 
 fn is_unsupported_cosmetic(line: &str) -> bool {
-    ["#@#", "#?#", "#$#", "#%#", "#@$#", "#@?#", "$$", "#$?#"].iter().any(|m| line.contains(m))
+    ["#@#", "#?#", "#$#", "#%#", "#@$#", "#@?#", "$$", "#$?#"]
+        .iter()
+        .any(|m| line.contains(m))
 }
 
 /// `Some(None)` for a generic selector, `Some(Some(domains))` for site-specific ones,
@@ -150,9 +164,26 @@ fn cosmetic_rule(domains: &str, selector: &str) -> Option<Option<Vec<String>>> {
 
 fn selector_supported(selector: &str) -> bool {
     const UNSUPPORTED: &[&str] = &[
-        ":-abp-", ":has-text", ":contains", ":xpath", ":matches-", ":upward", ":remove", ":style",
-        ":min-text-length", ":watch-attr", ":others", ":if", ":nth-ancestor", ":has(", ":is(", ":where(",
-        ":not(:", "{", "}", "\\",
+        ":-abp-",
+        ":has-text",
+        ":contains",
+        ":xpath",
+        ":matches-",
+        ":upward",
+        ":remove",
+        ":style",
+        ":min-text-length",
+        ":watch-attr",
+        ":others",
+        ":if",
+        ":nth-ancestor",
+        ":has(",
+        ":is(",
+        ":where(",
+        ":not(:",
+        "{",
+        "}",
+        "\\",
     ];
     !selector.is_empty() && selector.is_ascii() && !UNSUPPORTED.iter().any(|u| selector.contains(u))
 }
@@ -187,7 +218,10 @@ fn network_rule(line: &str) -> Option<NetworkRule> {
     let mut negated_types: Vec<&str> = Vec::new();
     let mut whole_document = false;
 
-    for opt in options.map(|o| o.split(',').collect::<Vec<_>>()).unwrap_or_default() {
+    for opt in options
+        .map(|o| o.split(',').collect::<Vec<_>>())
+        .unwrap_or_default()
+    {
         let opt = opt.trim();
         let (negated, name) = match opt.strip_prefix('~') {
             Some(n) => (true, n),
@@ -195,11 +229,19 @@ fn network_rule(line: &str) -> Option<NetworkRule> {
         };
         match name {
             "third-party" | "3p" => {
-                let kind = if negated { "first-party" } else { "third-party" };
+                let kind = if negated {
+                    "first-party"
+                } else {
+                    "third-party"
+                };
                 trigger.insert("load-type".into(), json!([kind]));
             }
             "first-party" | "1p" => {
-                let kind = if negated { "third-party" } else { "first-party" };
+                let kind = if negated {
+                    "third-party"
+                } else {
+                    "first-party"
+                };
                 trigger.insert("load-type".into(), json!([kind]));
             }
             "match-case" => {
@@ -228,7 +270,10 @@ fn network_rule(line: &str) -> Option<NetworkRule> {
 
     if whole_document {
         // `@@||example.com^$document`: turn everything off on that site.
-        let host = pattern.trim_start_matches("||").trim_end_matches('^').trim_end_matches('/');
+        let host = pattern
+            .trim_start_matches("||")
+            .trim_end_matches('^')
+            .trim_end_matches('/');
         let host = clean_domain(host)?;
         return Some(NetworkRule {
             exception: true,
@@ -240,7 +285,11 @@ fn network_rule(line: &str) -> Option<NetworkRule> {
         if !types.is_empty() {
             return None;
         }
-        types = ALL_RESOURCE_TYPES.iter().copied().filter(|t| !negated_types.contains(t)).collect();
+        types = ALL_RESOURCE_TYPES
+            .iter()
+            .copied()
+            .filter(|t| !negated_types.contains(t))
+            .collect();
     }
     if !types.is_empty() {
         types.sort();
@@ -254,8 +303,15 @@ fn network_rule(line: &str) -> Option<NetworkRule> {
         return None; // would match every request
     }
     trigger.insert("url-filter".into(), json!(filter));
-    let action = if exception { "ignore-previous-rules" } else { "block" };
-    Some(NetworkRule { exception, json: json!({"trigger": trigger, "action": {"type": action}}) })
+    let action = if exception {
+        "ignore-previous-rules"
+    } else {
+        "block"
+    };
+    Some(NetworkRule {
+        exception,
+        json: json!({"trigger": trigger, "action": {"type": action}}),
+    })
 }
 
 /// Splits `pattern$options`. A `$` only starts options if what follows looks like them.
@@ -263,7 +319,9 @@ fn split_options(body: &str) -> (&str, Option<&str>) {
     if let Some(at) = body.rfind('$') {
         let opts = &body[at + 1..];
         let looks_like_options = !opts.is_empty()
-            && opts.chars().all(|c| c.is_ascii_alphanumeric() || "~,=|._-*".contains(c));
+            && opts
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "~,=|._-*".contains(c));
         if looks_like_options {
             return (&body[..at], Some(opts));
         }
@@ -298,10 +356,15 @@ fn resource_type(option: &str) -> Option<&'static str> {
 
 /// Lowercase ASCII host, or `None` if it isn't one WebKit accepts.
 fn clean_domain(d: &str) -> Option<String> {
-    let d = d.trim().trim_start_matches("*.").trim_start_matches('.').to_ascii_lowercase();
+    let d = d
+        .trim()
+        .trim_start_matches("*.")
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
     let valid = !d.is_empty()
         && d.contains('.')
-        && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        && d.chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
         && !d.ends_with('.');
     valid.then_some(d)
 }
@@ -371,10 +434,16 @@ mod tests {
     #[test]
     fn host_rules() {
         let r = one("||doubleclick.net^");
-        assert_eq!(r["trigger"]["url-filter"], "^[^:]+://+([^:/]+\\.)?doubleclick\\.net[/:]");
+        assert_eq!(
+            r["trigger"]["url-filter"],
+            "^[^:]+://+([^:/]+\\.)?doubleclick\\.net[/:]"
+        );
         assert_eq!(r["action"]["type"], "block");
         let r = one("||ads.example.com/banner/*.gif|$image,third-party");
-        assert_eq!(r["trigger"]["url-filter"], "^[^:]+://+([^:/]+\\.)?ads\\.example\\.com/banner/.*\\.gif$");
+        assert_eq!(
+            r["trigger"]["url-filter"],
+            "^[^:]+://+([^:/]+\\.)?ads\\.example\\.com/banner/.*\\.gif$"
+        );
         assert_eq!(r["trigger"]["resource-type"], json!(["image"]));
         assert_eq!(r["trigger"]["load-type"], json!(["third-party"]));
     }
@@ -382,8 +451,14 @@ mod tests {
     #[test]
     fn plain_and_anchored_patterns() {
         assert_eq!(one("/adframe.")["trigger"]["url-filter"], "/adframe\\.");
-        assert_eq!(one("|https://x.test/ad^")["trigger"]["url-filter"], "^https://x\\.test/ad");
-        assert_eq!(one("-ad-300x250^ad")["trigger"]["url-filter"], "-ad-300x250[^a-zA-Z0-9_.%-]ad");
+        assert_eq!(
+            one("|https://x.test/ad^")["trigger"]["url-filter"],
+            "^https://x\\.test/ad"
+        );
+        assert_eq!(
+            one("-ad-300x250^ad")["trigger"]["url-filter"],
+            "-ad-300x250[^a-zA-Z0-9_.%-]ad"
+        );
     }
 
     #[test]
@@ -391,8 +466,17 @@ mod tests {
         let r = one("||cdn.test/ads.js$script,domain=a.com|b.org");
         assert_eq!(r["trigger"]["if-domain"], json!(["*a.com", "*b.org"]));
         let r = one("||cdn.test/ads.js$~script");
-        assert!(!r["trigger"]["resource-type"].as_array().unwrap().contains(&json!("script")));
-        assert!(convert("||x.test^$domain=a.com|~b.a.com", true).rules.is_empty());
+        assert!(
+            !r["trigger"]["resource-type"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("script"))
+        );
+        assert!(
+            convert("||x.test^$domain=a.com|~b.a.com", true)
+                .rules
+                .is_empty()
+        );
     }
 
     #[test]
@@ -408,12 +492,18 @@ mod tests {
 
     #[test]
     fn cosmetic_rules() {
-        let c = convert("##.ad\n###sponsor\nexample.com,news.test##.promo\nexample.com##.box", true);
+        let c = convert(
+            "##.ad\n###sponsor\nexample.com,news.test##.promo\nexample.com##.box",
+            true,
+        );
         assert_eq!(c.rules[0]["action"]["selector"], ".ad, #sponsor");
         let site = &c.rules[1];
         assert_eq!(site["trigger"]["if-domain"], json!(["*example.com"]));
         assert_eq!(site["action"]["selector"], ".box");
-        assert_eq!(c.rules[2]["trigger"]["if-domain"], json!(["*example.com", "*news.test"]));
+        assert_eq!(
+            c.rules[2]["trigger"]["if-domain"],
+            json!(["*example.com", "*news.test"])
+        );
         assert!(convert("##.ad", false).rules.is_empty());
     }
 

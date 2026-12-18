@@ -88,9 +88,7 @@ impl McpServer {
         };
 
         // JSON-RPC notifications have no `id` and expect no response.
-        if req.id.is_none() {
-            return None;
-        }
+        req.id.as_ref()?;
 
         let resp = self.handle_request(&req);
         serde_json::to_string(&resp).ok()
@@ -206,7 +204,9 @@ impl McpServer {
                 jsonrpc: "2.0",
                 id,
                 result: None,
-                error: Some(json!({ "code": -32601, "message": format!("Method not found: {other}") })),
+                error: Some(
+                    json!({ "code": -32601, "message": format!("Method not found: {other}") }),
+                ),
             },
         }
     }
@@ -226,7 +226,10 @@ impl McpServer {
 
         match name {
             "bellona_heartbeat" => {
-                let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let task_id = args
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
                 let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                 let _ = self.engine.store.record_event(
                     &self.engine.active_epic_id,
@@ -237,18 +240,27 @@ impl McpServer {
                 ok_tool_result(id, format!("Heartbeat recorded for {task_id}"))
             }
             "bellona_request_dependency" => {
-                let src = args.get("source_domain").and_then(|v| v.as_str()).unwrap_or("unknown");
-                let dst = args.get("target_domain").and_then(|v| v.as_str()).unwrap_or("unknown");
+                let src = args
+                    .get("source_domain")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let dst = args
+                    .get("target_domain")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
                 let reason = args.get("reason").and_then(|v| v.as_str()).unwrap_or("");
                 let cid = Uuid::new_v4();
-                let _ = self.engine.store.upsert_dependency_contract(&DependencyContractRecord {
-                    contract_id: cid.to_string(),
-                    source_coordinator: src.to_string(),
-                    target_coordinator: dst.to_string(),
-                    requested_interface: reason.to_string(),
-                    interface_diff: None,
-                    status: "pending".to_string(),
-                });
+                let _ = self
+                    .engine
+                    .store
+                    .upsert_dependency_contract(&DependencyContractRecord {
+                        contract_id: cid.to_string(),
+                        source_coordinator: src.to_string(),
+                        target_coordinator: dst.to_string(),
+                        requested_interface: reason.to_string(),
+                        interface_diff: None,
+                        status: "pending".to_string(),
+                    });
                 let _ = self.engine.store.record_event(
                     &self.engine.active_epic_id,
                     &cid.to_string(),
@@ -261,11 +273,20 @@ impl McpServer {
                     target_domain: Domain::Custom(dst.into()),
                     reason: reason.into(),
                 });
-                ok_tool_result(id, format!("DependencyRequest({cid}) routed from {src} -> {dst}"))
+                ok_tool_result(
+                    id,
+                    format!("DependencyRequest({cid}) routed from {src} -> {dst}"),
+                )
             }
             "bellona_propose_contract" => {
-                let contract_id = args.get("contract_id").and_then(|v| v.as_str()).unwrap_or("");
-                let diff = args.get("interface_diff").and_then(|v| v.as_str()).unwrap_or("");
+                let contract_id = args
+                    .get("contract_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let diff = args
+                    .get("interface_diff")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let _ = self.engine.store.set_dependency_contract_status(
                     contract_id,
                     "proposed",
@@ -274,19 +295,30 @@ impl McpServer {
                 ok_tool_result(id, format!("ContractProposal recorded for {contract_id}"))
             }
             "bellona_approve_contract" => {
-                let contract_id = args.get("contract_id").and_then(|v| v.as_str()).unwrap_or("");
-                let approved = args.get("approved").and_then(|v| v.as_bool()).unwrap_or(false);
+                let contract_id = args
+                    .get("contract_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let approved = args
+                    .get("approved")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let status = if approved { "approved" } else { "rejected" };
-                let _ = self.engine.store.set_dependency_contract_status(
-                    contract_id,
-                    status,
-                    None,
-                );
+                let _ = self
+                    .engine
+                    .store
+                    .set_dependency_contract_status(contract_id, status, None);
                 ok_tool_result(id, format!("Contract {contract_id} marked {status}"))
             }
             "bellona_request_lease" => {
-                let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                let path = args.get("path_pattern").and_then(|v| v.as_str()).unwrap_or("");
+                let task_id = args
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let path = args
+                    .get("path_pattern")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let lease_id = format!("lease-{}", Uuid::new_v4());
                 let _ = self.engine.store.record_path_lease(
                     &lease_id,
@@ -298,30 +330,45 @@ impl McpServer {
                 ok_tool_result(id, format!("PathLeaseGrant({lease_id}) for {path}"))
             }
             "bellona_submit_evidence" => {
-                let task_id = args.get("task_id").and_then(|v| v.as_str()).unwrap_or("unknown");
-                let passed = args.get("tests_passed").and_then(|v| v.as_bool()).unwrap_or(false);
+                let task_id = args
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let passed = args
+                    .get("tests_passed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
                 let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
                 let _ = self.engine.store.record_event(
                     &self.engine.active_epic_id,
                     &Uuid::new_v4().to_string(),
                     "EvidenceSubmitted",
-                    &json!({ "task_id": task_id, "passed": passed, "summary": summary }).to_string(),
+                    &json!({ "task_id": task_id, "passed": passed, "summary": summary })
+                        .to_string(),
                 );
                 if let Ok(uuid) = Uuid::parse_str(task_id) {
-                    self.engine.bus.publish(HierarchyEvent::WorkerStatusChanged {
-                        task_id: uuid,
-                        status: if passed {
-                            WorkerStatus::WaitingApproval
-                        } else {
-                            WorkerStatus::ConflictDetected
-                        },
-                    });
+                    self.engine
+                        .bus
+                        .publish(HierarchyEvent::WorkerStatusChanged {
+                            task_id: uuid,
+                            status: if passed {
+                                WorkerStatus::WaitingApproval
+                            } else {
+                                WorkerStatus::ConflictDetected
+                            },
+                        });
                 }
-                ok_tool_result(id, format!("Evidence recorded for {task_id} (passed={passed})"))
+                ok_tool_result(
+                    id,
+                    format!("Evidence recorded for {task_id} (passed={passed})"),
+                )
             }
             other if is_ide_tool(other) => {
                 use ide_core::agent::ToolOutput;
-                let out = match (ide_core::agent::tools::parse(other, &args), &self.ide_dispatch) {
+                let out = match (
+                    ide_core::agent::tools::parse(other, &args),
+                    &self.ide_dispatch,
+                ) {
                     (Err(err), _) => ToolOutput::error(err),
                     (Ok(_), None) => ToolOutput::error("The IDE is not attached in this session."),
                     (Ok(cmd), Some(dispatch)) => dispatch(cmd)
@@ -337,34 +384,33 @@ impl McpServer {
             }
             other => {
                 let prefer_terminal = args.get("terminal").is_some();
-                if prefer_terminal {
-                    if let Ok(cmd) = terminal_core::agent::tools::parse(other, &args) {
-                        if let Some(dispatch) = &self.terminal_dispatch {
-                            let rx = dispatch(cmd);
-                            let out = rx.recv().unwrap_or_else(|_| {
-                                terminal_core::agent::tools::ToolOutput::error(
-                                    "Terminal closed before answering.",
-                                )
-                            });
-                            return JsonRpcResponse {
-                                jsonrpc: "2.0",
-                                id,
-                                result: Some(out.to_json()),
-                                error: None,
-                            };
-                        }
+                if prefer_terminal && let Ok(cmd) = terminal_core::agent::tools::parse(other, &args)
+                {
+                    if let Some(dispatch) = &self.terminal_dispatch {
+                        let rx = dispatch(cmd);
+                        let out = rx.recv().unwrap_or_else(|_| {
+                            terminal_core::agent::tools::ToolOutput::error(
+                                "Terminal closed before answering.",
+                            )
+                        });
                         return JsonRpcResponse {
                             jsonrpc: "2.0",
                             id,
-                            result: Some(
-                                terminal_core::agent::tools::ToolOutput::error(
-                                    "Terminal panel is not attached in this session.",
-                                )
-                                .to_json(),
-                            ),
+                            result: Some(out.to_json()),
                             error: None,
                         };
                     }
+                    return JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(
+                            terminal_core::agent::tools::ToolOutput::error(
+                                "Terminal panel is not attached in this session.",
+                            )
+                            .to_json(),
+                        ),
+                        error: None,
+                    };
                 }
                 if let Ok(cmd) = browser_core::agent::tools::parse(other, &args) {
                     if let Some(dispatch) = &self.browser_dispatch {
@@ -424,7 +470,9 @@ impl McpServer {
                     jsonrpc: "2.0",
                     id,
                     result: None,
-                    error: Some(json!({ "code": -32602, "message": format!("Unknown tool: {other}") })),
+                    error: Some(
+                        json!({ "code": -32602, "message": format!("Unknown tool: {other}") }),
+                    ),
                 }
             }
         }
@@ -432,7 +480,10 @@ impl McpServer {
 
     /// Bind a Unix domain socket and serve newline-delimited JSON-RPC 2.0 MCP requests
     /// concurrently in the background until the returned `McpSocketHandle` is dropped.
-    pub fn serve_unix_socket(self: Arc<Self>, socket_path: impl AsRef<Path>) -> Result<McpSocketHandle> {
+    pub fn serve_unix_socket(
+        self: Arc<Self>,
+        socket_path: impl AsRef<Path>,
+    ) -> Result<McpSocketHandle> {
         let path = socket_path.as_ref().to_path_buf();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -603,7 +654,10 @@ mod tests {
             params: None,
         };
         let list_resp = mcp.handle_request(&list_req);
-        let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().clone();
+        let tools = list_resp.result.unwrap()["tools"]
+            .as_array()
+            .unwrap()
+            .clone();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         // Bellona's four, then the browser's, the IDE's and the terminal's.
         assert!(names.contains(&"bellona_heartbeat"));

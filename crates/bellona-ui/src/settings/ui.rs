@@ -6,10 +6,13 @@ use crate::router::SettingRoutes;
 
 impl Render for Settings {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .child(div().flex_1().min_h_0().w_full().child(self.render_setting_pane()))
+        v_flex().size_full().min_h_0().child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(self.render_setting_pane()),
+        )
     }
 }
 
@@ -18,6 +21,7 @@ impl Settings {
         match self.active {
             SettingRoutes::AgentOnboarding => self.agent_onboarding.clone().into_any_element(),
             SettingRoutes::ProjectOnboarding => self.project_onboarding.clone().into_any_element(),
+            SettingRoutes::Environments => self.environments_settings.clone().into_any_element(),
             SettingRoutes::Appearance => self.appearance_settings.clone().into_any_element(),
             SettingRoutes::Browser => self.browser_settings.clone().into_any_element(),
             SettingRoutes::Terminal => self.terminal_settings.clone().into_any_element(),

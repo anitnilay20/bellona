@@ -57,7 +57,10 @@ pub struct PanelOptions {
 
 impl PanelOptions {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), worktrees: true }
+        Self {
+            path: path.into(),
+            worktrees: true,
+        }
     }
 
     pub fn worktrees(mut self, on: bool) -> Self {
@@ -109,9 +112,18 @@ impl TerminalPanel {
         Self::create(TerminalMode::Panel, options, window, cx)
     }
 
-    fn create(mode: TerminalMode, options: PanelOptions, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    fn create(
+        mode: TerminalMode,
+        options: PanelOptions,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let path = std::fs::canonicalize(&options.path).unwrap_or(options.path);
-        let worktrees = if options.worktrees { worktree::discover(&path) } else { vec![Worktree::new(&path)] };
+        let worktrees = if options.worktrees {
+            worktree::discover(&path)
+        } else {
+            vec![Worktree::new(&path)]
+        };
         // Start in the worktree `path` is in (the deepest one, for nested worktrees).
         let active_group = worktrees
             .iter()
@@ -129,12 +141,22 @@ impl TerminalPanel {
             })
             .detach();
             let focus_handle = cx.focus_handle();
-            cx.on_focus_in(&focus_handle, window, |_, _, cx| crate::agent::panel_used(cx.entity_id(), cx)).detach();
+            cx.on_focus_in(&focus_handle, window, |_, _, cx| {
+                crate::agent::panel_used(cx.entity_id(), cx)
+            })
+            .detach();
             let mut this = Self {
                 focus_handle,
                 mode,
                 root_path: path.clone(),
-                groups: worktrees.into_iter().map(|worktree| Group { worktree, tabs: Vec::new(), active: 0 }).collect(),
+                groups: worktrees
+                    .into_iter()
+                    .map(|worktree| Group {
+                        worktree,
+                        tabs: Vec::new(),
+                        active: 0,
+                    })
+                    .collect(),
                 active_group,
                 next_tab_id: 0,
                 worktree_menu_open: false,
@@ -170,7 +192,12 @@ impl TerminalPanel {
 
     /// Opens a tab and shows it: in `cwd`, in the worktree group holding it, or in the
     /// active worktree's folder.
-    pub fn new_terminal(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
+    pub fn new_terminal(
+        &mut self,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
         if let Some(cwd) = &cwd
             && let Some(g) = self
                 .groups
@@ -187,18 +214,28 @@ impl TerminalPanel {
 
     /// Every terminal, worktree by worktree.
     pub fn terminals(&self) -> Vec<Entity<TerminalView>> {
-        self.groups.iter().flat_map(|g| g.tabs.iter().map(|t| t.view.clone())).collect()
+        self.groups
+            .iter()
+            .flat_map(|g| g.tabs.iter().map(|t| t.view.clone()))
+            .collect()
     }
 
     /// Every terminal with the worktree it belongs to.
     pub fn terminals_by_worktree(&self) -> Vec<(Worktree, Entity<TerminalView>)> {
-        self.groups.iter().flat_map(|g| g.tabs.iter().map(|t| (g.worktree.clone(), t.view.clone()))).collect()
+        self.groups
+            .iter()
+            .flat_map(|g| g.tabs.iter().map(|t| (g.worktree.clone(), t.view.clone())))
+            .collect()
     }
 
     /// Closes the terminal with this [`TerminalView::id`].
     pub fn close_terminal(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let found = self.groups.iter().enumerate().find_map(|(g, group)| {
-            group.tabs.iter().position(|t| t.view.read(cx).id() == id).map(|i| (g, i))
+            group
+                .tabs
+                .iter()
+                .position(|t| t.view.read(cx).id() == id)
+                .map(|i| (g, i))
         });
         if let Some((g, i)) = found {
             self.close_tab_at(g, i, window, cx);
@@ -222,23 +259,37 @@ impl TerminalPanel {
 
     /// The active tab's title.
     pub fn title(&self, cx: &App) -> String {
-        self.active_terminal().map(|t| t.read(cx).title()).unwrap_or_default()
+        self.active_terminal()
+            .map(|t| t.read(cx).title())
+            .unwrap_or_default()
     }
 
     pub fn tab_count(&self) -> usize {
         self.groups.iter().map(|g| g.tabs.len()).sum()
     }
 
-    pub fn open_tab(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Entity<TerminalView> {
+    pub fn open_tab(
+        &mut self,
+        cwd: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<TerminalView> {
         let group = &self.groups[self.active_group];
         let cwd = cwd.unwrap_or_else(|| group.worktree.path.clone());
         let view = TerminalView::new(SessionOptions::new(cwd), window, cx);
         view.update(cx, |view, _| view.framed = true);
         let id = self.next_tab_id;
         self.next_tab_id += 1;
-        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| this.on_terminal_event(id, event, window, cx));
+        let subscription = cx.subscribe_in(&view, window, move |this, _, event, window, cx| {
+            this.on_terminal_event(id, event, window, cx)
+        });
         let group = &mut self.groups[self.active_group];
-        group.tabs.push(Tab { id, view: view.clone(), bell: false, _subscription: subscription });
+        group.tabs.push(Tab {
+            id,
+            view: view.clone(),
+            bell: false,
+            _subscription: subscription,
+        });
         group.active = group.tabs.len() - 1;
         self.focus_active(window, cx);
         self.title_changed(window, cx);
@@ -288,10 +339,19 @@ impl TerminalPanel {
         view
     }
 
-    fn on_terminal_event(&mut self, id: usize, event: &TerminalEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_terminal_event(
+        &mut self,
+        id: usize,
+        event: &TerminalEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             TerminalEvent::TitleChanged => {
-                if self.active_terminal().is_some_and(|t| self.find(id).is_some_and(|(g, i)| self.groups[g].tabs[i].view == t)) {
+                if self.active_terminal().is_some_and(|t| {
+                    self.find(id)
+                        .is_some_and(|(g, i)| self.groups[g].tabs[i].view == t)
+                }) {
                     self.title_changed(window, cx);
                 }
             }
@@ -316,7 +376,10 @@ impl TerminalPanel {
     }
 
     fn find(&self, id: usize) -> Option<(usize, usize)> {
-        self.groups.iter().enumerate().find_map(|(g, group)| group.tabs.iter().position(|t| t.id == id).map(|i| (g, i)))
+        self.groups
+            .iter()
+            .enumerate()
+            .find_map(|(g, group)| group.tabs.iter().position(|t| t.id == id).map(|i| (g, i)))
     }
 
     fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -327,9 +390,14 @@ impl TerminalPanel {
 
     fn title_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let title = self.title(cx);
-        if self.mode == TerminalMode::Window && self.title_update.is_none() && self.window_title(cx) != self.window_title {
+        if self.mode == TerminalMode::Window
+            && self.title_update.is_none()
+            && self.window_title(cx) != self.window_title
+        {
             self.title_update = Some(cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(500))
+                    .await;
                 let _ = this.update_in(cx, |this, window, cx| {
                     this.title_update = None;
                     let title = this.window_title(cx);
@@ -381,7 +449,9 @@ impl TerminalPanel {
         }
         // An emptied worktree hands focus to the nearest one with tabs.
         if g == self.active_group && self.groups[g].tabs.is_empty() {
-            let next = (0..self.groups.len()).filter(|&ix| !self.groups[ix].tabs.is_empty()).min_by_key(|&ix| ix.abs_diff(g));
+            let next = (0..self.groups.len())
+                .filter(|&ix| !self.groups[ix].tabs.is_empty())
+                .min_by_key(|&ix| ix.abs_diff(g));
             if let Some(next) = next {
                 self.active_group = next;
             }
@@ -421,7 +491,12 @@ impl TerminalPanel {
 
     fn render_tab_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (muted, fg, accent, agent_color) = (theme.muted_foreground, theme.foreground, theme.yellow, theme.blue);
+        let (muted, fg, accent, agent_color) = (
+            theme.muted_foreground,
+            theme.foreground,
+            theme.yellow,
+            theme.blue,
+        );
         let colors = IslandColors::get(cx);
         let g = self.active_group;
         let group = &self.groups[g];
@@ -437,7 +512,8 @@ impl TerminalPanel {
                 let active = i == group.active;
                 let view = tab.view.read(cx);
                 let busy = view.is_busy();
-                let agent = view.has_pending_approval() || crate::agent::recently_active(view.id(), cx);
+                let agent =
+                    view.has_pending_approval() || crate::agent::recently_active(view.id(), cx);
                 let label = view.title();
                 let id = tab.id;
                 h_flex()
@@ -452,11 +528,18 @@ impl TerminalPanel {
                     .rounded(px(RADIUS_SMALL))
                     .text_sm()
                     .text_color(if active { fg } else { muted })
-                    .when(active, |el| el.shadow(colors.shadow(0.5)).child(squircle(RADIUS_SMALL, colors.surface, Some(colors.border))))
+                    .when(active, |el| {
+                        el.shadow(colors.shadow(0.5)).child(squircle(
+                            RADIUS_SMALL,
+                            colors.surface,
+                            Some(colors.border),
+                        ))
+                    })
                     .when(!active, |el| el.hover(|s| s.bg(colors.hover)))
                     .child(div().flex_shrink_0().size_4().map(|el| {
                         if agent {
-                            el.text_color(agent_color).child(gpui_kit::assets::IconName::Bot)
+                            el.text_color(agent_color)
+                                .child(gpui_kit::assets::IconName::Bot)
                         } else if busy {
                             el.child(IconName::Loader)
                         } else {
@@ -464,7 +547,9 @@ impl TerminalPanel {
                         }
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
-                    .when(tab.bell, |el| el.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(accent)))
+                    .when(tab.bell, |el| {
+                        el.child(div().flex_shrink_0().size(px(6.)).rounded_full().bg(accent))
+                    })
                     .child(
                         Button::new(("close-terminal-tab", id))
                             .ghost()
@@ -540,50 +625,57 @@ impl TerminalPanel {
                                     .pr(px(10.0))
                                     .overflow_y_scrollbar()
                                     .gap(px(2.0))
-                                    .children(items.clone().into_iter().enumerate().map(|(ix, wt)| {
-                                        let label = wt.name().to_string();
-                                        let path = wt.path.clone();
-                                        let panel = panel_entity.clone();
-                                        let pop_state = state_entity.clone();
-                                        h_flex()
-                                            .id(("wt-menu-item", ix))
-                                            .w_full()
-                                            .min_w_0()
-                                            .justify_between()
-                                            .items_center()
-                                            .gap(px(12.0))
-                                            .px(px(8.0))
-                                            .py(px(6.0))
-                                            .rounded(bellona_components::radius::PILL)
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(t.accent))
-                                            .on_click(move |_, window, cx| {
-                                                pop_state.update(cx, |s, cx| s.dismiss(window, cx));
-                                                panel.update(cx, |this, cx| {
-                                                    this.worktree_menu_open = false;
-                                                    this.open_tab(Some(path.clone()), window, cx);
-                                                });
-                                            })
-                                            .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(t.foreground)
-                                                    .child(label),
-                                            )
-                                            .when_some(wt.branch.clone(), |row, branch| {
-                                                row.child(
+                                    .children(items.clone().into_iter().enumerate().map(
+                                        |(ix, wt)| {
+                                            let label = wt.name().to_string();
+                                            let path = wt.path.clone();
+                                            let panel = panel_entity.clone();
+                                            let pop_state = state_entity.clone();
+                                            h_flex()
+                                                .id(("wt-menu-item", ix))
+                                                .w_full()
+                                                .min_w_0()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(12.0))
+                                                .px(px(8.0))
+                                                .py(px(6.0))
+                                                .rounded(bellona_components::radius::PILL)
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(t.accent))
+                                                .on_click(move |_, window, cx| {
+                                                    pop_state
+                                                        .update(cx, |s, cx| s.dismiss(window, cx));
+                                                    panel.update(cx, |this, cx| {
+                                                        this.worktree_menu_open = false;
+                                                        this.open_tab(
+                                                            Some(path.clone()),
+                                                            window,
+                                                            cx,
+                                                        );
+                                                    });
+                                                })
+                                                .child(
                                                     div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .text_right()
+                                                        .flex_shrink_0()
                                                         .text_xs()
-                                                        .text_color(t.muted_foreground)
-                                                        .truncate()
-                                                        .child(branch),
+                                                        .text_color(t.foreground)
+                                                        .child(label),
                                                 )
-                                            })
-                                    })),
+                                                .when_some(wt.branch.clone(), |row, branch| {
+                                                    row.child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .text_right()
+                                                            .text_xs()
+                                                            .text_color(t.muted_foreground)
+                                                            .truncate()
+                                                            .child(branch),
+                                                    )
+                                                })
+                                        },
+                                    )),
                             )
                             .into_any_element()
                     })
@@ -600,8 +692,17 @@ impl TerminalPanel {
         let (g, i, label) = self.groups.iter().enumerate().find_map(|(g, group)| {
             group.tabs.iter().enumerate().find_map(|(i, tab)| {
                 let view = tab.view.read(cx);
-                (view.has_pending_approval() && front.as_ref() != Some(&tab.view))
-                    .then(|| (g, i, format!("Agent waiting: {} › {}", group.worktree.name(), view.title())))
+                (view.has_pending_approval() && front.as_ref() != Some(&tab.view)).then(|| {
+                    (
+                        g,
+                        i,
+                        format!(
+                            "Agent waiting: {} › {}",
+                            group.worktree.name(),
+                            view.title()
+                        ),
+                    )
+                })
             })
         })?;
         Some(
@@ -629,9 +730,13 @@ impl TerminalPanel {
             AgentStatus::Off => return None,
             AgentStatus::Running { port } => (
                 format!("Agents: {}", permission.label().to_lowercase()).into(),
-                format!("MCP server on 127.0.0.1:{port}. Click to change what agents may do.").into(),
+                format!("MCP server on 127.0.0.1:{port}. Click to change what agents may do.")
+                    .into(),
             ),
-            AgentStatus::Failed(err) => ("Agents: off".into(), format!("The MCP server didn't start: {err}").into()),
+            AgentStatus::Failed(err) => (
+                "Agents: off".into(),
+                format!("The MCP server didn't start: {err}").into(),
+            ),
         };
         Some(
             div().flex_shrink_0().child(
@@ -670,12 +775,22 @@ impl TerminalPanel {
                 .pb_2()
                 .gap_0p5()
                 .overflow_y_scroll()
-                .child(div().px_2().py_1().text_xs().text_color(muted).child("Worktrees"))
+                .child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(muted)
+                        .child("Worktrees"),
+                )
                 .children(self.groups.iter().enumerate().map(|(g, group)| {
                     let active = g == self.active_group;
                     let path = group.worktree.path.display().to_string();
                     let bell = group.tabs.iter().any(|t| t.bell);
-                    let waiting = group.tabs.iter().any(|t| t.view.read(cx).has_pending_approval());
+                    let waiting = group
+                        .tabs
+                        .iter()
+                        .any(|t| t.view.read(cx).has_pending_approval());
                     v_flex()
                         .id(("worktree", g))
                         .relative()
@@ -683,7 +798,13 @@ impl TerminalPanel {
                         .py_1p5()
                         .rounded(px(RADIUS_SMALL))
                         .text_color(if active { fg } else { muted })
-                        .when(active, |el| el.shadow(colors.shadow(0.5)).child(squircle(RADIUS_SMALL, colors.surface, Some(colors.border))))
+                        .when(active, |el| {
+                            el.shadow(colors.shadow(0.5)).child(squircle(
+                                RADIUS_SMALL,
+                                colors.surface,
+                                Some(colors.border),
+                            ))
+                        })
                         .when(!active, |el| el.hover(|s| s.bg(colors.hover)))
                         .tooltip(move |window, cx| Tooltip::new(path.clone()).build(window, cx))
                         .child(
@@ -692,17 +813,44 @@ impl TerminalPanel {
                                 .items_center()
                                 .text_sm()
                                 .child(div().flex_shrink_0().size_4().child(IconName::FolderOpen))
-                                .child(div().flex_1().min_w_0().truncate().child(group.worktree.name()))
-                                .when(waiting, |el| el.child(div().size_4().text_color(theme.blue).child(gpui_kit::assets::IconName::Bot)))
-                                .when(bell, |el| el.child(div().size(px(6.)).rounded_full().bg(theme.yellow)))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(group.worktree.name()),
+                                )
+                                .when(waiting, |el| {
+                                    el.child(
+                                        div()
+                                            .size_4()
+                                            .text_color(theme.blue)
+                                            .child(gpui_kit::assets::IconName::Bot),
+                                    )
+                                })
+                                .when(bell, |el| {
+                                    el.child(div().size(px(6.)).rounded_full().bg(theme.yellow))
+                                })
                                 .when(!group.tabs.is_empty(), |el| {
-                                    el.child(div().text_xs().text_color(muted).child(group.tabs.len().to_string()))
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .child(group.tabs.len().to_string()),
+                                    )
                                 }),
                         )
                         .children(group.worktree.branch.clone().map(|branch| {
-                            div().pl_6().text_xs().text_color(muted).truncate().child(branch)
+                            div()
+                                .pl_6()
+                                .text_xs()
+                                .text_color(muted)
+                                .truncate()
+                                .child(branch)
                         }))
-                        .on_click(cx.listener(move |this, _, window, cx| this.activate_worktree(g, window, cx)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.activate_worktree(g, window, cx)
+                        }))
                 })),
         )
     }
@@ -712,7 +860,9 @@ use gpui_kit::component::tooltip::Tooltip;
 
 impl Focusable for TerminalPanel {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.active_terminal().map(|t| t.focus_handle(cx)).unwrap_or_else(|| self.focus_handle.clone())
+        self.active_terminal()
+            .map(|t| t.focus_handle(cx))
+            .unwrap_or_else(|| self.focus_handle.clone())
     }
 }
 
@@ -724,10 +874,25 @@ impl Render for TerminalPanel {
         let terminal = self.active_terminal();
         // While an agent uses the terminal in front, its island glows.
         let mut shadow = colors.shadow(1.);
-        if terminal.as_ref().is_some_and(|t| crate::agent::recently_active(t.read(cx).id(), cx)) {
+        if terminal
+            .as_ref()
+            .is_some_and(|t| crate::agent::recently_active(t.read(cx).id(), cx))
+        {
             let accent = cx.theme().blue;
-            shadow.push(BoxShadow { color: accent.opacity(0.9), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(2.), inset: false });
-            shadow.push(BoxShadow { color: accent.opacity(0.45), offset: point(px(0.), px(0.)), blur_radius: px(14.), spread_radius: px(1.), inset: false });
+            shadow.push(BoxShadow {
+                color: accent.opacity(0.9),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: false,
+            });
+            shadow.push(BoxShadow {
+                color: accent.opacity(0.45),
+                offset: point(px(0.), px(0.)),
+                blur_radius: px(14.),
+                spread_radius: px(1.),
+                inset: false,
+            });
         }
         let content = div().flex_1().min_w_0().min_h_0().px_2().pb_2().child(
             div()
@@ -752,11 +917,29 @@ impl Render for TerminalPanel {
             .bg(colors.window)
             .text_color(fg)
             .map(|el| match self.mode {
-                TerminalMode::Window => {
-                    el.child(TitleBar::new().bg(colors.window).border_b_0().h(px(44.)).child(self.render_tab_strip(cx)))
-                }
-                TerminalMode::Panel => el.child(h_flex().flex_shrink_0().h(px(40.)).px_2().pt_1().child(self.render_tab_strip(cx))),
+                TerminalMode::Window => el.child(
+                    TitleBar::new()
+                        .bg(colors.window)
+                        .border_b_0()
+                        .h(px(44.))
+                        .child(self.render_tab_strip(cx)),
+                ),
+                TerminalMode::Panel => el.child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(40.))
+                        .px_2()
+                        .pt_1()
+                        .child(self.render_tab_strip(cx)),
+                ),
             })
-            .child(h_flex().flex_1().min_h_0().items_stretch().children(self.render_sidebar(cx)).child(content))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .children(self.render_sidebar(cx))
+                    .child(content),
+            )
     }
 }

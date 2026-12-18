@@ -54,9 +54,7 @@ impl WorktreeManager {
         }
 
         let branch_name = format!("bellona/{domain}/{task_id}");
-        let wt_str = wt_dir
-            .to_str()
-            .context("Non-UTF8 worktree path")?;
+        let wt_str = wt_dir.to_str().context("Non-UTF8 worktree path")?;
 
         let out = Command::new("git")
             .current_dir(&self.repo_root)
@@ -235,7 +233,9 @@ impl WorktreeManager {
             .current_dir(worktree_path)
             .args(["rev-parse", "HEAD"])
             .output()?;
-        Ok(Some(String::from_utf8_lossy(&rev.stdout).trim().to_string()))
+        Ok(Some(
+            String::from_utf8_lossy(&rev.stdout).trim().to_string(),
+        ))
     }
 
     /// Performs a zero-index `git merge-tree --write-tree` check and, if clean, creates a
@@ -326,7 +326,9 @@ impl WorktreeManager {
                 String::from_utf8_lossy(&commit_out.stderr)
             );
         }
-        let new_commit = String::from_utf8_lossy(&commit_out.stdout).trim().to_string();
+        let new_commit = String::from_utf8_lossy(&commit_out.stdout)
+            .trim()
+            .to_string();
 
         let update_out = Command::new("git")
             .current_dir(&self.repo_root)
@@ -465,7 +467,12 @@ impl WorktreeManager {
 
                 let (ahead, behind) = Command::new("git")
                     .current_dir(&self.repo_root)
-                    .args(["rev-list", "--left-right", "--count", &format!("HEAD...{branch}")])
+                    .args([
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        &format!("HEAD...{branch}"),
+                    ])
                     .output()
                     .ok()
                     .and_then(|o| {
@@ -499,14 +506,14 @@ fn clone_dir_cow(src: &Path, dst: &Path) -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     let args = ["-R", "--reflink=auto"];
 
-    let status = Command::new("cp")
-        .args(args)
-        .arg(src)
-        .arg(dst)
-        .status()?;
+    let status = Command::new("cp").args(args).arg(src).arg(dst).status()?;
 
     if !status.success() {
-        bail!("CoW clone failed from {} to {}", src.display(), dst.display());
+        bail!(
+            "CoW clone failed from {} to {}",
+            src.display(),
+            dst.display()
+        );
     }
     Ok(())
 }

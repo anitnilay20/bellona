@@ -16,24 +16,26 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use super::{
-    passkey_prompt::PendingPasskey,
-    settings_page::SettingsPage,
     island::{IslandColors, RADIUS_CONTENT, squircle},
     load_progress::{self, LoadProgress},
+    passkey_prompt::PendingPasskey,
+    settings_page::SettingsPage,
     tab::{SETTINGS_URL, Tab, TabContent},
     theme,
 };
 use crate::{
     actions::*,
     blocker::{self, Blocker},
-    engine::{self, content_blocker, EventSender, PageEvent, TabId, WebViewConfig},
+    engine::{self, EventSender, PageEvent, TabId, WebViewConfig, content_blocker},
     state::{AppState, PasskeyMode},
 };
 
 /// Longest a new tab waits for the content blocker before loading anyway.
 const DEFER_LIMIT: std::time::Duration = std::time::Duration::from_secs(4);
 
-const ZOOM_STEPS: &[f64] = &[0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+const ZOOM_STEPS: &[f64] = &[
+    0.5, 0.67, 0.75, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0,
+];
 
 /// Where a browser lives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +51,7 @@ pub enum BrowserMode {
 }
 
 /// Set-up for [`BrowserWindow::panel`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct PanelOptions {
     /// The tabs to open (the home page when empty).
     pub urls: Vec<String>,
@@ -58,15 +60,12 @@ pub struct PanelOptions {
     pub save_session: bool,
 }
 
-impl Default for PanelOptions {
-    fn default() -> Self {
-        Self { urls: Vec::new(), active: 0, save_session: false }
-    }
-}
-
 impl PanelOptions {
     pub fn url(url: impl Into<String>) -> Self {
-        Self { urls: vec![url.into()], ..Default::default() }
+        Self {
+            urls: vec![url.into()],
+            ..Default::default()
+        }
     }
 }
 
@@ -116,7 +115,12 @@ impl BrowserWindow {
     /// Opens a window with `urls` as tabs (the home page when empty).
     /// A browser that is `window`'s root view, with `urls` as tabs (the home page when
     /// empty).
-    pub fn new(urls: Vec<String>, active: usize, window: &mut Window, cx: &mut App) -> Entity<Self> {
+    pub fn new(
+        urls: Vec<String>,
+        active: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         Self::create(BrowserMode::Window, urls, active, true, window, cx)
     }
 
@@ -124,7 +128,14 @@ impl BrowserWindow {
     /// parent); call [`set_visible`](Self::set_visible) when you stop rendering it, since
     /// web pages are native views that otherwise stay on screen.
     pub fn panel(options: PanelOptions, window: &mut Window, cx: &mut App) -> Entity<Self> {
-        Self::create(BrowserMode::Panel, options.urls, options.active, options.save_session, window, cx)
+        Self::create(
+            BrowserMode::Panel,
+            options.urls,
+            options.active,
+            options.save_session,
+            window,
+            cx,
+        )
     }
 
     fn create(
@@ -137,9 +148,8 @@ impl BrowserWindow {
     ) -> Entity<Self> {
         cx.new(|cx| {
             let focus_handle = cx.focus_handle();
-            let address = cx.new(|cx| {
-                InputState::new(window, cx).placeholder("Search or type a URL")
-            });
+            let address =
+                cx.new(|cx| InputState::new(window, cx).placeholder("Search or type a URL"));
             let find_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
             let subscriptions = vec![
                 cx.subscribe_in(&address, window, Self::on_address_event),
@@ -158,7 +168,9 @@ impl BrowserWindow {
                     crate::agent::browser_focused(cx.entity_id(), cx);
                 }),
                 cx.observe_window_appearance(window, |this, window, cx| {
-                    if this.mode == BrowserMode::Window && AppState::settings(cx).theme == ThemeChoice::System {
+                    if this.mode == BrowserMode::Window
+                        && AppState::settings(cx).theme == ThemeChoice::System
+                    {
                         this.applied_theme = None;
                         this.on_state_changed(window, cx);
                     }
@@ -232,8 +244,18 @@ impl BrowserWindow {
         engine::next_tab_id()
     }
 
-    fn insert_tab(&mut self, tab: Tab, activate: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let ix = if self.tabs.is_empty() { 0 } else { self.active + 1 };
+    fn insert_tab(
+        &mut self,
+        tab: Tab,
+        activate: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ix = if self.tabs.is_empty() {
+            0
+        } else {
+            self.active + 1
+        };
         let webview = tab.webview().cloned();
         self.tabs.insert(ix, tab);
         if (activate || self.tabs.len() == 1) && self.visible {
@@ -266,7 +288,9 @@ impl BrowserWindow {
         let id = self.alloc_id();
         // Until the first rules are compiled, hold the load so ads don't slip through.
         let blocker_state = Blocker::get(cx);
-        let defer = blocker_state.is_busy() && blocker_state.lists.is_empty() && blocker::active_for(&url, cx);
+        let defer = blocker_state.is_busy()
+            && blocker_state.lists.is_empty()
+            && blocker::active_for(&url, cx);
         let deferred_url = defer.then(|| url.clone());
         if defer {
             cx.spawn_in(window, async move |this, cx| {
@@ -319,10 +343,10 @@ impl BrowserWindow {
             return;
         }
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(w) = tab.webview() {
-                if i != ix {
-                    w.update(cx, |w, _| w.hide());
-                }
+            if let Some(w) = tab.webview()
+                && i != ix
+            {
+                w.update(cx, |w, _| w.hide());
             }
         }
         self.active = ix;
@@ -347,7 +371,11 @@ impl BrowserWindow {
         self.abandon_passkey_for_tab(id, window, cx);
         let closing = &self.tabs[ix];
         let closed = ClosedTab {
-            url: if closing.is_settings() { SETTINGS_URL.into() } else { closing.url.clone() },
+            url: if closing.is_settings() {
+                SETTINGS_URL.into()
+            } else {
+                closing.url.clone()
+            },
             title: closing.title.clone(),
             index: ix,
         };
@@ -380,7 +408,12 @@ impl BrowserWindow {
 
     /// Reopens the most recently closed tab, or entry `which` of the recently closed
     /// list, at its old position.
-    pub(super) fn reopen_closed(&mut self, which: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn reopen_closed(
+        &mut self,
+        which: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let closed = &mut cx.global_mut::<AppState>().closed_tabs;
         let Some(tab) = (match which {
             Some(ix) => closed.take(ix),
@@ -402,7 +435,12 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    fn reopen_closed_tab(&mut self, _: &ReopenClosedTab, window: &mut Window, cx: &mut Context<Self>) {
+    fn reopen_closed_tab(
+        &mut self,
+        _: &ReopenClosedTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.reopen_closed(None, window, cx);
     }
 
@@ -446,7 +484,12 @@ impl BrowserWindow {
             return;
         }
         self.visible = visible;
-        if let Some(w) = self.tabs.get(self.active).and_then(|t| t.webview()).cloned() {
+        if let Some(w) = self
+            .tabs
+            .get(self.active)
+            .and_then(|t| t.webview())
+            .cloned()
+        {
             w.update(cx, |w, _| if visible { w.show() } else { w.hide() });
         }
         cx.notify();
@@ -457,7 +500,13 @@ impl BrowserWindow {
     }
 
     /// Opens an address or search terms, in the active tab or a new one.
-    pub fn open(&mut self, input: &str, new_tab: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(
+        &mut self,
+        input: &str,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if new_tab {
             if let Some(url) = omnibox::resolve(input, AppState::settings(cx).search_engine) {
                 self.open_url_in_new_tab(url, true, window, cx);
@@ -485,17 +534,29 @@ impl BrowserWindow {
             .tabs
             .iter()
             .filter(|t| !t.url.is_empty())
-            .map(|t| if t.is_settings() { SETTINGS_URL.to_string() } else { t.url.clone() })
+            .map(|t| {
+                if t.is_settings() {
+                    SETTINGS_URL.to_string()
+                } else {
+                    t.url.clone()
+                }
+            })
             .collect();
         let _ = cx;
-        Session { urls, active: self.active }.save();
+        Session {
+            urls,
+            active: self.active,
+        }
+        .save();
     }
 
     // ------------------------------------------------------------ navigation
 
     pub(super) fn navigate(&mut self, input: &str, window: &mut Window, cx: &mut Context<Self>) {
         let engine = AppState::settings(cx).search_engine;
-        let Some(url) = omnibox::resolve(input, engine) else { return };
+        let Some(url) = omnibox::resolve(input, engine) else {
+            return;
+        };
         if url == SETTINGS_URL {
             self.open_settings(&OpenSettings, window, cx);
             return;
@@ -519,8 +580,16 @@ impl BrowserWindow {
 
     /// Loads `url` in the tab at `ix` without moving focus (for agents). Returns false
     /// for the settings tab, which can't show pages.
-    pub(super) fn load_in_tab(&mut self, ix: usize, url: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(webview) = self.tabs[ix].webview().cloned() else { return false };
+    pub(super) fn load_in_tab(
+        &mut self,
+        ix: usize,
+        url: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(webview) = self.tabs[ix].webview().cloned() else {
+            return false;
+        };
         let tab = &mut self.tabs[ix];
         tab.url = url.clone();
         tab.loading = true;
@@ -540,7 +609,9 @@ impl BrowserWindow {
         if tab.is_settings() {
             return;
         }
-        let fading = tab.progress.is_some_and(|p| p.opacity(std::time::Instant::now()) < 1.);
+        let fading = tab
+            .progress
+            .is_some_and(|p| p.opacity(std::time::Instant::now()) < 1.);
         if tab.progress.is_none() || fading {
             tab.progress = Some(LoadProgress::start());
         }
@@ -555,7 +626,9 @@ impl BrowserWindow {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(load_progress::TICK).await;
-                let keep = this.update(cx, |this, cx| this.tick_progress(cx)).unwrap_or(false);
+                let keep = this
+                    .update(cx, |this, cx| this.tick_progress(cx))
+                    .unwrap_or(false);
                 if !keep {
                     break;
                 }
@@ -570,8 +643,12 @@ impl BrowserWindow {
         let mut any = false;
         let mut active_changed = false;
         for (ix, tab) in self.tabs.iter_mut().enumerate() {
-            let Some(mut progress) = tab.progress else { continue };
-            let estimate = tab.webview().and_then(|w| engine::load_progress(w.read(cx).raw()));
+            let Some(mut progress) = tab.progress else {
+                continue;
+            };
+            let estimate = tab
+                .webview()
+                .and_then(|w| engine::load_progress(w.read(cx).raw()));
             let keep = progress.step(tab.loading, estimate, now);
             let next = keep.then_some(progress);
             if next != tab.progress && ix == self.active {
@@ -619,15 +696,24 @@ impl BrowserWindow {
             self.load_deferred(None, cx);
             if !lists.is_empty() {
                 for id in std::mem::take(&mut self.loaded_unprotected) {
-                    if let Some(w) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.webview()) {
+                    if let Some(w) = self
+                        .tabs
+                        .iter()
+                        .find(|t| t.id == id)
+                        .and_then(|t| t.webview())
+                    {
                         let _ = w.read(cx).raw().reload();
                     }
                 }
             }
-            if let Some(id) = self.reload_after_blocker.take() {
-                if let Some(w) = self.tabs.iter().find(|t| t.id == id).and_then(|t| t.webview()) {
-                    let _ = w.read(cx).raw().reload();
-                }
+            if let Some(id) = self.reload_after_blocker.take()
+                && let Some(w) = self
+                    .tabs
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.webview())
+            {
+                let _ = w.read(cx).raw().reload();
             }
         }
         cx.notify();
@@ -652,7 +738,9 @@ impl BrowserWindow {
     /// rules are rebuilt.
     pub(super) fn toggle_site_blocking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (id, url) = (self.active_tab().id, self.active_tab().url.clone());
-        let Some(allowed) = blocker::toggle_site(&url, cx) else { return };
+        let Some(allowed) = blocker::toggle_site(&url, cx) else {
+            return;
+        };
         self.reload_after_blocker = Some(id);
         let site = browser_core::adblock::site_of(&url).unwrap_or_default();
         let message = if allowed {
@@ -677,7 +765,9 @@ impl BrowserWindow {
     fn record_visit(&self, ix: usize, cx: &mut App) {
         let (title, url) = (self.tabs[ix].title.clone(), self.tabs[ix].url.clone());
         if AppState::settings(cx).save_history {
-            cx.global_mut::<AppState>().library.record_visit(&title, &url);
+            cx.global_mut::<AppState>()
+                .library
+                .record_visit(&title, &url);
         }
     }
 
@@ -688,7 +778,9 @@ impl BrowserWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(ix) = self.tab_ix(tab_id) else { return };
+        let Some(ix) = self.tab_ix(tab_id) else {
+            return;
+        };
         let is_active = ix == self.active;
         let address_focused = self.address.focus_handle(cx).is_focused(window);
         let sync = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
@@ -731,7 +823,9 @@ impl BrowserWindow {
                 self.tabs[ix].title = title.clone();
                 let url = self.tabs[ix].url.clone();
                 if AppState::settings(cx).save_history {
-                    cx.global_mut::<AppState>().library.update_title(&url, &title);
+                    cx.global_mut::<AppState>()
+                        .library
+                        .update_title(&url, &title);
                 }
                 if is_active {
                     self.update_window_title(window, cx);
@@ -756,7 +850,10 @@ impl BrowserWindow {
                 window.push_notification(Notification::info(format!("Downloading {name}")), cx);
             }
             PageEvent::DownloadFinished(path, ok) => {
-                let name = path.as_deref().map(downloads::file_name).unwrap_or_else(|| "file".into());
+                let name = path
+                    .as_deref()
+                    .map(downloads::file_name)
+                    .unwrap_or_else(|| "file".into());
                 let note = if ok {
                     Notification::success(format!("Downloaded {name}"))
                 } else {
@@ -832,7 +929,9 @@ impl BrowserWindow {
     }
 
     pub(super) fn find_in_page(&self, query: &str, backwards: bool, cx: &App) {
-        let Some(webview) = self.active_tab().webview() else { return };
+        let Some(webview) = self.active_tab().webview() else {
+            return;
+        };
         if query.is_empty() {
             return;
         }
@@ -924,13 +1023,22 @@ impl BrowserWindow {
 
     fn zoom_in(&mut self, _: &ZoomIn, _: &mut Window, cx: &mut Context<Self>) {
         let z = self.active_tab().zoom;
-        let next = ZOOM_STEPS.iter().copied().find(|s| *s > z + 0.001).unwrap_or(z);
+        let next = ZOOM_STEPS
+            .iter()
+            .copied()
+            .find(|s| *s > z + 0.001)
+            .unwrap_or(z);
         self.set_zoom(next, cx);
     }
 
     fn zoom_out(&mut self, _: &ZoomOut, _: &mut Window, cx: &mut Context<Self>) {
         let z = self.active_tab().zoom;
-        let next = ZOOM_STEPS.iter().rev().copied().find(|s| *s < z - 0.001).unwrap_or(z);
+        let next = ZOOM_STEPS
+            .iter()
+            .rev()
+            .copied()
+            .find(|s| *s < z - 0.001)
+            .unwrap_or(z);
         self.set_zoom(next, cx);
     }
 
@@ -950,7 +1058,12 @@ impl BrowserWindow {
         cx.notify();
     }
 
-    pub(super) fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_find(
+        &mut self,
+        _: &CloseFind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.find_open {
             cx.propagate();
             return;
@@ -983,23 +1096,45 @@ impl BrowserWindow {
         }
     }
 
-    pub(super) fn toggle_bookmark(&mut self, _: &ToggleBookmark, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toggle_bookmark(
+        &mut self,
+        _: &ToggleBookmark,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.active_tab();
         if tab.is_settings() || tab.url.is_empty() {
             return;
         }
         let (title, url) = (tab.label().to_string(), tab.url.clone());
-        let added = cx.global_mut::<AppState>().library.toggle_bookmark(&title, &url);
-        let msg = if added { "Bookmark added" } else { "Bookmark removed" };
+        let added = cx
+            .global_mut::<AppState>()
+            .library
+            .toggle_bookmark(&title, &url);
+        let msg = if added {
+            "Bookmark added"
+        } else {
+            "Bookmark removed"
+        };
         window.push_notification(Notification::info(msg), cx);
         cx.notify();
     }
 
-    fn toggle_bookmarks_bar(&mut self, _: &ToggleBookmarksBar, _: &mut Window, cx: &mut Context<Self>) {
+    fn toggle_bookmarks_bar(
+        &mut self,
+        _: &ToggleBookmarksBar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         AppState::update_settings(cx, |s| s.show_bookmarks_bar = !s.show_bookmarks_bar);
     }
 
-    pub(super) fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_settings(
+        &mut self,
+        _: &OpenSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(ix) = self.tabs.iter().position(Tab::is_settings) {
             self.activate(ix, window, cx);
             return;
@@ -1069,9 +1204,11 @@ impl Render for BrowserWindow {
             .relative()
             .size_full()
             .when(self.mode == BrowserMode::Window, |d| {
-                d.rounded(px(RADIUS_CONTENT))
-                    .shadow(shadow)
-                    .child(squircle(RADIUS_CONTENT, page_fill, None))
+                d.rounded(px(RADIUS_CONTENT)).shadow(shadow).child(squircle(
+                    RADIUS_CONTENT,
+                    page_fill,
+                    None,
+                ))
             })
             .when(self.mode == BrowserMode::Panel, |d| d.bg(page_fill))
             .child(
@@ -1080,12 +1217,25 @@ impl Render for BrowserWindow {
                     .top_0()
                     .left_0()
                     .size_full()
-                    .p(px(if self.active_tab().is_settings() { 4. } else { 0. }))
+                    .p(px(if self.active_tab().is_settings() {
+                        4.
+                    } else {
+                        0.
+                    }))
                     .child(page),
             )
-            .children(self.render_find_bar(cx).map(|el| deferred(el).with_priority(1)))
-            .children(self.render_link_preview(cx).map(|el| deferred(el).with_priority(1)))
-            .children(self.render_progress_bar(cx).map(|el| deferred(el).with_priority(1)));
+            .children(
+                self.render_find_bar(cx)
+                    .map(|el| deferred(el).with_priority(1)),
+            )
+            .children(
+                self.render_link_preview(cx)
+                    .map(|el| deferred(el).with_priority(1)),
+            )
+            .children(
+                self.render_progress_bar(cx)
+                    .map(|el| deferred(el).with_priority(1)),
+            );
 
         let content = match self.mode {
             BrowserMode::Window => div().flex_1().min_h_0().px_2().pb_2().child(inner),
@@ -1131,11 +1281,18 @@ impl Render for BrowserWindow {
                         .child(self.render_tab_strip(cx)),
                 ),
                 BrowserMode::Panel => el.child(
-                    h_flex().flex_shrink_0().h(px(40.)).px_2().pt_1().child(self.render_tab_strip(cx)),
+                    h_flex()
+                        .flex_shrink_0()
+                        .h(px(40.))
+                        .px_2()
+                        .pt_1()
+                        .child(self.render_tab_strip(cx)),
                 ),
             })
             .child(self.render_toolbar(window, cx))
-            .when(settings.show_bookmarks_bar, |el| el.children(self.render_bookmarks_bar(cx)))
+            .when(settings.show_bookmarks_bar, |el| {
+                el.children(self.render_bookmarks_bar(cx))
+            })
             .child(content)
     }
 }

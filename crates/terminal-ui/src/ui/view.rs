@@ -15,11 +15,11 @@ use alacritty_terminal::{
 };
 use futures::{StreamExt as _, channel::oneshot};
 use gpui_kit::component::{
-    IconName, Sizable as _,
-    ActiveTheme as _,
+    ActiveTheme as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex,
+    h_flex,
     input::{Input, InputEvent, InputState},
+    v_flex,
 };
 use gpui_kit::*;
 
@@ -137,7 +137,10 @@ impl TerminalView {
                 Ok((session, mut events)) => {
                     tasks.push(cx.spawn(async move |this, cx| {
                         while let Some(event) = events.next().await {
-                            if this.update(cx, |this, cx| this.on_session_event(event, cx)).is_err() {
+                            if this
+                                .update(cx, |this, cx| this.on_session_event(event, cx))
+                                .is_err()
+                            {
                                 break;
                             }
                         }
@@ -193,7 +196,10 @@ impl TerminalView {
             let (session, mut events) = Session::log_viewer(options, palette);
             let task = cx.spawn(async move |this, cx| {
                 while let Some(event) = events.next().await {
-                    if this.update(cx, |this, cx| this.on_session_event(event, cx)).is_err() {
+                    if this
+                        .update(cx, |this, cx| this.on_session_event(event, cx))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -287,9 +293,18 @@ impl TerminalView {
     }
 
     /// Asks the user, in a bar over the terminal, to allow an agent's action.
-    pub(crate) fn request_approval(&mut self, action: &'static str, detail: String, cx: &mut Context<Self>) -> oneshot::Receiver<Decision> {
+    pub(crate) fn request_approval(
+        &mut self,
+        action: &'static str,
+        detail: String,
+        cx: &mut Context<Self>,
+    ) -> oneshot::Receiver<Decision> {
         let (reply, receiver) = oneshot::channel();
-        self.approvals.push_back(Approval { action, detail, reply });
+        self.approvals.push_back(Approval {
+            action,
+            detail,
+            reply,
+        });
         cx.emit(TerminalEvent::ApprovalChanged);
         cx.notify();
         receiver
@@ -304,7 +319,12 @@ impl TerminalView {
 
     /// Answers the oldest thing an agent asked to do here, as the bar's buttons do (for
     /// hosts that ask in their own UI).
-    pub fn answer_approval(&mut self, decision: Decision, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn answer_approval(
+        &mut self,
+        decision: Decision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(approval) = self.approvals.pop_front() {
             let _ = approval.reply.send(decision);
         }
@@ -344,15 +364,31 @@ impl TerminalView {
                 .shadow(colors.shadow(2.))
                 .occlude()
                 .cursor(CursorStyle::Arrow)
-                .child(squircle(RADIUS_CONTROL, colors.surface, Some(accent.opacity(0.6))))
+                .child(squircle(
+                    RADIUS_CONTROL,
+                    colors.surface,
+                    Some(accent.opacity(0.6)),
+                ))
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
                         .text_sm()
-                        .child(div().size_4().text_color(accent).child(gpui_kit::assets::IconName::Bot))
+                        .child(
+                            div()
+                                .size_4()
+                                .text_color(accent)
+                                .child(gpui_kit::assets::IconName::Bot),
+                        )
                         .child(title)
-                        .when(more > 0, |el| el.child(div().text_xs().text_color(muted).child(format!("+{more} more")))),
+                        .when(more > 0, |el| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(format!("+{more} more")),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -376,7 +412,9 @@ impl TerminalView {
                                 .ghost()
                                 .small()
                                 .label("Deny")
-                                .on_click(cx.listener(|this, _, window, cx| this.answer_approval(Decision::Deny, window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.answer_approval(Decision::Deny, window, cx)
+                                })),
                         )
                         .child(
                             Button::new("approval-always")
@@ -384,14 +422,18 @@ impl TerminalView {
                                 .small()
                                 .label("Allow all in this tab")
                                 .tooltip("Allow everything agents ask in this tab without asking")
-                                .on_click(cx.listener(|this, _, window, cx| this.answer_approval(Decision::AllowAlways, window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.answer_approval(Decision::AllowAlways, window, cx)
+                                })),
                         )
                         .child(
                             Button::new("approval-allow")
                                 .primary()
                                 .small()
                                 .label("Allow")
-                                .on_click(cx.listener(|this, _, window, cx| this.answer_approval(Decision::Allow, window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.answer_approval(Decision::Allow, window, cx)
+                                })),
                         ),
                 ),
         )
@@ -401,7 +443,9 @@ impl TerminalView {
     pub fn open_find(&mut self, query: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         self.find(&Find, window, cx);
         if let Some(query) = query {
-            self.search_input.update(cx, |input, cx| input.set_value(query.to_string(), window, cx));
+            self.search_input.update(cx, |input, cx| {
+                input.set_value(query.to_string(), window, cx)
+            });
             self.run_search(None, cx);
         }
     }
@@ -450,7 +494,9 @@ impl TerminalView {
         command: &str,
         cx: &mut Context<Self>,
     ) -> Result<futures::channel::oneshot::Receiver<RunResult>, RunError> {
-        let Ok(session) = &self.session else { return Err(RunError::Exited) };
+        let Ok(session) = &self.session else {
+            return Err(RunError::Exited);
+        };
         let receiver = session.run(command)?;
         if session.term().grid().display_offset() != 0 || self.scroll_px > px(0.) {
             session.scroll(Scroll::Bottom);
@@ -475,7 +521,10 @@ impl TerminalView {
     }
 
     fn mode(&self) -> TermMode {
-        self.session.as_ref().map(|s| s.mode()).unwrap_or(TermMode::empty())
+        self.session
+            .as_ref()
+            .map(|s| s.mode())
+            .unwrap_or(TermMode::empty())
     }
 
     /// Keeps the palette in step with the app's theme.
@@ -495,7 +544,12 @@ impl TerminalView {
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let m = keystroke.modifiers;
-        let mods = Mods { shift: m.shift, alt: m.alt, ctrl: m.control, cmd: m.platform };
+        let mods = Mods {
+            shift: m.shift,
+            alt: m.alt,
+            ctrl: m.control,
+            cmd: m.platform,
+        };
         let app_cursor = self.mode().contains(TermMode::APP_CURSOR);
         let option_as_meta = TerminalSettings::get(cx).option_as_meta;
         // Everything else (plain text) arrives through the input handler.
@@ -518,10 +572,20 @@ impl TerminalView {
         let columns = term.columns();
         let col_f = (x / layout.cell_width).max(0.);
         let column = (col_f as usize).min(columns - 1);
-        let row = ((y / layout.line_height).floor() as i32).clamp(0, term.screen_lines() as i32 - 1);
-        let side = if col_f.fract() > 0.5 { Side::Right } else { Side::Left };
+        let row =
+            ((y / layout.line_height).floor() as i32).clamp(0, term.screen_lines() as i32 - 1);
+        let side = if col_f.fract() > 0.5 {
+            Side::Right
+        } else {
+            Side::Left
+        };
         let line = Line(row - term.grid().display_offset() as i32);
-        Some((GridPoint::new(line, Column(column)), side, column, row as usize))
+        Some((
+            GridPoint::new(line, Column(column)),
+            side,
+            column,
+            row as usize,
+        ))
     }
 
     /// Whether mouse events go to the program instead of selecting (Shift overrides).
@@ -529,9 +593,24 @@ impl TerminalView {
         !shift && self.mode().intersects(TermMode::MOUSE_MODE)
     }
 
-    fn report_mouse(&mut self, button: ReportButton, pressed: bool, motion: bool, position: Point<Pixels>, m: Modifiers, cx: &mut Context<Self>) {
-        let Some((_, _, column, row)) = self.grid_point(position) else { return };
-        let mods = Mods { shift: m.shift, alt: m.alt, ctrl: m.control, cmd: false };
+    fn report_mouse(
+        &mut self,
+        button: ReportButton,
+        pressed: bool,
+        motion: bool,
+        position: Point<Pixels>,
+        m: Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((_, _, column, row)) = self.grid_point(position) else {
+            return;
+        };
+        let mods = Mods {
+            shift: m.shift,
+            alt: m.alt,
+            ctrl: m.control,
+            cmd: false,
+        };
         let sgr = self.mode().contains(TermMode::SGR_MOUSE);
         if let Some(bytes) = input::encode_mouse(button, pressed, motion, column, row, mods, sgr)
             && let Ok(session) = &self.session
@@ -541,7 +620,12 @@ impl TerminalView {
         }
     }
 
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         window.focus(&self.focus_handle, cx);
         if self.reports_mouse(event.modifiers.shift) {
             let button = match event.button {
@@ -555,7 +639,9 @@ impl TerminalView {
         if event.button != MouseButton::Left {
             return;
         }
-        let Some((point, side, ..)) = self.grid_point(event.position) else { return };
+        let Some((point, side, ..)) = self.grid_point(event.position) else {
+            return;
+        };
         let kind = match event.click_count {
             2 => SelectionType::Semantic,
             3.. => SelectionType::Lines,
@@ -601,7 +687,9 @@ impl TerminalView {
                 session.scroll(Scroll::Delta(-1));
             }
         }
-        let Some((point, side, ..)) = self.grid_point(event.position) else { return };
+        let Some((point, side, ..)) = self.grid_point(event.position) else {
+            return;
+        };
         if let Ok(session) = &self.session
             && let Some(selection) = session.term().selection.as_mut()
         {
@@ -635,7 +723,9 @@ impl TerminalView {
         let dy = event.delta.pixel_delta(layout.line_height).y;
         let mode = self.mode();
         // Programs that take the mouse, or full-screen ones (less, vim) that take arrows.
-        if self.reports_mouse(event.modifiers.shift) || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL) {
+        if self.reports_mouse(event.modifiers.shift)
+            || mode.contains(TermMode::ALT_SCREEN | TermMode::ALTERNATE_SCROLL)
+        {
             self.scroll_px += dy;
             let lines = (self.scroll_px / layout.line_height).trunc() as i32;
             if lines == 0 {
@@ -645,12 +735,17 @@ impl TerminalView {
             let up = lines > 0;
             for _ in 0..lines.unsigned_abs().min(20) {
                 if self.reports_mouse(event.modifiers.shift) {
-                    let button = if up { ReportButton::WheelUp } else { ReportButton::WheelDown };
+                    let button = if up {
+                        ReportButton::WheelUp
+                    } else {
+                        ReportButton::WheelDown
+                    };
                     self.report_mouse(button, true, false, event.position, event.modifiers, cx);
                 } else if let Ok(session) = &self.session {
                     let app_cursor = mode.contains(TermMode::APP_CURSOR);
                     let key = if up { "up" } else { "down" };
-                    if let Some(bytes) = input::encode_key(key, Mods::default(), app_cursor, false) {
+                    if let Some(bytes) = input::encode_key(key, Mods::default(), app_cursor, false)
+                    {
                         session.write(&bytes);
                     }
                 }
@@ -681,7 +776,14 @@ impl TerminalView {
             delta -= 1;
         }
         if offset >= history || px_left < px(0.) {
-            px_left = px_left.clamp(px(0.), if offset >= history { px(0.) } else { line_height });
+            px_left = px_left.clamp(
+                px(0.),
+                if offset >= history {
+                    px(0.)
+                } else {
+                    line_height
+                },
+            );
         }
         if delta != 0 {
             term.scroll_display(Scroll::Delta(delta));
@@ -705,7 +807,9 @@ impl TerminalView {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
         let bracketed = self.mode().contains(TermMode::BRACKETED_PASTE);
         self.clear_selection();
         self.write(&input::encode_paste(&text, bracketed), cx);
@@ -773,8 +877,15 @@ impl TerminalView {
     fn find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
         self.search_open = true;
         // Start from the selected text, like other macOS apps.
-        if let Some(text) = self.session.as_ref().ok().and_then(|s| s.selection_text()).filter(|t| !t.contains('\n')) {
-            self.search_input.update(cx, |input, cx| input.set_value(text, window, cx));
+        if let Some(text) = self
+            .session
+            .as_ref()
+            .ok()
+            .and_then(|s| s.selection_text())
+            .filter(|t| !t.contains('\n'))
+        {
+            self.search_input
+                .update(cx, |input, cx| input.set_value(text, window, cx));
         }
         self.search_input.update(cx, |input, cx| {
             input.focus(window, cx);
@@ -807,7 +918,13 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_search_event(&mut self, input: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_search_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match event {
             InputEvent::Change => {
                 let query = input.read(cx).value().to_string();
@@ -815,9 +932,14 @@ impl TerminalView {
                 self.run_search(None, cx);
             }
             // Enter goes up to older output, Shift-Enter back down.
-            InputEvent::PressEnter { shift, .. } => {
-                self.run_search(Some(if *shift { Direction::Right } else { Direction::Left }), cx)
-            }
+            InputEvent::PressEnter { shift, .. } => self.run_search(
+                Some(if *shift {
+                    Direction::Right
+                } else {
+                    Direction::Left
+                }),
+                cx,
+            ),
             _ => {}
         }
     }
@@ -836,7 +958,9 @@ impl TerminalView {
         if direction.is_none() {
             self.search.current = None;
         }
-        let found: Option<Match> = self.search.find(&term, direction.unwrap_or(Direction::Left));
+        let found: Option<Match> = self
+            .search
+            .find(&term, direction.unwrap_or(Direction::Left));
         self.search_failed = found.is_none();
         if let Some(found) = found {
             term.scroll_to_point(*found.start());
@@ -867,16 +991,30 @@ impl TerminalView {
                 .shadow(colors.shadow(2.))
                 .occlude()
                 .on_action(cx.listener(Self::close_find))
-                .child(squircle(RADIUS_CONTROL, colors.surface, Some(colors.border)))
-                .child(div().flex_1().child(Input::new(&self.search_input).small().appearance(false)))
-                .when(self.search_failed, |el| el.child(div().text_xs().text_color(muted).child("No results")))
+                .child(squircle(
+                    RADIUS_CONTROL,
+                    colors.surface,
+                    Some(colors.border),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.search_input).small().appearance(false)),
+                )
+                .when(self.search_failed, |el| {
+                    el.child(div().text_xs().text_color(muted).child("No results"))
+                })
                 .child(
                     Button::new("find-up")
                         .ghost()
                         .xsmall()
                         .icon(IconName::ChevronUp)
                         .tooltip("Older match (Enter)")
-                        .on_click(cx.listener(|this, _, _, cx| this.run_search(Some(Direction::Left), cx))),
+                        .on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.run_search(Some(Direction::Left), cx)
+                            }),
+                        ),
                 )
                 .child(
                     Button::new("find-down")
@@ -884,7 +1022,9 @@ impl TerminalView {
                         .xsmall()
                         .icon(IconName::ChevronDown)
                         .tooltip("Newer match (Shift-Enter)")
-                        .on_click(cx.listener(|this, _, _, cx| this.run_search(Some(Direction::Right), cx))),
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.run_search(Some(Direction::Right), cx)
+                        })),
                 )
                 .child(
                     Button::new("find-close")
@@ -944,9 +1084,19 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::scroll_page_down))
             .on_action(cx.listener(Self::scroll_to_top))
             .on_action(cx.listener(Self::scroll_to_bottom))
-            .on_action(cx.listener(|this, _: &IncreaseFontSize, _, cx| this.change_font_size(Some(1.), cx)))
-            .on_action(cx.listener(|this, _: &DecreaseFontSize, _, cx| this.change_font_size(Some(-1.), cx)))
-            .on_action(cx.listener(|this, _: &ResetFontSize, _, cx| this.change_font_size(None, cx)))
+            .on_action(
+                cx.listener(|this, _: &IncreaseFontSize, _, cx| {
+                    this.change_font_size(Some(1.), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &DecreaseFontSize, _, cx| {
+                    this.change_font_size(Some(-1.), cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ResetFontSize, _, cx| this.change_font_size(None, cx)),
+            )
             .child(TerminalElement::new(cx.entity()))
             .children(message.map(|text| {
                 div()
@@ -967,12 +1117,26 @@ impl Render for TerminalView {
 
 // Text from the keyboard (after input methods and dead keys) goes to the program.
 impl EntityInputHandler for TerminalView {
-    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+    fn text_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: &mut Option<Range<usize>>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<String> {
         None
     }
 
-    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        Some(UTF16Selection { range: 0..0, reversed: false })
+    fn selected_text_range(
+        &mut self,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: 0..0,
+            reversed: false,
+        })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -984,7 +1148,13 @@ impl EntityInputHandler for TerminalView {
         cx.notify();
     }
 
-    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+    fn replace_text_in_range(
+        &mut self,
+        _: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.marked_text.clear();
         self.clear_selection();
         self.write(text.as_bytes(), cx);
@@ -1003,7 +1173,13 @@ impl EntityInputHandler for TerminalView {
     }
 
     /// Input method windows open at the cursor.
-    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+    fn bounds_for_range(
+        &mut self,
+        _: Range<usize>,
+        _: Bounds<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
         let layout = self.layout?;
         let session = self.session.as_ref().ok()?;
         let term = session.term();
@@ -1013,10 +1189,18 @@ impl EntityInputHandler for TerminalView {
             layout.bounds.left() + px(PADDING) + layout.cell_width * cursor.column.0 as f32,
             layout.bounds.top() + px(PADDING) + layout.line_height * row as f32,
         );
-        Some(Bounds::new(origin, size(layout.cell_width, layout.line_height)))
+        Some(Bounds::new(
+            origin,
+            size(layout.cell_width, layout.line_height),
+        ))
     }
 
-    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+    fn character_index_for_point(
+        &mut self,
+        _: Point<Pixels>,
+        _: &mut Window,
+        _: &mut Context<Self>,
+    ) -> Option<usize> {
         None
     }
 }
@@ -1043,6 +1227,12 @@ impl ThemeExt for App {
 
 /// The shell's file name, as a first title until the shell reports what's running.
 fn shell_name(program: Option<&str>) -> String {
-    let shell = program.map(str::to_string).or_else(|| std::env::var("SHELL").ok()).unwrap_or_else(|| "zsh".into());
-    std::path::Path::new(&shell).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(shell)
+    let shell = program
+        .map(str::to_string)
+        .or_else(|| std::env::var("SHELL").ok())
+        .unwrap_or_else(|| "zsh".into());
+    std::path::Path::new(&shell)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or(shell)
 }

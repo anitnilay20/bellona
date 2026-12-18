@@ -53,6 +53,7 @@ pub struct QrMatrix {
 }
 
 #[derive(Clone, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum HybridRequest {
     Create {
         rp_id: String,
@@ -239,13 +240,19 @@ fn encode_qr_url(
     let op = if is_create { "mc" } else { "ga" };
     // Matches Chromium `device::cablev2::qr::Encode` (`supports_linking = false` for WebAuthn).
     let map = Value::Map(vec![
-        (Value::Integer(0.into()), Value::Bytes(compressed_pub.to_vec())),
+        (
+            Value::Integer(0.into()),
+            Value::Bytes(compressed_pub.to_vec()),
+        ),
         (Value::Integer(1.into()), Value::Bytes(qr_secret.to_vec())),
         (
             Value::Integer(2.into()),
             Value::Integer((KNOWN_TUNNEL_DOMAINS.len() as u64).into()),
         ),
-        (Value::Integer(3.into()), Value::Integer(timestamp_secs.into())),
+        (
+            Value::Integer(3.into()),
+            Value::Integer(timestamp_secs.into()),
+        ),
         (Value::Integer(4.into()), Value::Bool(false)),
         (Value::Integer(5.into()), Value::Text(op.into())),
     ]);
@@ -261,7 +268,11 @@ fn digit_encode(bytes: &[u8]) -> String {
         let mut buf = [0u8; 8];
         buf[..chunk.len()].copy_from_slice(chunk);
         let val = u64::from_le_bytes(buf);
-        let width = if chunk.len() == 7 { 17 } else { CHUNK_DIGITS[chunk.len()] };
+        let width = if chunk.len() == 7 {
+            17
+        } else {
+            CHUNK_DIGITS[chunk.len()]
+        };
         out.push_str(&format!("{val:0width$}"));
     }
     out
@@ -312,7 +323,9 @@ fn decrypt_advert(eid_key: &[u8; 64], data: &[u8]) -> Option<DecryptedAdvert> {
 
 fn decode_tunnel_domain(encoded: u16) -> Option<String> {
     if (encoded as usize) < 256 {
-        return KNOWN_TUNNEL_DOMAINS.get(encoded as usize).map(|s| (*s).to_string());
+        return KNOWN_TUNNEL_DOMAINS
+            .get(encoded as usize)
+            .map(|s| (*s).to_string());
     }
     // Chromium `tunnelserver::DecodeDomain`: [28-byte prefix][2-byte LE domain][1-byte NUL].
     const TLDS: [&str; 4] = [".com", ".org", ".net", ".info"];
@@ -367,8 +380,10 @@ async fn run_hybrid_flow(
     let mut req = ws_url
         .into_client_request()
         .map_err(|e| WebAuthnError::unknown(format!("Invalid tunnel URL: {e}")))?;
-    req.headers_mut()
-        .insert("Sec-WebSocket-Protocol", HeaderValue::from_static("fido.cable"));
+    req.headers_mut().insert(
+        "Sec-WebSocket-Protocol",
+        HeaderValue::from_static("fido.cable"),
+    );
 
     let (mut ws, resp) = tokio::time::timeout(
         std::time::Duration::from_secs(15),
@@ -555,13 +570,12 @@ async fn wait_for_ble_advert(eid_key: &[u8; 64]) -> Result<DecryptedAdvert, WebA
                 return Err(WebAuthnError::not_allowed());
             }
             ev = events.next() => {
-                if let Some(btleplug::api::CentralEvent::ServiceDataAdvertisement { service_data, .. }) = ev {
-                    if let Some(bytes) = service_data.get(&FIDO_BLE_SERVICE_UUID) {
-                        if let Some(decoded) = decrypt_advert(eid_key, bytes) {
-                            let _ = central.stop_scan().await;
-                            return Ok(decoded);
-                        }
-                    }
+                if let Some(btleplug::api::CentralEvent::ServiceDataAdvertisement { service_data, .. }) = ev
+                    && let Some(bytes) = service_data.get(&FIDO_BLE_SERVICE_UUID)
+                    && let Some(decoded) = decrypt_advert(eid_key, bytes)
+                {
+                    let _ = central.stop_scan().await;
+                    return Ok(decoded);
                 }
             }
         }
@@ -590,8 +604,8 @@ impl TunnelCipher {
         let nonce_bytes = Self::construct_nonce(self.write_seq)?;
         self.write_seq += 1;
 
-        let padded_size =
-            (plaintext.len() + 1 + (CRYPTER_PADDING_GRANULARITY - 1)) & !(CRYPTER_PADDING_GRANULARITY - 1);
+        let padded_size = (plaintext.len() + 1 + (CRYPTER_PADDING_GRANULARITY - 1))
+            & !(CRYPTER_PADDING_GRANULARITY - 1);
         let num_zeros = padded_size - plaintext.len() - 1;
 
         let mut buf = Vec::with_capacity(padded_size + 16);
@@ -662,7 +676,7 @@ struct InitiatorState {
 
 fn mix_hash(h: &mut [u8; 32], data: &[u8]) {
     let mut hasher = Sha256::new();
-    hasher.update(&*h);
+    hasher.update(*h);
     hasher.update(data);
     *h = hasher.finalize().into();
 }
@@ -778,7 +792,9 @@ struct PostHandshakeInfo {
     supports_uv: bool,
 }
 
-fn read_exact_cbor_map(bytes: &[u8]) -> Option<Vec<(ciborium::value::Value, ciborium::value::Value)>> {
+fn read_exact_cbor_map(
+    bytes: &[u8],
+) -> Option<Vec<(ciborium::value::Value, ciborium::value::Value)>> {
     let mut cursor = Cursor::new(bytes);
     let val: ciborium::value::Value = ciborium::de::from_reader(&mut cursor).ok()?;
     if cursor.position() as usize != bytes.len() {
@@ -796,18 +812,18 @@ fn decode_padded_cbor_map(
     // Try 16-bit LE trailing padding length first, then legacy 8-bit padding length.
     if bytes.len() >= 2 {
         let pad16 = u16::from_le_bytes([bytes[bytes.len() - 2], bytes[bytes.len() - 1]]) as usize;
-        if pad16 + 2 <= bytes.len() {
-            if let Some(m) = read_exact_cbor_map(&bytes[..bytes.len() - pad16 - 2]) {
-                return Some(m);
-            }
+        if pad16 + 2 <= bytes.len()
+            && let Some(m) = read_exact_cbor_map(&bytes[..bytes.len() - pad16 - 2])
+        {
+            return Some(m);
         }
     }
     if !bytes.is_empty() {
         let pad8 = bytes[bytes.len() - 1] as usize;
-        if pad8 + 1 <= bytes.len() {
-            if let Some(m) = read_exact_cbor_map(&bytes[..bytes.len() - pad8 - 1]) {
-                return Some(m);
-            }
+        if pad8 < bytes.len()
+            && let Some(m) = read_exact_cbor_map(&bytes[..bytes.len() - pad8 - 1])
+        {
+            return Some(m);
         }
     }
     None
@@ -868,10 +884,7 @@ where
         .map_err(|e| WebAuthnError::unknown(format!("Tunnel send failed: {e}")))
 }
 
-async fn recv_decrypted<S>(
-    ws: &mut S,
-    crypter: &mut TunnelCipher,
-) -> Result<Vec<u8>, WebAuthnError>
+async fn recv_decrypted<S>(ws: &mut S, crypter: &mut TunnelCipher) -> Result<Vec<u8>, WebAuthnError>
 where
     S: StreamExt<Item = Result<Message, tokio_tungstenite::tungstenite::Error>>
         + SinkExt<Message, Error = tokio_tungstenite::tungstenite::Error>
@@ -1093,7 +1106,9 @@ fn parse_ctap_response(
 
             // Extract credentialId from authData (32 rpIdHash + 1 flags + 4 signCount + 16 aaguid + 2 len).
             if auth_data.len() < 55 {
-                return Err(WebAuthnError::unknown("authData too short for credentialId"));
+                return Err(WebAuthnError::unknown(
+                    "authData too short for credentialId",
+                ));
             }
             let id_len = u16::from_be_bytes([auth_data[53], auth_data[54]]) as usize;
             if auth_data.len() < 55 + id_len {
@@ -1105,7 +1120,10 @@ fn parse_ctap_response(
             let att_obj_val = Value::Map(vec![
                 (Value::Text("fmt".into()), Value::Text(fmt)),
                 (Value::Text("attStmt".into()), att_stmt),
-                (Value::Text("authData".into()), Value::Bytes(auth_data.clone())),
+                (
+                    Value::Text("authData".into()),
+                    Value::Bytes(auth_data.clone()),
+                ),
             ]);
             let mut att_obj = Vec::new();
             ciborium::ser::into_writer(&att_obj_val, &mut att_obj)
@@ -1140,10 +1158,11 @@ fn parse_ctap_response(
             let cred_id = get_field(1)
                 .and_then(|v| v.as_map())
                 .and_then(|m| {
-                    m.iter().find_map(|(k, v)| match (k.as_text(), v.as_bytes()) {
-                        (Some("id"), Some(b)) => Some(b.clone()),
-                        _ => None,
-                    })
+                    m.iter()
+                        .find_map(|(k, v)| match (k.as_text(), v.as_bytes()) {
+                            (Some("id"), Some(b)) => Some(b.clone()),
+                            _ => None,
+                        })
                 })
                 .or_else(|| {
                     if options.allow_credentials.len() == 1 {
@@ -1162,10 +1181,11 @@ fn parse_ctap_response(
                 .ok_or_else(|| WebAuthnError::unknown("Missing signature in GetAssertion"))?
                 .clone();
             let user_handle = get_field(4).and_then(|v| v.as_map()).and_then(|m| {
-                m.iter().find_map(|(k, v)| match (k.as_text(), v.as_bytes()) {
-                    (Some("id"), Some(b)) => Some(b64(b)),
-                    _ => None,
-                })
+                m.iter()
+                    .find_map(|(k, v)| match (k.as_text(), v.as_bytes()) {
+                        (Some("id"), Some(b)) => Some(b64(b)),
+                        _ => None,
+                    })
             });
 
             let encoded_id = b64(&cred_id);

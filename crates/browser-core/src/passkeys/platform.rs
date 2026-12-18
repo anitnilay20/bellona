@@ -82,8 +82,11 @@ mod imp {
                 return false;
             }
             let key = CFString::new(name);
-            let value =
-                SecTaskCopyValueForEntitlement(task, key.as_concrete_TypeRef(), std::ptr::null_mut());
+            let value = SecTaskCopyValueForEntitlement(
+                task,
+                key.as_concrete_TypeRef(),
+                std::ptr::null_mut(),
+            );
             CFRelease(task);
             if value.is_null() {
                 return false;
@@ -99,7 +102,9 @@ mod imp {
     use futures::channel::oneshot;
 
     pub fn verify_user(_reason: &str, tx: oneshot::Sender<Result<(), String>>) {
-        let _ = tx.send(Err("User verification is not available on this platform.".into()));
+        let _ = tx.send(Err(
+            "User verification is not available on this platform.".into()
+        ));
     }
 
     pub fn has_entitlement(_name: &str) -> bool {

@@ -12,24 +12,38 @@ pub struct Worktree {
 
 impl Worktree {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into(), branch: None }
+        Self {
+            path: path.into(),
+            branch: None,
+        }
     }
 
     /// The folder's name.
     pub fn name(&self) -> String {
-        self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| self.path.display().to_string())
+        self.path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
     }
 }
 
 /// The worktrees of the repository `path` is in, main worktree first; just `path` when
 /// it isn't in a git repository (or git isn't installed).
 pub fn discover(path: &Path) -> Vec<Worktree> {
-    let output = std::process::Command::new("git").arg("-C").arg(path).args(["worktree", "list", "--porcelain"]).output();
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["worktree", "list", "--porcelain"])
+        .output();
     let worktrees = match output {
         Ok(out) if out.status.success() => parse_porcelain(&String::from_utf8_lossy(&out.stdout)),
         _ => Vec::new(),
     };
-    if worktrees.is_empty() { vec![Worktree::new(path)] } else { worktrees }
+    if worktrees.is_empty() {
+        vec![Worktree::new(path)]
+    } else {
+        worktrees
+    }
 }
 
 /// Parses `git worktree list --porcelain`, skipping bare repositories (no files to work in).
@@ -67,7 +81,13 @@ mod tests {
                     worktree /src/bare.git\nbare\n";
         let list = parse_porcelain(text);
         assert_eq!(list.len(), 3);
-        assert_eq!(list[0], Worktree { path: "/src/app".into(), branch: Some("main".into()) });
+        assert_eq!(
+            list[0],
+            Worktree {
+                path: "/src/app".into(),
+                branch: Some("main".into())
+            }
+        );
         assert_eq!(list[1].branch.as_deref(), Some("fix/login"));
         assert_eq!(list[1].name(), "app-fix");
         assert_eq!(list[2].branch, None);

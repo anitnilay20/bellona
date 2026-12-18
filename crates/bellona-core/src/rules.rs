@@ -189,10 +189,18 @@ mod tests {
         let ui_rules = RulesLoader::load_for_path(&dir, Some(Path::new("crates/ui/src/lib.rs")));
         assert_eq!(ui_rules.len(), 2);
         assert!(ui_rules.iter().any(|r| r.content.contains("Root rule")));
-        assert!(ui_rules.iter().any(|r| r.content.contains("UI subdir rule")));
+        assert!(
+            ui_rules
+                .iter()
+                .any(|r| r.content.contains("UI subdir rule"))
+        );
 
         let core_rules = RulesLoader::load_for_path(&dir, Some(Path::new("crates/core/lib.rs")));
-        assert!(core_rules.iter().any(|r| r.content.contains("Core only rule")));
+        assert!(
+            core_rules
+                .iter()
+                .any(|r| r.content.contains("Core only rule"))
+        );
 
         RulesLoader::save_project_learning(&dir, "Check tests", "Always run cargo test").unwrap();
         let after = RulesLoader::render_prompt_memory(&dir, None);

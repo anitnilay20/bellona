@@ -35,7 +35,13 @@ pub fn target_path(dir: &Path, url: &str, suggested: &Path) -> PathBuf {
 fn sanitize(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .map(|c| if c == '/' || c == '\\' || c.is_control() { '_' } else { c })
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     let trimmed = cleaned.trim_start_matches('.').trim();
     if trimmed.is_empty() {

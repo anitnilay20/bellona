@@ -117,10 +117,12 @@ mod tests {
             "crates/bellona-ui/src/main.rs".to_string(),
         ];
         let violations = gate.check_paths(&files);
-        assert_eq!(violations, vec!["Cargo.toml", "crates/bellona-ui/src/main.rs"]);
+        assert_eq!(
+            violations,
+            vec!["Cargo.toml", "crates/bellona-ui/src/main.rs"]
+        );
 
-        let gate_with_lease =
-            GlobGate::new(&["crates/bellona-core/**"], &["Cargo.toml"]).unwrap();
+        let gate_with_lease = GlobGate::new(&["crates/bellona-core/**"], &["Cargo.toml"]).unwrap();
         assert_eq!(
             gate_with_lease.check_paths(&files),
             vec!["crates/bellona-ui/src/main.rs"]
@@ -131,6 +133,8 @@ mod tests {
     fn seatbelt_profile_scopes_writes_to_worktree() {
         let prof = generate_macos_seatbelt_profile(Path::new("/repo/.bellona/worktrees/core/w1"));
         assert!(prof.contains("(deny file-write* (subpath \"/\"))"));
-        assert!(prof.contains("(allow file-write* (subpath \"/repo/.bellona/worktrees/core/w1\"))"));
+        assert!(
+            prof.contains("(allow file-write* (subpath \"/repo/.bellona/worktrees/core/w1\"))")
+        );
     }
 }

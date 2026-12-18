@@ -18,6 +18,10 @@ pub struct TestBannerState {
     pub detail: String,
 }
 
+pub type SaveAgentCallback = Rc<dyn Fn(&AgentConnection, &mut Window, &mut App)>;
+pub type RemoveAgentCallback = Rc<dyn Fn(Uuid, &mut Window, &mut App)>;
+pub type ContinueCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
 pub struct AgentOnboarding {
     pub active_type: AgentConnectionType,
     pub detected_clis: Vec<DetectedCli>,
@@ -63,9 +67,9 @@ pub struct AgentOnboarding {
     /// The onboarded agent the form is editing (saving replaces it).
     pub editing: Option<Uuid>,
 
-    pub on_save_agent: Option<Rc<dyn Fn(&AgentConnection, &mut Window, &mut App)>>,
-    pub on_remove_agent: Option<Rc<dyn Fn(Uuid, &mut Window, &mut App)>>,
-    pub on_continue: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_save_agent: Option<SaveAgentCallback>,
+    pub on_remove_agent: Option<RemoveAgentCallback>,
+    pub on_continue: Option<ContinueCallback>,
 }
 
 impl AgentOnboarding {
@@ -164,11 +168,7 @@ impl AgentOnboarding {
         cx.notify();
     }
 
-    pub fn set_connection_type(
-        &mut self,
-        conn_type: AgentConnectionType,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn set_connection_type(&mut self, conn_type: AgentConnectionType, cx: &mut Context<Self>) {
         self.active_type = conn_type;
         self.test_status = None;
         cx.notify();
@@ -195,14 +195,19 @@ impl AgentOnboarding {
                 let mut env = HashMap::new();
                 for pair in self.env_input.read(cx).value().split(',') {
                     let pair = pair.trim();
-                    if let Some((k, v)) = pair.split_once('=') {
-                        if !k.trim().is_empty() {
-                            env.insert(k.trim().to_string(), v.trim().to_string());
-                        }
+                    if let Some((k, v)) = pair.split_once('=')
+                        && !k.trim().is_empty()
+                    {
+                        env.insert(k.trim().to_string(), v.trim().to_string());
                     }
                 }
                 let command_template = {
-                    let t = self.command_template_input.read(cx).value().trim().to_string();
+                    let t = self
+                        .command_template_input
+                        .read(cx)
+                        .value()
+                        .trim()
+                        .to_string();
                     (!t.is_empty()).then_some(t)
                 };
                 AgentConnectionType::LocalCli {

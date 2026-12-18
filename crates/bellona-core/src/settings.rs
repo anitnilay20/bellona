@@ -5,8 +5,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::project_config::{RoleNames, RoleSvgPaths, RoutingRule};
 use crate::discovery::DiscoveredDomain;
+use crate::project_config::{RoleNames, RoleSvgPaths, RoutingRule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -350,10 +350,12 @@ impl AgentConnection {
                     req = req.header(k.as_str(), v.as_str());
                 }
                 match req.send().await {
-                    Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => Ok((
-                        format!("Endpoint reachable ({})", resp.status()),
-                        format!("{model} @ {base_url}"),
-                    )),
+                    Ok(resp) if resp.status().is_success() || resp.status().as_u16() == 401 => {
+                        Ok((
+                            format!("Endpoint reachable ({})", resp.status()),
+                            format!("{model} @ {base_url}"),
+                        ))
+                    }
                     Ok(resp) => Err((format!("Endpoint returned {}", resp.status()), probe_url)),
                     Err(err) => Err(("Connection probe failed".into(), err.to_string())),
                 }
@@ -454,7 +456,300 @@ pub fn load_project_domains(project_id: Uuid) -> Result<Vec<DiscoveredDomain>> {
     Ok(serde_json::from_str(&raw)?)
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloudEnvironmentProvider {
+    ClaudeCloud,
+    CodexCloud,
+}
+
+impl CloudEnvironmentProvider {
+    pub const ALL: [Self; 2] = [Self::ClaudeCloud, Self::CodexCloud];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClaudeCloud => "Claude Cloud (claude.ai/code)",
+            Self::CodexCloud => "Codex Cloud (codex cloud)",
+        }
+    }
+
+    pub fn binary(self) -> &'static str {
+        match self {
+            Self::ClaudeCloud => "claude",
+            Self::CodexCloud => "codex",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EnvironmentKind {
+    Local,
+    Ssh {
+        host: String,
+        #[serde(default)]
+        user: String,
+        #[serde(default = "default_ssh_port")]
+        port: u16,
+        #[serde(default)]
+        identity_file: Option<String>,
+    },
+    Cloud {
+        provider: CloudEnvironmentProvider,
+        #[serde(default)]
+        org: Option<String>,
+        #[serde(default)]
+        env_id: Option<String>,
+    },
+}
+
+fn default_ssh_port() -> u16 {
+    22
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentEntry {
+    pub id: Uuid,
+    pub name: String,
+    pub kind: EnvironmentKind,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub icon_color: Option<String>,
+}
+
+impl EnvironmentEntry {
+    pub fn local_default() -> Self {
+        Self {
+            id: Uuid::nil(),
+            name: "This PC (Local)".into(),
+            kind: EnvironmentKind::Local,
+            icon: Some("terminal".into()),
+            icon_color: None,
+        }
+    }
+
+    pub fn default_icon_key(&self) -> &'static str {
+        match &self.kind {
+            EnvironmentKind::Local => "terminal",
+            EnvironmentKind::Ssh { .. } => "server",
+            EnvironmentKind::Cloud { .. } => "cloud",
+        }
+    }
+
+    pub fn effective_icon_key(&self) -> &str {
+        self.icon
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.default_icon_key())
+    }
+
+    pub fn is_local(&self) -> bool {
+        matches!(self.kind, EnvironmentKind::Local)
+    }
+
+    pub fn check_connection(&self) -> std::result::Result<(String, String), (String, String)> {
+        match &self.kind {
+            EnvironmentKind::Local => Ok((
+                "Local machine ready".into(),
+                std::env::consts::OS.to_string(),
+            )),
+            EnvironmentKind::Ssh {
+                host, user, port, ..
+            } => {
+                if host.trim().is_empty() {
+                    return Err((
+                        "Missing SSH host".into(),
+                        "Enter a hostname or SSH alias.".into(),
+                    ));
+                }
+                let target = if user.trim().is_empty() {
+                    host.trim().to_string()
+                } else {
+                    format!("{}@{}", user.trim(), host.trim())
+                };
+                match std::process::Command::new("ssh")
+                    .args(["-G", "-p", &port.to_string(), &target])
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                {
+                    Ok(out) if out.status.success() => Ok((
+                        format!("SSH config resolved for {target}"),
+                        format!("Port {port}"),
+                    )),
+                    Ok(out) => Err((
+                        "SSH config check failed".into(),
+                        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+                    )),
+                    Err(e) => Err(("`ssh` binary not found".into(), e.to_string())),
+                }
+            }
+            EnvironmentKind::Cloud { provider, .. } => {
+                let bin = provider.binary();
+                let found = std::env::var_os("PATH").is_some_and(|paths| {
+                    std::env::split_paths(&paths).any(|dir| dir.join(bin).is_file())
+                });
+                if found {
+                    Ok((
+                        format!("{} CLI available", provider.label()),
+                        format!("Found `{bin}` in PATH"),
+                    ))
+                } else {
+                    Err((
+                        format!("`{bin}` CLI not found"),
+                        format!("Install `{bin}` and sign in to use {}.", provider.label()),
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// An SSH host entry parsed from `~/.ssh/config` (and `Include`d files).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshHostPreset {
+    pub alias: String,
+    pub host_name: Option<String>,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub identity_file: Option<String>,
+}
+
+/// Discovers configured SSH hosts from `~/.ssh/config` (and any `Include`d files).
+pub fn discover_ssh_presets() -> Vec<SshHostPreset> {
+    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    read_ssh_presets_file(&home.join(".ssh/config"), &home, &mut out, 0);
+    out
+}
+
+fn read_ssh_presets_file(path: &Path, home: &Path, out: &mut Vec<SshHostPreset>, depth: usize) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let mut active_indices: Vec<usize> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, rest) = line
+            .split_once(|c: char| c.is_whitespace() || c == '=')
+            .unwrap_or((line, ""));
+        let rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=');
+        match key.to_ascii_lowercase().as_str() {
+            "host" => {
+                active_indices.clear();
+                for name in rest.split_whitespace() {
+                    if name.contains(['*', '?', '!']) {
+                        continue;
+                    }
+                    if let Some(existing_idx) = out.iter().position(|p| p.alias == name) {
+                        active_indices.push(existing_idx);
+                    } else {
+                        out.push(SshHostPreset {
+                            alias: name.to_string(),
+                            host_name: None,
+                            user: None,
+                            port: None,
+                            identity_file: None,
+                        });
+                        active_indices.push(out.len() - 1);
+                    }
+                }
+            }
+            "match" => {
+                active_indices.clear();
+            }
+            "include" if depth < 4 => {
+                for pattern in rest.split_whitespace() {
+                    let expanded = if let Some(r) = pattern.strip_prefix("~/") {
+                        home.join(r)
+                    } else if Path::new(pattern).is_absolute() {
+                        PathBuf::from(pattern)
+                    } else {
+                        home.join(".ssh").join(pattern)
+                    };
+                    for file in expand_ssh_glob(&expanded) {
+                        read_ssh_presets_file(&file, home, out, depth + 1);
+                    }
+                }
+            }
+            "hostname" => {
+                let val = rest.split_whitespace().next().unwrap_or("");
+                if !val.is_empty() {
+                    for &idx in &active_indices {
+                        if out[idx].host_name.is_none() {
+                            out[idx].host_name = Some(val.to_string());
+                        }
+                    }
+                }
+            }
+            "user" => {
+                let val = rest.split_whitespace().next().unwrap_or("");
+                if !val.is_empty() {
+                    for &idx in &active_indices {
+                        if out[idx].user.is_none() {
+                            out[idx].user = Some(val.to_string());
+                        }
+                    }
+                }
+            }
+            "port" => {
+                if let Ok(port) = rest.split_whitespace().next().unwrap_or("").parse::<u16>() {
+                    for &idx in &active_indices {
+                        if out[idx].port.is_none() {
+                            out[idx].port = Some(port);
+                        }
+                    }
+                }
+            }
+            "identityfile" => {
+                let val = rest.trim_matches('"').trim();
+                if !val.is_empty() {
+                    for &idx in &active_indices {
+                        if out[idx].identity_file.is_none() {
+                            out[idx].identity_file = Some(val.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn expand_ssh_glob(pattern: &Path) -> Vec<PathBuf> {
+    let name = pattern
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !name.contains('*') {
+        return vec![pattern.to_path_buf()];
+    }
+    let (prefix, suffix) = name.split_once('*').unwrap_or((&name, ""));
+    let Some(dir) = pattern.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with(prefix) && n.ends_with(suffix))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BellonaSettings {
     #[serde(default)]
     pub active_project: Option<Uuid>,
@@ -466,9 +761,39 @@ pub struct BellonaSettings {
     pub last_active_tab: String,
     #[serde(default)]
     pub theme_name: Option<String>,
+    #[serde(default)]
+    pub environments: Vec<EnvironmentEntry>,
+    #[serde(default)]
+    pub active_environment: Option<Uuid>,
+}
+
+impl Default for BellonaSettings {
+    fn default() -> Self {
+        let local = EnvironmentEntry::local_default();
+        let local_id = local.id;
+        Self {
+            active_project: None,
+            projects: Vec::new(),
+            agents: HashMap::new(),
+            last_active_tab: String::new(),
+            theme_name: None,
+            environments: vec![local],
+            active_environment: Some(local_id),
+        }
+    }
 }
 
 impl BellonaSettings {
+    pub fn ensure_local_environment(&mut self) {
+        if !self.environments.iter().any(|e| e.is_local()) {
+            self.environments
+                .insert(0, EnvironmentEntry::local_default());
+        }
+        if self.active_environment.is_none() {
+            self.active_environment = self.environments.first().map(|e| e.id);
+        }
+    }
+
     pub fn default_path() -> PathBuf {
         crate::config_dir::config_root()
             .unwrap_or_else(|| PathBuf::from(".bellona"))
@@ -481,7 +806,9 @@ impl BellonaSettings {
             return Ok(Self::default());
         }
         let raw = std::fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&raw)?)
+        let mut settings: Self = serde_json::from_str(&raw)?;
+        settings.ensure_local_environment();
+        Ok(settings)
     }
 
     pub fn save(&self, path: impl AsRef<Path>) -> Result<()> {
@@ -544,6 +871,8 @@ mod tests {
             agents,
             last_active_tab: "Chat".to_owned(),
             theme_name: Some("Tokyo Night".to_owned()),
+            environments: vec![EnvironmentEntry::local_default()],
+            active_environment: Some(Uuid::nil()),
         };
 
         let tmp = std::env::temp_dir().join(format!("bellona-settings-{}.json", Uuid::new_v4()));

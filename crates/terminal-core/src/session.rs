@@ -64,7 +64,12 @@ pub struct GridSize {
 
 impl Default for GridSize {
     fn default() -> Self {
-        Self { columns: 80, rows: 24, cell_width: 8, cell_height: 16 }
+        Self {
+            columns: 80,
+            rows: 24,
+            cell_width: 8,
+            cell_height: 16,
+        }
     }
 }
 
@@ -251,15 +256,27 @@ impl PendingRun {
         let mut output = shell_integration::plain_text(&self.output);
         if !self.capturing {
             // The line didn't run: drop its echo and keep the shell's complaint.
-            output = output.split_once('\n').map(|(_, rest)| rest.to_string()).unwrap_or_default();
+            output = output
+                .split_once('\n')
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or_default();
         }
-        let _ = self.reply.send(RunResult { exit_code, output, truncated: self.truncated });
+        let _ = self.reply.send(RunResult {
+            exit_code,
+            output,
+            truncated: self.truncated,
+        });
     }
 }
 
 impl ShellState {
     /// Updates the state for one read of output and its marks.
-    fn advance(&mut self, bytes: &[u8], marks: &[(usize, Mark)], events: &UnboundedSender<SessionEvent>) {
+    fn advance(
+        &mut self,
+        bytes: &[u8],
+        marks: &[(usize, Mark)],
+        events: &UnboundedSender<SessionEvent>,
+    ) {
         let mut from = 0;
         for &(at, mark) in marks {
             if let Some(run) = self.run.as_mut() {
@@ -327,7 +344,10 @@ pub struct Session {
 
 impl Session {
     /// Starts the shell. Events arrive on the returned channel until it exits.
-    pub fn spawn(options: SessionOptions, palette: Palette) -> anyhow::Result<(Self, UnboundedReceiver<SessionEvent>)> {
+    pub fn spawn(
+        options: SessionOptions,
+        palette: Palette,
+    ) -> anyhow::Result<(Self, UnboundedReceiver<SessionEvent>)> {
         let pair = native_pty_system().openpty(options.size.pty_size())?;
         let program = options
             .program
@@ -351,23 +371,24 @@ impl Session {
         }
         let kind = ShellKind::from_program(&program);
         let mut expects_marks = false;
-        if options.shell_integration && kind == ShellKind::Zsh {
-            if let Some(dir) = shell_integration::zsh_dir() {
-                let saved = options
-                    .env
-                    .iter()
-                    .rev()
-                    .find(|(k, _)| k == "ZDOTDIR")
-                    .map(|(_, v)| v.clone().into())
-                    .or_else(|| std::env::var_os("ZDOTDIR"))
-                    .filter(|d| PathBuf::from(d) != dir);
-                match saved {
-                    Some(saved) => command.env(shell_integration::SAVED_ZDOTDIR, saved),
-                    None => command.env_remove(shell_integration::SAVED_ZDOTDIR),
-                }
-                command.env("ZDOTDIR", dir);
-                expects_marks = true;
+        if options.shell_integration
+            && kind == ShellKind::Zsh
+            && let Some(dir) = shell_integration::zsh_dir()
+        {
+            let saved = options
+                .env
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "ZDOTDIR")
+                .map(|(_, v)| v.clone().into())
+                .or_else(|| std::env::var_os("ZDOTDIR"))
+                .filter(|d| *d != dir);
+            match saved {
+                Some(saved) => command.env(shell_integration::SAVED_ZDOTDIR, saved),
+                None => command.env_remove(shell_integration::SAVED_ZDOTDIR),
             }
+            command.env("ZDOTDIR", dir);
+            expects_marks = true;
         }
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
@@ -377,8 +398,16 @@ impl Session {
         let (events, receiver) = unbounded();
         let size = Arc::new(Mutex::new(options.size));
         let palette = Arc::new(Mutex::new(palette));
-        let listener = Listener { events: events.clone(), writer: writer.clone(), size: size.clone(), palette: palette.clone() };
-        let config = Config { scrolling_history: options.scrollback, ..Config::default() };
+        let listener = Listener {
+            events: events.clone(),
+            writer: writer.clone(),
+            size: size.clone(),
+            palette: palette.clone(),
+        };
+        let config = Config {
+            scrolling_history: options.scrollback,
+            ..Config::default()
+        };
         let term = Arc::new(FairMutex::new(Term::new(config, &options.size, listener)));
         let dirty = Arc::new(AtomicBool::new(false));
 
@@ -386,42 +415,44 @@ impl Session {
 
         let (thread_term, thread_dirty, thread_shell, thread_events) =
             (term.clone(), dirty.clone(), shell.clone(), events.clone());
-        thread::Builder::new().name("terminal-reader".into()).spawn(move || {
-            let mut parser: Processor = Processor::new();
-            let mut scanner = MarkScanner::default();
-            let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        let bytes = &buf[..n];
-                        let marks = scanner.scan(bytes);
-                        {
-                            let mut shell = thread_shell.lock().unwrap();
-                            if marks.is_empty() && shell.run.is_none() {
-                                // Nothing to track (the common case).
-                            } else {
-                                shell.advance(bytes, &marks, &thread_events);
+        thread::Builder::new()
+            .name("terminal-reader".into())
+            .spawn(move || {
+                let mut parser: Processor = Processor::new();
+                let mut scanner = MarkScanner::default();
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match reader.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let bytes = &buf[..n];
+                            let marks = scanner.scan(bytes);
+                            {
+                                let mut shell = thread_shell.lock().unwrap();
+                                if marks.is_empty() && shell.run.is_none() {
+                                    // Nothing to track (the common case).
+                                } else {
+                                    shell.advance(bytes, &marks, &thread_events);
+                                }
                             }
-                        }
-                        parser.advance(&mut *thread_term.lock(), bytes);
-                        // One wakeup until the UI draws, however much output arrives.
-                        if !thread_dirty.swap(true, Ordering::AcqRel) {
-                            let _ = thread_events.unbounded_send(SessionEvent::Wakeup);
+                            parser.advance(&mut *thread_term.lock(), bytes);
+                            // One wakeup until the UI draws, however much output arrives.
+                            if !thread_dirty.swap(true, Ordering::AcqRel) {
+                                let _ = thread_events.unbounded_send(SessionEvent::Wakeup);
+                            }
                         }
                     }
                 }
-            }
-            {
-                let mut shell = thread_shell.lock().unwrap();
-                shell.exited = true;
-                shell.at_prompt = false;
-                if let Some(run) = shell.run.take() {
-                    run.finish(None);
+                {
+                    let mut shell = thread_shell.lock().unwrap();
+                    shell.exited = true;
+                    shell.at_prompt = false;
+                    if let Some(run) = shell.run.take() {
+                        run.finish(None);
+                    }
                 }
-            }
-            let _ = thread_events.unbounded_send(SessionEvent::Exited);
-        })?;
+                let _ = thread_events.unbounded_send(SessionEvent::Exited);
+            })?;
 
         let shell_pid = child.process_id();
         let session = Self {
@@ -445,7 +476,10 @@ impl Session {
     }
 
     /// Creates a lightweight read-only log-viewer session without spawning a PTY shell.
-    pub fn log_viewer(options: SessionOptions, palette: Palette) -> (Self, UnboundedReceiver<SessionEvent>) {
+    pub fn log_viewer(
+        options: SessionOptions,
+        palette: Palette,
+    ) -> (Self, UnboundedReceiver<SessionEvent>) {
         let writer: Writer = Arc::new(Mutex::new(Box::new(std::io::sink())));
         let (events, receiver) = unbounded();
         let size = Arc::new(Mutex::new(options.size));
@@ -456,7 +490,10 @@ impl Session {
             size: size.clone(),
             palette: palette.clone(),
         };
-        let config = Config { scrolling_history: options.scrollback, ..Config::default() };
+        let config = Config {
+            scrolling_history: options.scrollback,
+            ..Config::default()
+        };
         let term = Arc::new(FairMutex::new(Term::new(config, &options.size, listener)));
         let dirty = Arc::new(AtomicBool::new(false));
         let session = Self {
@@ -506,8 +543,17 @@ impl Session {
         let mut shell = self.shell.lock().unwrap();
         self.check_ready(&shell)?;
         let (reply, receiver) = oneshot::channel();
-        shell.run = Some(PendingRun { capturing: false, output: Vec::new(), truncated: false, reply });
-        let line = if shell.integrated { command.to_string() } else { self.kind.wrap(command) };
+        shell.run = Some(PendingRun {
+            capturing: false,
+            output: Vec::new(),
+            truncated: false,
+            reply,
+        });
+        let line = if shell.integrated {
+            command.to_string()
+        } else {
+            self.kind.wrap(command)
+        };
         drop(shell);
 
         let mut bytes = b"\x15".to_vec();
@@ -544,7 +590,10 @@ impl Session {
         }
         // Give the hooks time to load before falling back to the wrapper (a
         // configuration may remove them).
-        if self.expects_marks && !shell.integrated && self.started.elapsed() < Duration::from_secs(5) {
+        if self.expects_marks
+            && !shell.integrated
+            && self.started.elapsed() < Duration::from_secs(5)
+        {
             return Err(RunError::Starting);
         }
         Ok(())
@@ -582,7 +631,10 @@ impl Session {
             let row = &grid[Line(l)];
             for c in 0..columns {
                 let cell = &row[Column(c)];
-                if cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     continue;
                 }
                 line.push(cell.c);
@@ -613,7 +665,13 @@ impl Session {
             let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
             let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
             let n = unsafe {
-                libc::proc_pidinfo(pid, libc::PROC_PIDVNODEPATHINFO, 0, (&raw mut info).cast(), size)
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDVNODEPATHINFO,
+                    0,
+                    (&raw mut info).cast(),
+                    size,
+                )
             };
             if n != size {
                 return None;
@@ -689,7 +747,10 @@ impl Session {
     /// Whether a program other than the shell is running (closing would stop it).
     pub fn is_busy(&self) -> bool {
         // By process id: names can differ (macOS runs /bin/sh as bash).
-        match (self.master.as_ref().and_then(|m| m.process_group_leader()), self.shell_pid) {
+        match (
+            self.master.as_ref().and_then(|m| m.process_group_leader()),
+            self.shell_pid,
+        ) {
             (Some(leader), Some(shell)) => leader as u32 != shell,
             _ => self.foreground_process() != self.shell_name,
         }
@@ -707,7 +768,10 @@ impl Session {
 
     /// The selected text, if any.
     pub fn selection_text(&self) -> Option<String> {
-        self.term.lock().selection_to_string().filter(|s| !s.is_empty())
+        self.term
+            .lock()
+            .selection_to_string()
+            .filter(|s| !s.is_empty())
     }
 
     /// The palette color for `index`, as answered to programs.
@@ -736,7 +800,13 @@ mod tests {
         let term = session.term();
         let grid = term.grid();
         (0..grid.screen_lines() as i32)
-            .map(|l| (0..grid.columns()).map(|c| grid[Line(l)][Column(c)].c).collect::<String>().trim_end().to_string())
+            .map(|l| {
+                (0..grid.columns())
+                    .map(|c| grid[Line(l)][Column(c)].c)
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
             .collect::<Vec<_>>()
             .join("\n")
     }
@@ -745,18 +815,32 @@ mod tests {
     fn runs_a_program_and_reads_its_output() {
         let mut options = SessionOptions::new(std::env::temp_dir());
         options.program = Some("/bin/sh".into());
-        options.args = vec!["-c".into(), "printf 'hello \\033[31mred\\033[0m'; sleep 0.2".into()];
+        options.args = vec![
+            "-c".into(),
+            "printf 'hello \\033[31mred\\033[0m'; sleep 0.2".into(),
+        ];
         let (mut session, _events) = Session::spawn(options, Palette::dark()).unwrap();
         let start = Instant::now();
-        while !screen_text(&session).contains("hello red") && start.elapsed() < Duration::from_secs(5) {
+        while !screen_text(&session).contains("hello red")
+            && start.elapsed() < Duration::from_secs(5)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(screen_text(&session).contains("hello red"), "{}", screen_text(&session));
+        assert!(
+            screen_text(&session).contains("hello red"),
+            "{}",
+            screen_text(&session)
+        );
         // "red" is drawn in ANSI red.
         let term = session.term();
         let cell = &term.grid()[Line(0)][Column(6)];
         assert_eq!(cell.c, 'r');
-        assert_eq!(cell.fg, alacritty_terminal::vte::ansi::Color::Named(alacritty_terminal::vte::ansi::NamedColor::Red));
+        assert_eq!(
+            cell.fg,
+            alacritty_terminal::vte::ansi::Color::Named(
+                alacritty_terminal::vte::ansi::NamedColor::Red
+            )
+        );
         drop(term);
         let start = Instant::now();
         while !session.has_exited() && start.elapsed() < Duration::from_secs(5) {
@@ -771,12 +855,22 @@ mod tests {
         options.program = Some("/bin/sh".into());
         options.args = vec!["-c".into(), "sleep 0.3; stty size".into()];
         let (session, _events) = Session::spawn(options, Palette::dark()).unwrap();
-        session.resize(GridSize { columns: 100, rows: 30, cell_width: 8, cell_height: 16 });
+        session.resize(GridSize {
+            columns: 100,
+            rows: 30,
+            cell_width: 8,
+            cell_height: 16,
+        });
         let start = Instant::now();
-        while !screen_text(&session).contains("30 100") && start.elapsed() < Duration::from_secs(5) {
+        while !screen_text(&session).contains("30 100") && start.elapsed() < Duration::from_secs(5)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
-        assert!(screen_text(&session).contains("30 100"), "{}", screen_text(&session));
+        assert!(
+            screen_text(&session).contains("30 100"),
+            "{}",
+            screen_text(&session)
+        );
         assert_eq!(session.term().grid().columns(), 100);
     }
 
@@ -796,16 +890,34 @@ mod tests {
             if let Some(result) = receiver.try_recv().unwrap() {
                 return result;
             }
-            assert!(start.elapsed() < Duration::from_secs(10), "timed out:\n{}", session.text(None));
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "timed out:\n{}",
+                session.text(None)
+            );
             std::thread::sleep(Duration::from_millis(10));
         }
     }
 
     fn check_runs(session: &Session) {
         let result = run(session, "echo hello; printf ' 10%%\\r100%%\\n'; (exit 3)");
-        assert_eq!(result, RunResult { exit_code: Some(3), output: "hello\n100%".into(), truncated: false });
+        assert_eq!(
+            result,
+            RunResult {
+                exit_code: Some(3),
+                output: "hello\n100%".into(),
+                truncated: false
+            }
+        );
         assert_eq!(run(session, "true").exit_code, Some(0));
-        assert_eq!(run(session, "cd /usr && pwd"), RunResult { exit_code: Some(0), output: "/usr".into(), truncated: false });
+        assert_eq!(
+            run(session, "cd /usr && pwd"),
+            RunResult {
+                exit_code: Some(0),
+                output: "/usr".into(),
+                truncated: false
+            }
+        );
         assert_eq!(session.cwd().as_deref(), Some(std::path::Path::new("/usr")));
         // Typed-ahead text at the prompt is cleared first.
         wait_ready(session);
@@ -818,7 +930,8 @@ mod tests {
     #[test]
     fn runs_commands_in_zsh_with_marks() {
         // An empty ZDOTDIR, so the user's own configuration doesn't matter here.
-        let home = std::env::temp_dir().join(format!("gpui-terminal-test-zdot-{}", std::process::id()));
+        let home =
+            std::env::temp_dir().join(format!("gpui-terminal-test-zdot-{}", std::process::id()));
         std::fs::create_dir_all(&home).unwrap();
         let mut options = SessionOptions::new(std::env::temp_dir());
         options.program = Some("/bin/zsh".into());
@@ -832,7 +945,10 @@ mod tests {
         // While a command runs, another is refused.
         let receiver = session.run("sleep 0.5").unwrap();
         assert_eq!(session.run("echo no").unwrap_err(), RunError::Busy);
-        assert_eq!(futures::executor::block_on(receiver).unwrap().exit_code, Some(0));
+        assert_eq!(
+            futures::executor::block_on(receiver).unwrap().exit_code,
+            Some(0)
+        );
         // A line that doesn't parse ends without an exit code.
         let result = run(&session, "echo )");
         assert_eq!(result.exit_code, None);
@@ -855,7 +971,8 @@ mod tests {
     #[test]
     #[ignore]
     fn runs_commands_in_the_users_zsh() {
-        let (session, _events) = Session::spawn(SessionOptions::new(std::env::temp_dir()), Palette::dark()).unwrap();
+        let (session, _events) =
+            Session::spawn(SessionOptions::new(std::env::temp_dir()), Palette::dark()).unwrap();
         check_runs(&session);
         assert!(session.has_shell_integration());
     }

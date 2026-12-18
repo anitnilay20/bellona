@@ -52,7 +52,11 @@ impl BrowserWindow {
                     .text_sm()
                     .text_color(if active { fg } else { muted })
                     .when(active, |el| {
-                        el.shadow(colors.shadow(0.5)).child(squircle(RADIUS_SMALL, colors.surface, Some(colors.border)))
+                        el.shadow(colors.shadow(0.5)).child(squircle(
+                            RADIUS_SMALL,
+                            colors.surface,
+                            Some(colors.border),
+                        ))
                     })
                     .when(!active, |el| el.hover(|s| s.bg(colors.hover)))
                     .child(div().flex_shrink_0().size_4().child(icon))
@@ -87,7 +91,9 @@ impl BrowserWindow {
             .child(
                 div().child(
                     bellona_components::IconButton::new("new-tab", IconName::Plus, "New tab")
-                        .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx))),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)),
+                        ),
                 ),
             )
     }

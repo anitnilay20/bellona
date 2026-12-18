@@ -37,18 +37,22 @@ impl Server {
         let stop = Arc::new(AtomicBool::new(false));
         let token = Arc::new(token);
         let stopping = stop.clone();
-        thread::Builder::new().name("agent-mcp".into()).spawn(move || {
-            for stream in listener.incoming() {
-                if stopping.load(Ordering::SeqCst) {
-                    break;
+        thread::Builder::new()
+            .name("agent-mcp".into())
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    if stopping.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = stream else { continue };
+                    let (token, dispatch) = (token.clone(), dispatch.clone());
+                    let _ = thread::Builder::new()
+                        .name("agent-mcp-conn".into())
+                        .spawn(move || {
+                            let _ = serve_connection(stream, addr.port(), &token, &dispatch);
+                        });
                 }
-                let Ok(stream) = stream else { continue };
-                let (token, dispatch) = (token.clone(), dispatch.clone());
-                let _ = thread::Builder::new().name("agent-mcp-conn".into()).spawn(move || {
-                    let _ = serve_connection(stream, addr.port(), &token, &dispatch);
-                });
-            }
-        })?;
+            })?;
         Ok(Self { addr, stop })
     }
 
@@ -86,11 +90,21 @@ struct Response {
 
 impl Response {
     fn empty(status: u16, reason: &'static str) -> Self {
-        Self { status, reason, content_type: None, extra_headers: Vec::new(), body: Vec::new() }
+        Self {
+            status,
+            reason,
+            content_type: None,
+            extra_headers: Vec::new(),
+            body: Vec::new(),
+        }
     }
 
     fn text(status: u16, reason: &'static str, text: &str) -> Self {
-        Self { content_type: Some("text/plain; charset=utf-8"), body: text.as_bytes().to_vec(), ..Self::empty(status, reason) }
+        Self {
+            content_type: Some("text/plain; charset=utf-8"),
+            body: text.as_bytes().to_vec(),
+            ..Self::empty(status, reason)
+        }
     }
 
     fn json(value: &serde_json::Value) -> Self {
@@ -102,7 +116,12 @@ impl Response {
     }
 }
 
-fn serve_connection(stream: TcpStream, port: u16, token: &str, dispatch: &Dispatch) -> std::io::Result<()> {
+fn serve_connection(
+    stream: TcpStream,
+    port: u16,
+    token: &str,
+    dispatch: &Dispatch,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream);
@@ -112,11 +131,15 @@ fn serve_connection(stream: TcpStream, port: u16, token: &str, dispatch: &Dispat
             Ok(Some(r)) => r,
             Ok(None) => return Ok(()),
             Err(err) => {
-                let _ = write_response(&mut writer, &Response::text(400, "Bad Request", &err), true);
+                let _ =
+                    write_response(&mut writer, &Response::text(400, "Bad Request", &err), true);
                 return Ok(());
             }
         };
-        let close = request.headers.get("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let close = request
+            .headers
+            .get("connection")
+            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
         let response = respond(&request, port, token, dispatch);
         write_response(&mut writer, &response, close)?;
         if close {
@@ -128,7 +151,10 @@ fn serve_connection(stream: TcpStream, port: u16, token: &str, dispatch: &Dispat
 fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<Request>, String> {
     let mut line = String::new();
     let mut header_bytes = 0;
-    let read_line = |reader: &mut BufReader<TcpStream>, line: &mut String, total: &mut usize| -> Result<usize, String> {
+    let read_line = |reader: &mut BufReader<TcpStream>,
+                     line: &mut String,
+                     total: &mut usize|
+     -> Result<usize, String> {
         line.clear();
         let n = reader.read_line(line).map_err(|e| e.to_string())?;
         *total += n;
@@ -144,7 +170,10 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<Request>, St
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
         return Err("Malformed request line".into());
     };
-    let (method, path) = (method.to_string(), target.split('?').next().unwrap_or("").to_string());
+    let (method, path) = (
+        method.to_string(),
+        target.split('?').next().unwrap_or("").to_string(),
+    );
     let mut headers = HashMap::new();
     loop {
         if read_line(reader, &mut line, &mut header_bytes)? == 0 {
@@ -158,27 +187,47 @@ fn read_request(reader: &mut BufReader<TcpStream>) -> Result<Option<Request>, St
             headers.insert(name.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    if headers.get("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
+    if headers
+        .get("transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
         return Err("Chunked request bodies are not supported".into());
     }
-    let length: usize = headers.get("content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let length: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if length > MAX_BODY_BYTES {
         return Err("Body too large".into());
     }
     let mut body = vec![0; length];
     reader.read_exact(&mut body).map_err(|e| e.to_string())?;
-    Ok(Some(Request { method, path, headers, body }))
+    Ok(Some(Request {
+        method,
+        path,
+        headers,
+        body,
+    }))
 }
 
 fn write_response(writer: &mut TcpStream, response: &Response, close: bool) -> std::io::Result<()> {
-    let mut head = format!("HTTP/1.1 {} {}\r\nContent-Length: {}\r\n", response.status, response.reason, response.body.len());
+    let mut head = format!(
+        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\n",
+        response.status,
+        response.reason,
+        response.body.len()
+    );
     if let Some(ct) = response.content_type {
         head.push_str(&format!("Content-Type: {ct}\r\n"));
     }
     for (name, value) in &response.extra_headers {
         head.push_str(&format!("{name}: {value}\r\n"));
     }
-    head.push_str(if close { "Connection: close\r\n\r\n" } else { "Connection: keep-alive\r\n\r\n" });
+    head.push_str(if close {
+        "Connection: close\r\n\r\n"
+    } else {
+        "Connection: keep-alive\r\n\r\n"
+    });
     writer.write_all(head.as_bytes())?;
     writer.write_all(&response.body)?;
     writer.flush()
@@ -186,19 +235,28 @@ fn write_response(writer: &mut TcpStream, response: &Response, close: bool) -> s
 
 fn is_local_host(host: &str) -> bool {
     let host = host.trim_start_matches('[');
-    let name = host.rsplit_once(':').map_or(host, |(name, _)| name).trim_end_matches(']');
+    let name = host
+        .rsplit_once(':')
+        .map_or(host, |(name, _)| name)
+        .trim_end_matches(']');
     matches!(name, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Compares in constant time, so the token can't be guessed byte by byte.
 fn same_secret(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
 }
 
 fn respond(request: &Request, port: u16, token: &str, dispatch: &Dispatch) -> Response {
     // DNS rebinding: the Host must be this server, and pages (which send Origin) must be local.
     let host_ok = request.headers.get("host").is_some_and(|h| {
-        is_local_host(h) && h.rsplit_once(':').is_some_and(|(_, p)| p.trim_end_matches(']') == port.to_string())
+        is_local_host(h)
+            && h.rsplit_once(':')
+                .is_some_and(|(_, p)| p.trim_end_matches(']') == port.to_string())
     });
     if !host_ok {
         return Response::text(403, "Forbidden", "Host not allowed");
@@ -215,11 +273,16 @@ fn respond(request: &Request, port: u16, token: &str, dispatch: &Dispatch) -> Re
     let authorized = request
         .headers
         .get("authorization")
-        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .and_then(|v| {
+            v.strip_prefix("Bearer ")
+                .or_else(|| v.strip_prefix("bearer "))
+        })
         .is_some_and(|given| same_secret(given.trim(), token));
     if !authorized {
         let mut response = Response::text(401, "Unauthorized", "Missing or wrong bearer token");
-        response.extra_headers.push(("WWW-Authenticate", "Bearer realm=\"gpui-browser\"".into()));
+        response
+            .extra_headers
+            .push(("WWW-Authenticate", "Bearer realm=\"gpui-browser\"".into()));
         return response;
     }
     match request.method.as_str() {
@@ -285,18 +348,38 @@ mod tests {
         assert!(ok.contains("\"read_page\""));
 
         assert!(post(port, &host, "", &body).starts_with("HTTP/1.1 401"));
-        assert!(post(port, &host, "Authorization: Bearer nope\r\n", &body).starts_with("HTTP/1.1 401"));
+        assert!(
+            post(port, &host, "Authorization: Bearer nope\r\n", &body).starts_with("HTTP/1.1 401")
+        );
         // A web page trying to reach the server.
-        let page = post(port, &host, "Authorization: Bearer s3cret\r\nOrigin: https://evil.example\r\n", &body);
+        let page = post(
+            port,
+            &host,
+            "Authorization: Bearer s3cret\r\nOrigin: https://evil.example\r\n",
+            &body,
+        );
         assert!(page.starts_with("HTTP/1.1 403"));
         // DNS rebinding: right port, wrong host name.
-        let rebound = post(port, &format!("evil.example:{port}"), "Authorization: Bearer s3cret\r\n", &body);
+        let rebound = post(
+            port,
+            &format!("evil.example:{port}"),
+            "Authorization: Bearer s3cret\r\n",
+            &body,
+        );
         assert!(rebound.starts_with("HTTP/1.1 403"));
 
         let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }).to_string();
-        assert!(post(port, &host, "Authorization: Bearer s3cret\r\n", &note).starts_with("HTTP/1.1 202"));
+        assert!(
+            post(port, &host, "Authorization: Bearer s3cret\r\n", &note)
+                .starts_with("HTTP/1.1 202")
+        );
 
-        let get = send(port, format!("GET /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer s3cret\r\nConnection: close\r\n\r\n"));
+        let get = send(
+            port,
+            format!(
+                "GET /mcp HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer s3cret\r\nConnection: close\r\n\r\n"
+            ),
+        );
         assert!(get.starts_with("HTTP/1.1 405"));
     }
 

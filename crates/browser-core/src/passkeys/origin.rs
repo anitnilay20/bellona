@@ -55,8 +55,8 @@ impl PageOrigin {
         let is_suffix = self.host.ends_with(&format!(".{rp_id}"));
         // A registrable suffix must not itself be a public suffix such as `com` or
         // `github.io`, or every site under it could share credentials.
-        let is_public_suffix = psl::suffix_str(&rp_id) == Some(rp_id.as_str())
-            || psl::domain_str(&rp_id).is_none();
+        let is_public_suffix =
+            psl::suffix_str(&rp_id) == Some(rp_id.as_str()) || psl::domain_str(&rp_id).is_none();
         if is_suffix && !is_public_suffix {
             Ok(rp_id)
         } else {
@@ -96,8 +96,14 @@ mod tests {
         assert!(PageOrigin::from_url("http://example.com").is_err());
         assert!(PageOrigin::from_url("https://1.2.3.4").is_err());
         assert!(PageOrigin::from_url("file:///tmp/a.html").is_err());
-        assert_eq!(origin("http://localhost:8080/x").origin, "http://localhost:8080");
-        assert_eq!(origin("https://Login.Example.com/a?b").host, "login.example.com");
+        assert_eq!(
+            origin("http://localhost:8080/x").origin,
+            "http://localhost:8080"
+        );
+        assert_eq!(
+            origin("https://Login.Example.com/a?b").host,
+            "login.example.com"
+        );
     }
 
     #[test]
@@ -113,9 +119,17 @@ mod tests {
 
         let gh = origin("https://alice.github.io");
         assert!(gh.rp_id(Some("github.io")).is_err());
-        assert_eq!(gh.rp_id(Some("alice.github.io")).unwrap(), "alice.github.io");
+        assert_eq!(
+            gh.rp_id(Some("alice.github.io")).unwrap(),
+            "alice.github.io"
+        );
 
-        assert_eq!(origin("http://localhost:3000").rp_id(Some("localhost")).unwrap(), "localhost");
+        assert_eq!(
+            origin("http://localhost:3000")
+                .rp_id(Some("localhost"))
+                .unwrap(),
+            "localhost"
+        );
     }
 
     #[test]

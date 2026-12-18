@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use plist::Value;
 
-use super::{binarycookies, netscape, ImportData, ImportError, ImportSelection, ImportedCookie};
+use super::{ImportData, ImportError, ImportSelection, ImportedCookie, binarycookies, netscape};
 use crate::library::Entry;
 
 /// Most history entries read from any source.
@@ -36,7 +36,8 @@ pub fn history_path() -> PathBuf {
 /// Sandboxed Safari keeps cookies in its container; older versions used `~/Library/Cookies`.
 pub fn cookie_paths() -> [PathBuf; 2] {
     [
-        home().join("Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"),
+        home()
+            .join("Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies"),
         home().join("Library/Cookies/Cookies.binarycookies"),
     ]
 }
@@ -50,8 +51,12 @@ pub fn has_full_disk_access() -> bool {
 /// Reads the selected parts from Safari's own files.
 pub fn read_installed(selection: ImportSelection) -> ImportData {
     ImportData {
-        bookmarks: selection.bookmarks.then(|| read_bookmarks_plist(&bookmarks_path())),
-        history: selection.history.then(|| read_history_db(&history_path(), HISTORY_LIMIT)),
+        bookmarks: selection
+            .bookmarks
+            .then(|| read_bookmarks_plist(&bookmarks_path())),
+        history: selection
+            .history
+            .then(|| read_history_db(&history_path(), HISTORY_LIMIT)),
         cookies: selection.cookies.then(read_installed_cookies),
     }
 }
@@ -60,18 +65,26 @@ pub fn read_installed(selection: ImportSelection) -> ImportData {
 
 pub fn read_bookmarks_plist(path: &Path) -> Result<Vec<Entry>, ImportError> {
     let bytes = super::read_file(path)?;
-    let root = Value::from_reader(std::io::Cursor::new(bytes)).map_err(|e| ImportError::invalid(path, e))?;
+    let root = Value::from_reader(std::io::Cursor::new(bytes))
+        .map_err(|e| ImportError::invalid(path, e))?;
     let mut out = Vec::new();
     walk_bookmarks(&root, &mut Vec::new(), true, &mut out);
     Ok(out)
 }
 
 fn walk_bookmarks(node: &Value, folders: &mut Vec<String>, top: bool, out: &mut Vec<Entry>) {
-    let Some(dict) = node.as_dictionary() else { return };
-    let kind = dict.get("WebBookmarkType").and_then(Value::as_string).unwrap_or("");
+    let Some(dict) = node.as_dictionary() else {
+        return;
+    };
+    let kind = dict
+        .get("WebBookmarkType")
+        .and_then(Value::as_string)
+        .unwrap_or("");
     match kind {
         "WebBookmarkTypeLeaf" => {
-            let Some(url) = dict.get("URLString").and_then(Value::as_string) else { return };
+            let Some(url) = dict.get("URLString").and_then(Value::as_string) else {
+                return;
+            };
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return;
             }
@@ -81,7 +94,11 @@ fn walk_bookmarks(node: &Value, folders: &mut Vec<String>, top: bool, out: &mut 
                 .and_then(|d| d.get("title"))
                 .and_then(Value::as_string)
                 .unwrap_or("");
-            out.push(Entry { title: title.to_string(), url: url.to_string(), folder: folders.join(" / ") });
+            out.push(Entry {
+                title: title.to_string(),
+                url: url.to_string(),
+                folder: folders.join(" / "),
+            });
         }
         "WebBookmarkTypeList" => {
             let title = dict.get("Title").and_then(Value::as_string).unwrap_or("");
@@ -143,7 +160,10 @@ fn query_history(db: &Path, limit: usize) -> rusqlite::Result<Vec<Entry>> {
          GROUP BY i.id ORDER BY last DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit as i64 * 2], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?.unwrap_or_default()))
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?.unwrap_or_default(),
+        ))
     })?;
     let mut out = Vec::new();
     for row in rows {
@@ -162,8 +182,14 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new() -> std::io::Result<Self> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        let dir = std::env::temp_dir().join(format!("gpui-browser-import-{}-{nanos}", std::process::id()));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "gpui-browser-import-{}-{nanos}",
+            std::process::id()
+        ));
         std::fs::create_dir_all(&dir)?;
         Ok(Self(dir))
     }
@@ -188,9 +214,15 @@ fn read_installed_cookies() -> Result<Vec<ImportedCookie>, ImportError> {
 /// Reads cookies that haven't expired.
 pub fn read_cookies(path: &Path) -> Result<Vec<ImportedCookie>, ImportError> {
     let bytes = super::read_file(path)?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs_f64();
     let cookies = binarycookies::parse(&bytes).map_err(|e| ImportError::invalid(path, e))?;
-    Ok(cookies.into_iter().filter(|c| c.expires > now && !c.name.is_empty()).collect())
+    Ok(cookies
+        .into_iter()
+        .filter(|c| c.expires > now && !c.name.is_empty())
+        .collect())
 }
 
 // --- Export file -------------------------------------------------------------------
@@ -205,7 +237,9 @@ pub fn read_export(path: &Path) -> Result<ImportData, ImportError> {
             let html = String::from_utf8_lossy(&contents);
             data.bookmarks = Some(Ok(netscape::parse(&html, BAR_FOLDERS)));
         } else if lower.ends_with("history.json") {
-            data.history = Some(parse_history_json(&contents).map_err(|e| ImportError::invalid(Path::new(name), e)));
+            data.history = Some(
+                parse_history_json(&contents).map_err(|e| ImportError::invalid(Path::new(name), e)),
+            );
         }
     };
 
@@ -216,13 +250,23 @@ pub fn read_export(path: &Path) -> Result<ImportData, ImportError> {
                 add(name, super::read_file(&file)?);
             }
         }
-    } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+    } else if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+    {
         let file = std::fs::File::open(path).map_err(|e| ImportError::io(path, e))?;
         let mut zip = zip::ZipArchive::new(file).map_err(|e| ImportError::invalid(path, e))?;
         for i in 0..zip.len() {
             let mut entry = zip.by_index(i).map_err(|e| ImportError::invalid(path, e))?;
-            let name = entry.name().map_err(|e| ImportError::invalid(path, e))?.to_string();
-            let base = name.rsplit('/').next().unwrap_or(&name).to_ascii_lowercase();
+            let name = entry
+                .name()
+                .map_err(|e| ImportError::invalid(path, e))?
+                .to_string();
+            let base = name
+                .rsplit('/')
+                .next()
+                .unwrap_or(&name)
+                .to_ascii_lowercase();
             if base == "bookmarks.html" || base == "history.json" {
                 let mut contents = Vec::new();
                 (&mut entry)
@@ -237,7 +281,10 @@ pub fn read_export(path: &Path) -> Result<ImportData, ImportError> {
     }
 
     if data.bookmarks.is_none() && data.history.is_none() {
-        return Err(ImportError::invalid(path, "no Bookmarks.html or History.json found"));
+        return Err(ImportError::invalid(
+            path,
+            "no Bookmarks.html or History.json found",
+        ));
     }
     Ok(data)
 }
@@ -263,7 +310,7 @@ pub fn parse_history_json(bytes: &[u8]) -> Result<Vec<Entry>, String> {
             Some((time, Entry::new(title, url)))
         })
         .collect();
-    visits.sort_by(|a, b| b.0.cmp(&a.0));
+    visits.sort_by_key(|v| std::cmp::Reverse(v.0));
     let mut seen = std::collections::HashSet::new();
     Ok(visits
         .into_iter()
@@ -305,9 +352,24 @@ mod tests {
             "",
             vec![
                 proxy.into(),
-                list("BookmarksBar", vec![leaf("Bar", "https://bar.test/"), list("Dev", vec![leaf("Docs", "https://docs.test/")])]),
-                list("BookmarksMenu", vec![leaf("Menu", "https://menu.test/"), leaf("JS", "javascript:void(0)")]),
-                list("com.apple.ReadingList", vec![leaf("Later", "https://later.test/")]),
+                list(
+                    "BookmarksBar",
+                    vec![
+                        leaf("Bar", "https://bar.test/"),
+                        list("Dev", vec![leaf("Docs", "https://docs.test/")]),
+                    ],
+                ),
+                list(
+                    "BookmarksMenu",
+                    vec![
+                        leaf("Menu", "https://menu.test/"),
+                        leaf("JS", "javascript:void(0)"),
+                    ],
+                ),
+                list(
+                    "com.apple.ReadingList",
+                    vec![leaf("Later", "https://later.test/")],
+                ),
             ],
         );
         let temp = TempDir::new().unwrap();
@@ -315,7 +377,10 @@ mod tests {
         root.to_file_binary(&path).unwrap();
 
         let entries = read_bookmarks_plist(&path).unwrap();
-        let summary: Vec<(&str, &str)> = entries.iter().map(|e| (e.url.as_str(), e.folder.as_str())).collect();
+        let summary: Vec<(&str, &str)> = entries
+            .iter()
+            .map(|e| (e.url.as_str(), e.folder.as_str()))
+            .collect();
         assert_eq!(
             summary,
             [
@@ -344,7 +409,13 @@ mod tests {
         // Keep the connection open so recent writes may still be in the -wal file.
         let entries = read_history_db(&path, 10).unwrap();
         drop(conn);
-        assert_eq!(entries, [Entry::new("New title", "https://new.test/"), Entry::new("Old", "https://old.test/")]);
+        assert_eq!(
+            entries,
+            [
+                Entry::new("New title", "https://new.test/"),
+                Entry::new("Old", "https://old.test/")
+            ]
+        );
     }
 
     #[test]
@@ -360,7 +431,11 @@ mod tests {
             secure: true,
             http_only: false,
         };
-        std::fs::write(&path, binarycookies::encode(&[cookie("live", 4_000_000_000.0), cookie("dead", 1_000.0)])).unwrap();
+        std::fs::write(
+            &path,
+            binarycookies::encode(&[cookie("live", 4_000_000_000.0), cookie("dead", 1_000.0)]),
+        )
+        .unwrap();
         let cookies = read_cookies(&path).unwrap();
         assert_eq!(cookies.len(), 1);
         assert_eq!(cookies[0].name, "live");
@@ -373,13 +448,17 @@ mod tests {
         let path = temp.0.join("Safari Export.zip");
         let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
         let opts = zip::write::SimpleFileOptions::default();
-        zip.start_file("Safari Export/Bookmarks.html", opts).unwrap();
+        zip.start_file("Safari Export/Bookmarks.html", opts)
+            .unwrap();
         zip.write_all(br#"<DL><DT><H3>Favorites</H3><DL><DT><A HREF="https://fav.test/">Fav</A></DL><DT><H3>Bookmarks Menu</H3><DL><DT><A HREF="https://m.test/">M</A></DL></DL>"#).unwrap();
         zip.start_file("Safari Export/History.json", opts).unwrap();
-        zip.write_all(br#"{"metadata":{"browser_name":"Safari"},"history":[
+        zip.write_all(
+            br#"{"metadata":{"browser_name":"Safari"},"history":[
             {"url":"https://a.test/","title":"A","time_usec":1},
             {"url":"https://b.test/","title":"B","time_usec":3},
-            {"url":"https://a.test/","title":"A2","time_usec":2}]}"#).unwrap();
+            {"url":"https://a.test/","title":"A2","time_usec":2}]}"#,
+        )
+        .unwrap();
         zip.finish().unwrap();
 
         let data = read_export(&path).unwrap();
@@ -387,13 +466,22 @@ mod tests {
         assert_eq!(bookmarks[0].folder, "");
         assert_eq!(bookmarks[1].folder, "Bookmarks Menu");
         let history = data.history.unwrap().unwrap();
-        assert_eq!(history, [Entry::new("B", "https://b.test/"), Entry::new("A2", "https://a.test/")]);
+        assert_eq!(
+            history,
+            [
+                Entry::new("B", "https://b.test/"),
+                Entry::new("A2", "https://a.test/")
+            ]
+        );
         assert!(data.cookies.is_none());
     }
 
     #[test]
     fn permission_denied_maps_to_full_disk_access() {
-        let err = ImportError::io(Path::new("/x"), std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        let err = ImportError::io(
+            Path::new("/x"),
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
         assert!(err.needs_full_disk_access());
     }
 }

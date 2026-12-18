@@ -68,7 +68,11 @@ fn render_theme_card(
 ) -> impl IntoElement {
     let name = preset.name;
     let swatches = preset.swatches();
-    let card_border = if is_active { theme.primary } else { theme.border };
+    let card_border = if is_active {
+        theme.primary
+    } else {
+        theme.border
+    };
 
     div()
         .id(("theme-preset", ix))
@@ -132,19 +136,17 @@ fn render_theme_card(
                             h_flex()
                                 .items_center()
                                 .justify_between()
-                                .child(
-                                    h_flex()
-                                        .gap(px(6.0))
-                                        .children(swatches.into_iter().map(|col| {
-                                            div()
-                                                .w(px(18.0))
-                                                .h(px(18.0))
-                                                .rounded_full()
-                                                .bg(col)
-                                                .border_1()
-                                                .border_color(theme.border)
-                                        })),
-                                )
+                                .child(h_flex().gap(px(6.0)).children(swatches.into_iter().map(
+                                    |col| {
+                                        div()
+                                            .w(px(18.0))
+                                            .h(px(18.0))
+                                            .rounded_full()
+                                            .bg(col)
+                                            .border_1()
+                                            .border_color(theme.border)
+                                    },
+                                )))
                                 .child(
                                     div()
                                         .px(px(8.0))

@@ -81,10 +81,17 @@ pub struct PendingPasskey {
 
 impl BrowserWindow {
     fn webview_for(&self, tab_id: TabId) -> Option<Entity<WebView>> {
-        self.tab_ix(tab_id).and_then(|ix| self.tabs[ix].webview().cloned())
+        self.tab_ix(tab_id)
+            .and_then(|ix| self.tabs[ix].webview().cloned())
     }
 
-    fn settle(&self, tab_id: TabId, request_id: u64, result: Result<serde_json::Value, WebAuthnError>, cx: &App) {
+    fn settle(
+        &self,
+        tab_id: TabId,
+        request_id: u64,
+        result: Result<serde_json::Value, WebAuthnError>,
+        cx: &App,
+    ) {
         if let Some(webview) = self.webview_for(tab_id) {
             engine::settle_passkey(webview.read(cx), request_id, result);
         }
@@ -100,19 +107,32 @@ impl BrowserWindow {
         let (id, op, options, frame_url, claimed_origin) = match message {
             PasskeyMessage::Cancel { id } => {
                 // The page aborted (AbortSignal); its promise is already rejected.
-                if self.pending_passkey.as_ref().is_some_and(|p| p.tab_id == tab_id && p.request_id == id) {
+                if self
+                    .pending_passkey
+                    .as_ref()
+                    .is_some_and(|p| p.tab_id == tab_id && p.request_id == id)
+                {
                     self.clear_pending(window, cx);
                 }
                 return;
             }
-            PasskeyMessage::Request { id, op, options, frame_url, claimed_origin } => {
-                (id, op, options, frame_url, claimed_origin)
-            }
+            PasskeyMessage::Request {
+                id,
+                op,
+                options,
+                frame_url,
+                claimed_origin,
+            } => (id, op, options, frame_url, claimed_origin),
         };
-        let Some(ix) = self.tab_ix(tab_id) else { return };
-        let Some(webview) = self.webview_for(tab_id) else { return };
+        let Some(ix) = self.tab_ix(tab_id) else {
+            return;
+        };
+        let Some(webview) = self.webview_for(tab_id) else {
+            return;
+        };
 
-        let result = self.begin_ceremony(ix, op, options, &frame_url, &claimed_origin, &webview, cx);
+        let result =
+            self.begin_ceremony(ix, op, options, &frame_url, &claimed_origin, &webview, cx);
         match result {
             Ok((ceremony, hybrid_ceremony)) => {
                 let status_entity = match &ceremony {
@@ -131,8 +151,8 @@ impl BrowserWindow {
                 if let Some(p) = self.pending_passkey.as_mut() {
                     p.dialog = Some(dialog);
                 }
-                if let Some(status_ent) = status_entity {
-                    if let Some(mut events) = self
+                if let Some(status_ent) = status_entity
+                    && let Some(mut events) = self
                         .pending_passkey
                         .as_mut()
                         .and_then(|p| p.hybrid_cancel.as_mut())
@@ -140,27 +160,26 @@ impl BrowserWindow {
                             let (_dummy_tx, dummy_rx) = futures::channel::mpsc::unbounded();
                             std::mem::replace(&mut h.events, dummy_rx)
                         })
-                    {
-                        cx.spawn_in(window, async move |this, cx| {
-                            while let Some(ev) = events.next().await {
-                                match ev {
-                                    HybridEvent::Status(msg) => {
-                                        let _ = status_ent.update(cx, |s, cx| {
-                                            *s = msg.into();
-                                            cx.notify();
-                                        });
-                                    }
-                                    HybridEvent::Completed(outcome) => {
-                                        let _ = this.update_in(cx, |this, window, cx| {
-                                            this.finish_hybrid_passkey(id, outcome, window, cx);
-                                        });
-                                        break;
-                                    }
+                {
+                    cx.spawn_in(window, async move |this, cx| {
+                        while let Some(ev) = events.next().await {
+                            match ev {
+                                HybridEvent::Status(msg) => {
+                                    status_ent.update(cx, |s, cx| {
+                                        *s = msg.into();
+                                        cx.notify();
+                                    });
+                                }
+                                HybridEvent::Completed(outcome) => {
+                                    let _ = this.update_in(cx, |this, window, cx| {
+                                        this.finish_hybrid_passkey(id, outcome, window, cx);
+                                    });
+                                    break;
                                 }
                             }
-                        })
-                        .detach();
-                    }
+                        }
+                    })
+                    .detach();
                 }
             }
             Err(err) => engine::settle_passkey(webview.read(cx), id, Err(err)),
@@ -198,9 +217,8 @@ impl BrowserWindow {
         if mode == PasskeyMode::Hybrid {
             let req = hybrid::prepare_request(&page_url, op == PasskeyOp::Create, options)?;
             let ceremony = hybrid::start_ceremony(req)?;
-            let status = cx.new(|_| {
-                SharedString::from("Scan the QR code with your phone's camera…")
-            });
+            let status =
+                cx.new(|_| SharedString::from("Scan the QR code with your phone's camera…"));
             let prompt = HybridPrompt {
                 rp_id: ceremony.rp_id.clone(),
                 is_create: ceremony.is_create,
@@ -253,7 +271,9 @@ impl BrowserWindow {
 
     /// The dialog went away without a choice (Esc, overlay click, close button).
     fn dialog_dismissed(&mut self, request_id: u64, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.pending_passkey else { return };
+        let Some(p) = &self.pending_passkey else {
+            return;
+        };
         if p.request_id != request_id || p.stage != Stage::AwaitingUser {
             return;
         }
@@ -266,7 +286,12 @@ impl BrowserWindow {
 
     fn cancel_passkey(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.pending_passkey.take() {
-            self.settle(p.tab_id, p.request_id, Err(WebAuthnError::not_allowed()), cx);
+            self.settle(
+                p.tab_id,
+                p.request_id,
+                Err(WebAuthnError::not_allowed()),
+                cx,
+            );
             if let Some(d) = p.dialog {
                 window.close_dialog_by_id(d, cx);
             }
@@ -276,23 +301,39 @@ impl BrowserWindow {
 
     /// Drops the pending request without answering it (its page is gone or aborted).
     fn clear_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(p) = self.pending_passkey.take() {
-            if let (Some(d), Stage::AwaitingUser) = (p.dialog, p.stage) {
-                window.close_dialog_by_id(d, cx);
-            }
+        if let Some(p) = self.pending_passkey.take()
+            && let (Some(d), Stage::AwaitingUser) = (p.dialog, p.stage)
+        {
+            window.close_dialog_by_id(d, cx);
         }
         cx.notify();
     }
 
-    pub(super) fn abandon_passkey_for_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending_passkey.as_ref().is_some_and(|p| p.tab_id == tab_id) {
+    pub(super) fn abandon_passkey_for_tab(
+        &mut self,
+        tab_id: TabId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .pending_passkey
+            .as_ref()
+            .is_some_and(|p| p.tab_id == tab_id)
+        {
             self.clear_pending(window, cx);
         }
     }
 
     /// The user agreed. `credential_id` is the chosen account for sign-ins.
-    fn confirm_passkey(&mut self, credential_id: Option<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.pending_passkey.as_mut() else { return };
+    fn confirm_passkey(
+        &mut self,
+        credential_id: Option<Vec<u8>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(p) = self.pending_passkey.as_mut() else {
+            return;
+        };
         if p.stage != Stage::AwaitingUser {
             return;
         }
@@ -300,7 +341,8 @@ impl BrowserWindow {
         let request_id = p.request_id;
         let rp_id = p.ceremony.rp_id().to_string();
         let is_create = matches!(p.ceremony, Ceremony::Create(_));
-        let verify = p.ceremony.requires_verification() || AppState::settings(cx).passkey_always_verify;
+        let verify =
+            p.ceremony.requires_verification() || AppState::settings(cx).passkey_always_verify;
         if let Some(d) = p.dialog.take() {
             window.close_dialog_by_id(d, cx);
         }
@@ -338,12 +380,17 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) {
         // The page may have navigated or aborted while Touch ID was up.
-        let Some(p) = self.pending_passkey.take_if(|p| p.request_id == request_id) else { return };
+        let Some(p) = self.pending_passkey.take_if(|p| p.request_id == request_id) else {
+            return;
+        };
         let user_verified = match verification {
             Ok(v) => v,
             Err(message) => {
                 self.settle(p.tab_id, request_id, Err(WebAuthnError::not_allowed()), cx);
-                window.push_notification(Notification::info(format!("Passkey cancelled: {message}")), cx);
+                window.push_notification(
+                    Notification::info(format!("Passkey cancelled: {message}")),
+                    cx,
+                );
                 cx.notify();
                 return;
             }
@@ -360,10 +407,14 @@ impl BrowserWindow {
         };
         let result = result.map(|cred| serde_json::to_value(cred).unwrap_or_default());
         match (&result, saved) {
-            (Ok(_), true) => window.push_notification(Notification::success(format!("Passkey saved for {rp_id}")), cx),
-            (Err(e), _) if e.name == "UnknownError" => {
-                window.push_notification(Notification::error(format!("Passkey failed: {}", e.message)), cx)
-            }
+            (Ok(_), true) => window.push_notification(
+                Notification::success(format!("Passkey saved for {rp_id}")),
+                cx,
+            ),
+            (Err(e), _) if e.name == "UnknownError" => window.push_notification(
+                Notification::error(format!("Passkey failed: {}", e.message)),
+                cx,
+            ),
             _ => {}
         }
         self.settle(p.tab_id, request_id, result, cx);
@@ -387,10 +438,16 @@ impl BrowserWindow {
         let is_create = matches!(&p.ceremony, Ceremony::Hybrid(h) if h.is_create);
         match &outcome {
             Ok(_) if is_create => {
-                window.push_notification(Notification::success(format!("Passkey saved on phone for {rp_id}")), cx);
+                window.push_notification(
+                    Notification::success(format!("Passkey saved on phone for {rp_id}")),
+                    cx,
+                );
             }
             Err(e) if e.name == "UnknownError" => {
-                window.push_notification(Notification::error(format!("Mobile passkey failed: {}", e.message)), cx);
+                window.push_notification(
+                    Notification::error(format!("Mobile passkey failed: {}", e.message)),
+                    cx,
+                );
             }
             _ => {}
         }
@@ -400,10 +457,18 @@ impl BrowserWindow {
 }
 
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_sm().text_color(cx.theme().muted_foreground).child(text.into())
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
 }
 
-fn create_dialog(dialog: Dialog, c: &CreateCeremony, browser: WeakEntity<BrowserWindow>, cx: &App) -> Dialog {
+fn create_dialog(
+    dialog: Dialog,
+    c: &CreateCeremony,
+    browser: WeakEntity<BrowserWindow>,
+    cx: &App,
+) -> Dialog {
     let account = match (c.user_display_name.trim(), c.user_name.trim()) {
         ("", name) => name.to_string(),
         (display, "") => display.to_string(),
@@ -457,7 +522,12 @@ fn create_dialog(dialog: Dialog, c: &CreateCeremony, browser: WeakEntity<Browser
         )
 }
 
-fn get_dialog(dialog: Dialog, g: &GetCeremony, browser: WeakEntity<BrowserWindow>, cx: &App) -> Dialog {
+fn get_dialog(
+    dialog: Dialog,
+    g: &GetCeremony,
+    browser: WeakEntity<BrowserWindow>,
+    cx: &App,
+) -> Dialog {
     let cancel = browser.clone();
     if g.candidates.is_empty() {
         return dialog
@@ -481,7 +551,10 @@ fn get_dialog(dialog: Dialog, g: &GetCeremony, browser: WeakEntity<BrowserWindow
         .child(
             v_flex()
                 .gap_2()
-                .child(muted(format!("Choose a passkey to sign in to {}.", g.origin), cx))
+                .child(muted(
+                    format!("Choose a passkey to sign in to {}.", g.origin),
+                    cx,
+                ))
                 .children(g.candidates.iter().enumerate().map(|(ix, c)| {
                     let id = c.credential_id.clone();
                     let browser = browser.clone();
@@ -491,15 +564,22 @@ fn get_dialog(dialog: Dialog, g: &GetCeremony, browser: WeakEntity<BrowserWindow
                         .icon(IconName::User)
                         .label(c.account_label())
                         .on_click(move |_, window, cx| {
-                            let _ = browser.update(cx, |b, cx| b.confirm_passkey(Some(id.clone()), window, cx));
+                            let _ = browser.update(cx, |b, cx| {
+                                b.confirm_passkey(Some(id.clone()), window, cx)
+                            });
                         })
                 })),
         )
-        .footer(h_flex().w_full().justify_end().child(
-            Button::new("passkey-cancel").outline().label("Cancel").on_click(move |_, window, cx| {
-                let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
-            }),
-        ))
+        .footer(
+            h_flex().w_full().justify_end().child(
+                Button::new("passkey-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(move |_, window, cx| {
+                        let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
+                    }),
+            ),
+        )
 }
 
 struct HybridStatusView(Entity<SharedString>);
@@ -540,37 +620,33 @@ fn hybrid_dialog(
                 .items_center()
                 .gap_3()
                 .child(
-                    div()
-                        .p_3()
-                        .rounded(px(12.))
-                        .bg(white())
-                        .child(
-                            canvas(
-                                move |_, _, _| {},
-                                move |bounds, _, window, _| {
-                                    let n = qr.width.max(1) as f32;
-                                    let cell_w = bounds.size.width / n;
-                                    let cell_h = bounds.size.height / n;
-                                    for (idx, &dark) in qr.modules.iter().enumerate() {
-                                        if !dark {
-                                            continue;
-                                        }
-                                        let row = (idx / qr.width) as f32;
-                                        let col = (idx % qr.width) as f32;
-                                        let rect = Bounds::new(
-                                            point(
-                                                bounds.origin.x + cell_w * col,
-                                                bounds.origin.y + cell_h * row,
-                                            ),
-                                            size(cell_w + px(0.4), cell_h + px(0.4)),
-                                        );
-                                        window.paint_quad(fill(rect, black()));
+                    div().p_3().rounded(px(12.)).bg(white()).child(
+                        canvas(
+                            move |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                let n = qr.width.max(1) as f32;
+                                let cell_w = bounds.size.width / n;
+                                let cell_h = bounds.size.height / n;
+                                for (idx, &dark) in qr.modules.iter().enumerate() {
+                                    if !dark {
+                                        continue;
                                     }
-                                },
-                            )
-                            .w(px(200.))
-                            .h(px(200.)),
-                        ),
+                                    let row = (idx / qr.width) as f32;
+                                    let col = (idx % qr.width) as f32;
+                                    let rect = Bounds::new(
+                                        point(
+                                            bounds.origin.x + cell_w * col,
+                                            bounds.origin.y + cell_h * row,
+                                        ),
+                                        size(cell_w + px(0.4), cell_h + px(0.4)),
+                                    );
+                                    window.paint_quad(fill(rect, black()));
+                                }
+                            },
+                        )
+                        .w(px(200.))
+                        .h(px(200.)),
+                    ),
                 )
                 .child(status_entity)
                 .child(muted(
@@ -578,9 +654,14 @@ fn hybrid_dialog(
                     cx,
                 )),
         )
-        .footer(h_flex().w_full().justify_end().child(
-            Button::new("passkey-cancel").outline().label("Cancel").on_click(move |_, window, cx| {
-                let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
-            }),
-        ))
+        .footer(
+            h_flex().w_full().justify_end().child(
+                Button::new("passkey-cancel")
+                    .outline()
+                    .label("Cancel")
+                    .on_click(move |_, window, cx| {
+                        let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
+                    }),
+            ),
+        )
 }

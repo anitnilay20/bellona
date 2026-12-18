@@ -63,7 +63,11 @@ pub fn suggest(
     };
     let typed_is_search = is_search(text, engine);
     let mut out = vec![Suggestion {
-        kind: if typed_is_search { SuggestionKind::Search } else { SuggestionKind::Navigate },
+        kind: if typed_is_search {
+            SuggestionKind::Search
+        } else {
+            SuggestionKind::Navigate
+        },
         title: text.to_string(),
         url: typed_url.clone(),
     }];
@@ -78,9 +82,17 @@ pub fn suggest(
     out.extend(top_hit.map(|(_, s)| s));
 
     let lower = text.to_lowercase();
-    for query in remote.iter().filter(|q| q.to_lowercase() != lower).take(MAX_REMOTE) {
+    for query in remote
+        .iter()
+        .filter(|q| q.to_lowercase() != lower)
+        .take(MAX_REMOTE)
+    {
         if let Some(url) = omnibox::resolve(query, engine).filter(|_| is_search(query, engine)) {
-            out.push(Suggestion { kind: SuggestionKind::Search, title: query.clone(), url });
+            out.push(Suggestion {
+                kind: SuggestionKind::Search,
+                title: query.clone(),
+                url,
+            });
         }
     }
 
@@ -96,14 +108,25 @@ pub fn is_search(text: &str, engine: SearchEngine) -> bool {
 
 /// Scores history, bookmarks and open tabs against the typed words, best first.
 fn local_matches(text: &str, library: &Library, tabs: &[OpenTab]) -> Vec<(i32, Suggestion)> {
-    let words: Vec<String> = text.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let words: Vec<String> = text
+        .to_lowercase()
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
     if words.is_empty() {
         return Vec::new();
     }
     let mut scored: Vec<(i32, Suggestion)> = Vec::new();
     let mut push = |kind: SuggestionKind, title: &str, url: &str, bonus: i32| {
         if let Some(score) = score(&words, title, url) {
-            scored.push((score + bonus, Suggestion { kind, title: title.to_string(), url: url.to_string() }));
+            scored.push((
+                score + bonus,
+                Suggestion {
+                    kind,
+                    title: title.to_string(),
+                    url: url.to_string(),
+                },
+            ));
         }
     };
 
@@ -123,7 +146,7 @@ fn local_matches(text: &str, library: &Library, tabs: &[OpenTab]) -> Vec<(i32, S
 
     // Stable sort keeps tabs before bookmarks before history on equal scores, so the
     // dedupe below keeps the most useful kind for each URL.
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|s| std::cmp::Reverse(s.0));
     let mut seen = HashSet::new();
     scored.retain(|(_, s)| seen.insert(s.url.clone()));
     scored
@@ -147,7 +170,10 @@ fn score(words: &[String], title: &str, url: &str) -> Option<i32> {
             total += 100;
         } else if host.split('.').any(|part| part.starts_with(word.as_str())) {
             total += 50;
-        } else if title.split(|c: char| !c.is_alphanumeric()).any(|w| w.starts_with(word.as_str())) {
+        } else if title
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.starts_with(word.as_str()))
+        {
             total += 25;
         }
     }
@@ -186,7 +212,11 @@ impl Completion {
 /// Completes to a domain (`git` → `github.com`) unless a `/` was typed, then to a
 /// full address. The most visited candidate wins; ties go to the shorter one.
 pub fn inline_completion(typed: &str, library: &Library, tabs: &[OpenTab]) -> Option<Completion> {
-    if typed.is_empty() || typed.contains(char::is_whitespace) || !typed.is_ascii() || typed.contains("://") {
+    if typed.is_empty()
+        || typed.contains(char::is_whitespace)
+        || !typed.is_ascii()
+        || typed.contains("://")
+    {
         return None;
     }
     let typed_l = typed.to_ascii_lowercase();
@@ -194,20 +224,32 @@ pub fn inline_completion(typed: &str, library: &Library, tabs: &[OpenTab]) -> Op
     let keep_www = typed_l.starts_with("www.");
 
     // candidate text → (weight, url)
-    let mut candidates: std::collections::HashMap<String, (i32, String)> = std::collections::HashMap::new();
+    let mut candidates: std::collections::HashMap<String, (i32, String)> =
+        std::collections::HashMap::new();
     let mut consider = |url: &str, weight: i32| {
-        let Ok(parsed) = url::Url::parse(url) else { return };
+        let Ok(parsed) = url::Url::parse(url) else {
+            return;
+        };
         if !matches!(parsed.scheme(), "http" | "https") {
             return;
         }
-        let Some(host) = parsed.host_str() else { return };
+        let Some(host) = parsed.host_str() else {
+            return;
+        };
         let host = host.to_ascii_lowercase();
         let port = parsed.port().map(|p| format!(":{p}")).unwrap_or_default();
         let (text, target) = if full_path {
             (short_url(url).to_ascii_lowercase(), url.to_string())
         } else {
-            let shown = if keep_www { host.clone() } else { host.strip_prefix("www.").unwrap_or(&host).to_string() };
-            (format!("{shown}{port}"), format!("{}://{host}{port}/", parsed.scheme()))
+            let shown = if keep_www {
+                host.clone()
+            } else {
+                host.strip_prefix("www.").unwrap_or(&host).to_string()
+            };
+            (
+                format!("{shown}{port}"),
+                format!("{}://{host}{port}/", parsed.scheme()),
+            )
         };
         if text.len() > typed_l.len() && text.starts_with(&typed_l) {
             let entry = candidates.entry(text).or_insert((0, target));
@@ -225,7 +267,11 @@ pub fn inline_completion(typed: &str, library: &Library, tabs: &[OpenTab]) -> Op
     }
     candidates
         .into_iter()
-        .max_by(|(a_text, (a_w, _)), (b_text, (b_w, _))| a_w.cmp(b_w).then(b_text.len().cmp(&a_text.len())).then(b_text.cmp(a_text)))
+        .max_by(|(a_text, (a_w, _)), (b_text, (b_w, _))| {
+            a_w.cmp(b_w)
+                .then(b_text.len().cmp(&a_text.len()))
+                .then(b_text.cmp(a_text))
+        })
         .map(|(text, (_, url))| Completion { text, url })
 }
 
@@ -234,7 +280,14 @@ pub fn inline_completion(typed: &str, library: &Library, tabs: &[OpenTab]) -> Op
 pub fn apply_completion(list: &mut Vec<Suggestion>, completion: &Completion, typed: &str) {
     let same = |url: &str| url.trim_end_matches('/') == completion.url.trim_end_matches('/');
     list.retain(|s| s.kind == SuggestionKind::Search || !same(&s.url));
-    list.insert(0, Suggestion { kind: SuggestionKind::Navigate, title: completion.display(typed), url: completion.url.clone() });
+    list.insert(
+        0,
+        Suggestion {
+            kind: SuggestionKind::Navigate,
+            title: completion.display(typed),
+            url: completion.url.clone(),
+        },
+    );
 }
 
 // ------------------------------------------------------------ engine suggestions
@@ -244,7 +297,9 @@ pub fn suggestions_url(engine: SearchEngine, query: &str) -> String {
     let q: String = url::form_urlencoded::byte_serialize(query.as_bytes()).collect();
     match engine {
         SearchEngine::DuckDuckGo => format!("https://duckduckgo.com/ac/?q={q}&type=list"),
-        SearchEngine::Google => format!("https://suggestqueries.google.com/complete/search?client=firefox&q={q}"),
+        SearchEngine::Google => {
+            format!("https://suggestqueries.google.com/complete/search?client=firefox&q={q}")
+        }
         SearchEngine::Bing => format!("https://api.bing.com/osjson.aspx?query={q}"),
         SearchEngine::Brave => format!("https://search.brave.com/api/suggest?q={q}"),
         SearchEngine::Ecosia => format!("https://ac.ecosia.org/autocomplete?q={q}&type=list"),
@@ -253,13 +308,18 @@ pub fn suggestions_url(engine: SearchEngine, query: &str) -> String {
 
 /// Parses the OpenSearch suggestions format: `["query", ["one", "two", …], …]`.
 pub fn parse_suggestions(body: &str) -> Vec<String> {
-    let Ok(serde_json::Value::Array(parts)) = serde_json::from_str::<serde_json::Value>(body) else {
+    let Ok(serde_json::Value::Array(parts)) = serde_json::from_str::<serde_json::Value>(body)
+    else {
         return Vec::new();
     };
     parts
         .get(1)
         .and_then(|v| v.as_array())
-        .map(|list| list.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())
+        .map(|list| {
+            list.iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -304,7 +364,10 @@ mod tests {
             Entry::new("Rust Programming Language", "https://www.rust-lang.org/"),
             Entry::new("GitHub: Let's build from here", "https://github.com/"),
             Entry::new("gpui - Rust", "https://docs.rs/gpui/latest/gpui/"),
-            Entry::new("Some article about git internals", "https://blog.example.com/posts/2024/git-internals"),
+            Entry::new(
+                "Some article about git internals",
+                "https://blog.example.com/posts/2024/git-internals",
+            ),
         ];
         lib.bookmarks = vec![Entry::new("GitLab", "https://gitlab.com/")];
         lib
@@ -327,15 +390,32 @@ mod tests {
         let s = suggest("git", DDG, &library(), &[], &["git commands".into()]);
         // github.com and gitlab.com both match the host; github is shorter… and both
         // beat the article that only mentions git deep in its path.
-        assert!(matches!(s[1].url.as_str(), "https://github.com/" | "https://gitlab.com/"));
-        assert_eq!(s[2], Suggestion { kind: SuggestionKind::Search, title: "git commands".into(), url: format!("{}git+commands", DDG.query_url()) });
-        let article = s.iter().position(|x| x.url.contains("git-internals")).unwrap();
+        assert!(matches!(
+            s[1].url.as_str(),
+            "https://github.com/" | "https://gitlab.com/"
+        ));
+        assert_eq!(
+            s[2],
+            Suggestion {
+                kind: SuggestionKind::Search,
+                title: "git commands".into(),
+                url: format!("{}git+commands", DDG.query_url())
+            }
+        );
+        let article = s
+            .iter()
+            .position(|x| x.url.contains("git-internals"))
+            .unwrap();
         assert!(article > 2);
     }
 
     #[test]
     fn all_words_must_match_and_tabs_win() {
-        let tabs = [OpenTab { id: 7, title: "gpui - Rust", url: "https://docs.rs/gpui/latest/gpui/" }];
+        let tabs = [OpenTab {
+            id: 7,
+            title: "gpui - Rust",
+            url: "https://docs.rs/gpui/latest/gpui/",
+        }];
         let s = suggest("rust gpui", DDG, &library(), &tabs, &[]);
         assert_eq!(s.len(), 2);
         assert_eq!(s[1].kind, SuggestionKind::OpenTab(7));
@@ -344,7 +424,10 @@ mod tests {
 
     #[test]
     fn remote_suggestions() {
-        assert_eq!(parse_suggestions(r#"["ru",["rust","ruby"]]"#), ["rust", "ruby"]);
+        assert_eq!(
+            parse_suggestions(r#"["ru",["rust","ruby"]]"#),
+            ["rust", "ruby"]
+        );
         assert!(parse_suggestions("<html>").is_empty());
         assert!(may_fetch_remote("rust traits", DDG));
         assert!(!may_fetch_remote("github.com", DDG));
@@ -357,23 +440,47 @@ mod tests {
     #[test]
     fn inline_completion_picks_most_visited_domain() {
         let mut lib = library();
-        lib.history.push(Entry::new("Issue", "https://github.com/zed-industries/zed/issues/1"));
+        lib.history.push(Entry::new(
+            "Issue",
+            "https://github.com/zed-industries/zed/issues/1",
+        ));
         // gitlab.com is bookmarked (weight 3): a single github visit (1) loses…
-        assert_eq!(inline_completion("git", &lib, &[]).unwrap().text, "gitlab.com");
+        assert_eq!(
+            inline_completion("git", &lib, &[]).unwrap().text,
+            "gitlab.com"
+        );
         // …but four visits win.
-        lib.history.push(Entry::new("PRs", "https://github.com/pulls"));
-        lib.history.push(Entry::new("Explore", "https://github.com/explore"));
+        lib.history
+            .push(Entry::new("PRs", "https://github.com/pulls"));
+        lib.history
+            .push(Entry::new("Explore", "https://github.com/explore"));
         let c = inline_completion("git", &lib, &[]).unwrap();
-        assert_eq!(c, Completion { text: "github.com".into(), url: "https://github.com/".into() });
+        assert_eq!(
+            c,
+            Completion {
+                text: "github.com".into(),
+                url: "https://github.com/".into()
+            }
+        );
         assert_eq!(c.display("GiT"), "GiThub.com");
         // A slash completes the full address.
         let c = inline_completion("github.com/zed", &lib, &[]).unwrap();
         assert_eq!(c.url, "https://github.com/zed-industries/zed/issues/1");
         // www. is skipped unless typed; ports are kept.
-        assert_eq!(inline_completion("rust", &lib, &[]).unwrap().text, "rust-lang.org");
-        assert_eq!(inline_completion("www.r", &lib, &[]).unwrap().url, "https://www.rust-lang.org/");
-        lib.history.push(Entry::new("dev", "http://localhost:3000/app"));
-        assert_eq!(inline_completion("loc", &lib, &[]).unwrap().url, "http://localhost:3000/");
+        assert_eq!(
+            inline_completion("rust", &lib, &[]).unwrap().text,
+            "rust-lang.org"
+        );
+        assert_eq!(
+            inline_completion("www.r", &lib, &[]).unwrap().url,
+            "https://www.rust-lang.org/"
+        );
+        lib.history
+            .push(Entry::new("dev", "http://localhost:3000/app"));
+        assert_eq!(
+            inline_completion("loc", &lib, &[]).unwrap().url,
+            "http://localhost:3000/"
+        );
         // Nothing to add, or not an address.
         assert!(inline_completion("github.com", &lib, &[]).is_none());
         assert!(inline_completion("git hub", &lib, &[]).is_none());
@@ -389,6 +496,11 @@ mod tests {
         assert_eq!(list[0].kind, SuggestionKind::Navigate);
         assert_eq!(list[0].title, "Gitlab.com");
         assert_eq!(list[1].kind, SuggestionKind::Search);
-        assert_eq!(list.iter().filter(|s| s.url.trim_end_matches('/') == "https://gitlab.com").count(), 1);
+        assert_eq!(
+            list.iter()
+                .filter(|s| s.url.trim_end_matches('/') == "https://gitlab.com")
+                .count(),
+            1
+        );
     }
 }

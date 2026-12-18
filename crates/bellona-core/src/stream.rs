@@ -153,7 +153,10 @@ fn parse_claude_json(provider: StreamProvider, val: &Value) -> Vec<AgentStreamEv
         }
         "result" => vec![AgentStreamEvent::TurnCompleted {
             provider,
-            summary: val.get("result").and_then(|v| v.as_str()).map(str::to_string),
+            summary: val
+                .get("result")
+                .and_then(|v| v.as_str())
+                .map(str::to_string),
         }],
         "error" => vec![AgentStreamEvent::Error {
             provider,

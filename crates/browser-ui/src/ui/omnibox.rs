@@ -34,7 +34,11 @@ impl BrowserWindow {
     pub(super) fn update_suggestions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (text, cursor, nothing_selected) = {
             let input = self.address.read(cx);
-            (input.value().to_string(), input.cursor(), input.selected_range().is_empty())
+            (
+                input.value().to_string(),
+                input.cursor(),
+                input.selected_range().is_empty(),
+            )
         };
         let typing = self.address.focus_handle(cx).is_focused(window)
             && !text.trim().is_empty()
@@ -47,7 +51,9 @@ impl BrowserWindow {
         // Complete only when characters were added at the end: never after a delete,
         // so Backspace removes the completion instead of bringing it back.
         let grew = text.len() > self.omnibox.typed.len()
-            && text.to_lowercase().starts_with(&self.omnibox.typed.to_lowercase())
+            && text
+                .to_lowercase()
+                .starts_with(&self.omnibox.typed.to_lowercase())
             && cursor == text.len()
             && nothing_selected;
         self.omnibox.typed = text.clone();
@@ -78,12 +84,16 @@ impl BrowserWindow {
         }
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(REMOTE_DEBOUNCE).await;
-            let current = this.read_with(cx, |this, _| this.omnibox.seq == seq).unwrap_or(false);
+            let current = this
+                .read_with(cx, |this, _| this.omnibox.seq == seq)
+                .unwrap_or(false);
             if !current {
                 return;
             }
             let query = text.clone();
-            let fetched = cx.background_spawn(async move { suggest::fetch_remote(engine, &query) }).await;
+            let fetched = cx
+                .background_spawn(async move { suggest::fetch_remote(engine, &query) })
+                .await;
             let Ok(results) = fetched else { return };
             let _ = this.update(cx, |this, cx| {
                 if this.omnibox.seq == seq && !this.omnibox.suggestions.is_empty() {
@@ -101,16 +111,30 @@ impl BrowserWindow {
         let (query, results) = &self.omnibox.remote;
         let lower = text.to_lowercase();
         let remote: Vec<String> = if !query.is_empty() && text.starts_with(query.as_str()) {
-            results.iter().filter(|r| query == text || r.to_lowercase().starts_with(&lower)).cloned().collect()
+            results
+                .iter()
+                .filter(|r| query == text || r.to_lowercase().starts_with(&lower))
+                .cloned()
+                .collect()
         } else {
             Vec::new()
         };
         let tabs = self.open_tabs_for_suggestions();
         let state = AppState::get(cx);
-        let mut list = suggest::suggest(text, state.settings.search_engine, &state.library, &tabs, &remote);
+        let mut list = suggest::suggest(
+            text,
+            state.settings.search_engine,
+            &state.library,
+            &tabs,
+            &remote,
+        );
         // The page you're on isn't a useful suggestion.
         let current = self.active_tab().url.clone();
-        list.retain(|s| s.kind == SuggestionKind::Search || s.kind == SuggestionKind::Navigate || s.url != current);
+        list.retain(|s| {
+            s.kind == SuggestionKind::Search
+                || s.kind == SuggestionKind::Navigate
+                || s.url != current
+        });
         if let Some(completion) = &self.omnibox.completion {
             suggest::apply_completion(&mut list, completion, &self.omnibox.typed);
         }
@@ -125,7 +149,11 @@ impl BrowserWindow {
             .iter()
             .enumerate()
             .filter(|(ix, t)| *ix != self.active && t.webview().is_some())
-            .map(|(_, t)| OpenTab { id: t.id, title: &t.title, url: &t.url })
+            .map(|(_, t)| OpenTab {
+                id: t.id,
+                title: &t.title,
+                url: &t.url,
+            })
             .collect()
     }
 
@@ -143,7 +171,9 @@ impl BrowserWindow {
     /// suggestion still lands.
     pub(super) fn clear_suggestions_soon(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(150)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(150))
+                .await;
             let _ = this.update(cx, |this, cx| this.clear_suggestions(cx));
         })
         .detach();
@@ -158,7 +188,9 @@ impl BrowserWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let ix = ix.unwrap_or(self.omnibox.selected);
-        let Some(suggestion) = self.omnibox.suggestions.get(ix).cloned() else { return false };
+        let Some(suggestion) = self.omnibox.suggestions.get(ix).cloned() else {
+            return false;
+        };
         self.clear_suggestions(cx);
         match suggestion.kind {
             SuggestionKind::OpenTab(id) if !new_tab => {
@@ -173,7 +205,12 @@ impl BrowserWindow {
         true
     }
 
-    pub(super) fn suggestion_down(&mut self, _: &SuggestionDown, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn suggestion_down(
+        &mut self,
+        _: &SuggestionDown,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let len = self.omnibox.suggestions.len();
         if len > 0 {
             self.omnibox.selected = (self.omnibox.selected + 1) % len;
@@ -181,7 +218,12 @@ impl BrowserWindow {
         }
     }
 
-    pub(super) fn suggestion_up(&mut self, _: &SuggestionUp, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn suggestion_up(
+        &mut self,
+        _: &SuggestionUp,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let len = self.omnibox.suggestions.len();
         if len > 0 {
             self.omnibox.selected = (self.omnibox.selected + len - 1) % len;
@@ -191,14 +233,21 @@ impl BrowserWindow {
 
     /// Escape: removes the inline completion and closes the list; if both are already
     /// gone, puts the page's URL back.
-    pub(super) fn dismiss_suggestions(&mut self, _: &DismissSuggestions, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_suggestions(
+        &mut self,
+        _: &DismissSuggestions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.omnibox.completion.is_some() {
             let typed = self.omnibox.typed.clone();
-            self.address.update(cx, |input, cx| input.set_value(typed, window, cx));
+            self.address
+                .update(cx, |input, cx| input.set_value(typed, window, cx));
             self.clear_suggestions(cx);
         } else if self.omnibox.suggestions.is_empty() {
             self.sync_address(window, cx);
-            self.address.update(cx, |input, cx| input.select_all(window, cx));
+            self.address
+                .update(cx, |input, cx| input.select_all(window, cx));
         } else {
             self.clear_suggestions(cx);
         }
@@ -224,16 +273,32 @@ impl BrowserWindow {
             .children(self.omnibox.suggestions.iter().enumerate().map(|(ix, s)| {
                 let selected = ix == self.omnibox.selected;
                 let (icon, hint): (AnyElement, String) = match s.kind {
-                    SuggestionKind::Search => (IconName::Search.into_any_element(), format!("Search {engine}")),
-                    SuggestionKind::Navigate => (IconName::Globe.into_any_element(), "Go to site".into()),
-                    SuggestionKind::History => (gpui_kit::assets::IconName::Clock.into_any_element(), String::new()),
+                    SuggestionKind::Search => (
+                        IconName::Search.into_any_element(),
+                        format!("Search {engine}"),
+                    ),
+                    SuggestionKind::Navigate => {
+                        (IconName::Globe.into_any_element(), "Go to site".into())
+                    }
+                    SuggestionKind::History => (
+                        gpui_kit::assets::IconName::Clock.into_any_element(),
+                        String::new(),
+                    ),
                     SuggestionKind::Bookmark => (IconName::Star.into_any_element(), String::new()),
-                    SuggestionKind::OpenTab(_) => (gpui_kit::assets::IconName::AppWindow.into_any_element(), "Switch to tab".into()),
+                    SuggestionKind::OpenTab(_) => (
+                        gpui_kit::assets::IconName::AppWindow.into_any_element(),
+                        "Switch to tab".into(),
+                    ),
                 };
                 let detail = s.detail();
                 // Pages without a title (or titled with their own URL) show the URL once.
-                let untitled = s.title.trim().is_empty() || suggest::short_url(s.title.trim()) == detail;
-                let title = if untitled { detail.clone() } else { s.title.clone() };
+                let untitled =
+                    s.title.trim().is_empty() || suggest::short_url(s.title.trim()) == detail;
+                let title = if untitled {
+                    detail.clone()
+                } else {
+                    s.title.clone()
+                };
                 let detail = if untitled { String::new() } else { detail };
                 h_flex()
                     .id(("suggestion", ix))
@@ -244,16 +309,37 @@ impl BrowserWindow {
                     .items_center()
                     .rounded(theme.radius)
                     .text_sm()
-                    .when(selected, |el| el.bg(theme.accent).text_color(theme.accent_foreground))
+                    .when(selected, |el| {
+                        el.bg(theme.accent).text_color(theme.accent_foreground)
+                    })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.muted)))
-                    .child(div().size_4().flex_none().text_color(theme.muted_foreground).child(icon))
+                    .child(
+                        div()
+                            .size_4()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(icon),
+                    )
                     .child(div().flex_shrink(1.).min_w_0().truncate().child(title))
                     .when(!detail.is_empty(), |el| {
-                        el.child(div().flex_1().min_w_0().truncate().text_color(theme.muted_foreground).child(format!("— {detail}")))
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("— {detail}")),
+                        )
                     })
                     .when(detail.is_empty(), |el| el.child(div().flex_1()))
                     .when(!hint.is_empty(), |el| {
-                        el.child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(hint))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(hint),
+                        )
                     })
                     .on_mouse_down(
                         MouseButton::Left,

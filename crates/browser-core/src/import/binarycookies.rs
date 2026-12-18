@@ -39,7 +39,9 @@ fn f64_le(b: &[u8], at: usize) -> Result<f64, FormatError> {
 
 fn c_string(record: &[u8], offset: u32) -> Result<String, FormatError> {
     let start = offset as usize;
-    let rest = record.get(start..).ok_or(FormatError("string offset out of range"))?;
+    let rest = record
+        .get(start..)
+        .ok_or(FormatError("string offset out of range"))?;
     let end = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
     Ok(String::from_utf8_lossy(&rest[..end]).into_owned())
 }
@@ -119,7 +121,9 @@ pub fn encode(cookies: &[ImportedCookie]) -> Vec<u8> {
             let size = 56 + strings.len() as u32;
             let flags = (c.secure as u32) | ((c.http_only as u32) << 2);
             let mut rec = Vec::new();
-            for v in [size, 0, flags, 0, offsets[0], offsets[1], offsets[2], offsets[3]] {
+            for v in [
+                size, 0, flags, 0, offsets[0], offsets[1], offsets[2], offsets[3],
+            ] {
                 rec.extend_from_slice(&v.to_le_bytes());
             }
             rec.extend_from_slice(&[0; 8]);

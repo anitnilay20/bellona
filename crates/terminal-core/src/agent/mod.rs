@@ -34,11 +34,16 @@ pub const SERVER_NAME: &str = "gpui-terminal";
 
 /// Where the token is kept by default: the platform's app data folder.
 pub fn default_data_dir() -> PathBuf {
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support").join(SERVER_NAME)
     } else if cfg!(windows) {
-        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or(home).join(SERVER_NAME)
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or(home)
+            .join(SERVER_NAME)
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -119,19 +124,26 @@ mod tests {
         assert!(cmd.contains("http://127.0.0.1:9000/mcp"));
         assert!(cmd.contains("Bearer abc"));
         let config: serde_json::Value = serde_json::from_str(&json_config(9000, "abc")).unwrap();
-        assert_eq!(config["mcpServers"][SERVER_NAME]["url"], "http://127.0.0.1:9000/mcp");
+        assert_eq!(
+            config["mcpServers"][SERVER_NAME]["url"],
+            "http://127.0.0.1:9000/mcp"
+        );
     }
 
     #[test]
     fn tokens_are_private_and_kept() {
-        let dir = std::env::temp_dir().join(format!("gpui-terminal-token-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("gpui-terminal-token-test-{}", std::process::id()));
         let token = load_or_create_token(&dir).unwrap();
         assert_eq!(token.len(), 48);
         assert_eq!(load_or_create_token(&dir).unwrap(), token);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(token_path(&dir)).unwrap().permissions().mode();
+            let mode = std::fs::metadata(token_path(&dir))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         assert_ne!(new_token(&dir).unwrap(), token);

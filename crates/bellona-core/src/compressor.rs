@@ -18,10 +18,7 @@ impl Default for FilterRule {
                 "Updating ".into(),
                 "Fresh ".into(),
             ],
-            drop_contains: vec![
-                "Blocking waiting for file lock".into(),
-                "... ok".into(),
-            ],
+            drop_contains: vec!["Blocking waiting for file lock".into(), "... ok".into()],
             max_lines: 120,
         }
     }
@@ -64,7 +61,9 @@ pub fn compress_command_output(raw: &str, rule: &FilterRule) -> CompressedOutput
         let omitted = kept.len() - rule.max_lines;
         let mut truncated = Vec::with_capacity(rule.max_lines + 1);
         truncated.extend_from_slice(&kept[..head]);
-        truncated.push(format!("... [{omitted} lines omitted by bellona-compressor] ..."));
+        truncated.push(format!(
+            "... [{omitted} lines omitted by bellona-compressor] ..."
+        ));
         truncated.extend_from_slice(&kept[kept.len() - tail..]);
         kept = truncated;
     }

@@ -19,8 +19,8 @@ use gpui_kit::component::{
     },
     v_flex,
 };
-use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
 
 use crate::{
     agent::{Agent, AgentStatus},
@@ -108,7 +108,11 @@ impl Focusable for SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let id = if self.embedded { "browser-settings-embedded" } else { "browser-settings" };
+        let id = if self.embedded {
+            "browser-settings-embedded"
+        } else {
+            "browser-settings"
+        };
         let view = SettingsView::new(id).state(&self.state).pages([
             general_page(),
             appearance_page(),
@@ -133,15 +137,24 @@ fn settings(cx: &App) -> &Settings {
     AppState::settings(cx)
 }
 
-fn options<T: Copy>(all: &[T], key: impl Fn(T) -> String, label: impl Fn(T) -> &'static str) -> Vec<(SharedString, SharedString)> {
-    all.iter().map(|v| (key(*v).into(), label(*v).into())).collect()
+fn options<T: Copy>(
+    all: &[T],
+    key: impl Fn(T) -> String,
+    label: impl Fn(T) -> &'static str,
+) -> Vec<(SharedString, SharedString)> {
+    all.iter()
+        .map(|v| (key(*v).into(), label(*v).into()))
+        .collect()
 }
 
 fn switch(
     get: impl Fn(&Settings) -> bool + 'static,
     set: impl Fn(&mut Settings, bool) + 'static,
 ) -> SettingField<bool> {
-    SettingField::switch(move |cx| get(settings(cx)), move |v, cx| AppState::update_settings(cx, |s| set(s, v)))
+    SettingField::switch(
+        move |cx| get(settings(cx)),
+        move |v, cx| AppState::update_settings(cx, |s| set(s, v)),
+    )
 }
 
 fn text(
@@ -155,7 +168,10 @@ fn text(
 }
 
 pub(super) fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_sm().text_color(cx.theme().muted_foreground).child(text.into())
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
 }
 
 // ----------------------------------------------------------------------- pages
@@ -241,30 +257,40 @@ fn appearance_page() -> SettingPage {
         .icon(IconName::Palette)
         .group(
             SettingGroup::new()
-                .item(SettingItem::new(
-                    "Theme",
-                    SettingField::dropdown(
-                        options(&ThemeChoice::ALL, ThemeChoice::key, ThemeChoice::label),
-                        |cx| settings(cx).theme.key().into(),
-                        |v, cx| {
-                            if let Some(v) = ThemeChoice::from_key(&v) {
-                                AppState::update_settings(cx, |s| s.theme = v)
-                            }
-                        },
-                    ),
-                ).description("Also sets the color scheme pages see."))
+                .item(
+                    SettingItem::new(
+                        "Theme",
+                        SettingField::dropdown(
+                            options(&ThemeChoice::ALL, ThemeChoice::key, ThemeChoice::label),
+                            |cx| settings(cx).theme.key().into(),
+                            |v, cx| {
+                                if let Some(v) = ThemeChoice::from_key(&v) {
+                                    AppState::update_settings(cx, |s| s.theme = v)
+                                }
+                            },
+                        ),
+                    )
+                    .description("Also sets the color scheme pages see."),
+                )
                 .item(SettingItem::new(
                     "Show bookmarks bar",
                     switch(|s| s.show_bookmarks_bar, |s, v| s.show_bookmarks_bar = v),
                 ))
-                
                 .item(
                     SettingItem::new(
                         "Default zoom (%)",
                         SettingField::number_input(
-                            NumberFieldOptions { min: 25.0, max: 300.0, step: 10.0 },
+                            NumberFieldOptions {
+                                min: 25.0,
+                                max: 300.0,
+                                step: 10.0,
+                            },
                             |cx| (settings(cx).default_zoom * 100.0).round(),
-                            |v, cx| AppState::update_settings(cx, |s| s.default_zoom = (v / 100.0).clamp(0.25, 3.0)),
+                            |v, cx| {
+                                AppState::update_settings(cx, |s| {
+                                    s.default_zoom = (v / 100.0).clamp(0.25, 3.0)
+                                })
+                            },
                         ),
                     )
                     .description("Zoom level for new tabs."),
@@ -301,7 +327,10 @@ fn privacy_page() -> SettingPage {
                                 .disabled(count == 0)
                                 .on_click(|_, window, cx| {
                                     cx.global_mut::<AppState>().library.clear_history();
-                                    window.push_notification(Notification::success("History cleared"), cx);
+                                    window.push_notification(
+                                        Notification::success("History cleared"),
+                                        cx,
+                                    );
                                 }),
                         )
                 })),
@@ -314,45 +343,60 @@ fn privacy_page() -> SettingPage {
                     const SHOWN: usize = 300;
                     let all = &AppState::get(cx).library.bookmarks;
                     if all.is_empty() {
-                        return v_flex().child(muted("No bookmarks yet. Press ⌘D on a page to add one.", cx));
+                        return v_flex().child(muted(
+                            "No bookmarks yet. Press ⌘D on a page to add one.",
+                            cx,
+                        ));
                     }
                     let hidden = all.len().saturating_sub(SHOWN);
                     let bookmarks: Vec<_> = all.iter().take(SHOWN).cloned().collect();
-                    v_flex().w_full().gap_1().children(bookmarks.into_iter().enumerate().map(|(ix, b)| {
-                        let detail = if b.folder.is_empty() { b.url.clone() } else { format!("{} · {}", b.folder, b.url) };
-                        let url = b.url.clone();
-                        h_flex()
-                            .w_full()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(div().truncate().child(b.label()))
-                                    .child(muted(detail, cx).truncate()),
-                            )
-                            .child(
-                                Button::new(("remove-bookmark", ix))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Delete)
-                                    .tooltip("Remove bookmark")
-                                    .on_click(move |_, _, cx| {
-                                        cx.global_mut::<AppState>().library.remove_bookmark(&url);
-                                    }),
-                            )
-                    }))
-                    .when(hidden > 0, |el| el.child(muted(format!("and {hidden} more"), cx)))
+                    v_flex()
+                        .w_full()
+                        .gap_1()
+                        .children(bookmarks.into_iter().enumerate().map(|(ix, b)| {
+                            let detail = if b.folder.is_empty() {
+                                b.url.clone()
+                            } else {
+                                format!("{} · {}", b.folder, b.url)
+                            };
+                            let url = b.url.clone();
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(
+                                    v_flex()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(div().truncate().child(b.label()))
+                                        .child(muted(detail, cx).truncate()),
+                                )
+                                .child(
+                                    Button::new(("remove-bookmark", ix))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Delete)
+                                        .tooltip("Remove bookmark")
+                                        .on_click(move |_, _, cx| {
+                                            cx.global_mut::<AppState>()
+                                                .library
+                                                .remove_bookmark(&url);
+                                        }),
+                                )
+                        }))
+                        .when(hidden > 0, |el| {
+                            el.child(muted(format!("and {hidden} more"), cx))
+                        })
                 })),
         )
         .group(
-            SettingGroup::new()
-                .title("Developer")
-                .item(SettingItem::new(
+            SettingGroup::new().title("Developer").item(
+                SettingItem::new(
                     "Enable developer tools",
                     switch(|s| s.developer_tools, |s, v| s.developer_tools = v),
-                ).description("Web Inspector (⌥⌘I). Applies to new tabs.")),
+                )
+                .description("Web Inspector (⌥⌘I). Applies to new tabs."),
+            ),
         )
 }
 
@@ -417,7 +461,9 @@ fn render_saved_passkeys(cx: &mut App) -> Div {
     let list = AppState::get(cx).passkeys.list();
     let passkeys: Vec<PasskeySummary> = match list {
         Ok(list) => list,
-        Err(err) => return v_flex().child(muted(format!("Couldn't read saved passkeys: {err}"), cx)),
+        Err(err) => {
+            return v_flex().child(muted(format!("Couldn't read saved passkeys: {err}"), cx));
+        }
     };
     if passkeys.is_empty() {
         return v_flex().child(muted(
@@ -609,14 +655,21 @@ fn about_page() -> SettingPage {
         .group(SettingGroup::new().item(SettingItem::render(|_, _, cx| {
             v_flex()
                 .gap_1()
-                .child(div().text_lg().child(format!("GPUI Browser {}", env!("CARGO_PKG_VERSION"))))
+                .child(
+                    div()
+                        .text_lg()
+                        .child(format!("GPUI Browser {}", env!("CARGO_PKG_VERSION"))),
+                )
                 .child(muted(
                     "An experiment built with GPUI Kit, gpui-webview and wry. Pages render in the \
                      system web view (WKWebView on macOS).",
                     cx,
                 ))
                 .child(muted(
-                    format!("Settings and library: {}", browser_core::paths::data_dir().display()),
+                    format!(
+                        "Settings and library: {}",
+                        browser_core::paths::data_dir().display()
+                    ),
                     cx,
                 ))
         })))
@@ -631,8 +684,11 @@ fn content_blocking_group() -> SettingGroup {
                 .description("EasyList plus a built-in list of major ad networks."),
         )
         .item(
-            SettingItem::new("Block trackers", switch(|s| s.block_trackers, |s, v| s.block_trackers = v))
-                .description("EasyPrivacy: analytics, tracking pixels and fingerprinting scripts."),
+            SettingItem::new(
+                "Block trackers",
+                switch(|s| s.block_trackers, |s, v| s.block_trackers = v),
+            )
+            .description("EasyPrivacy: analytics, tracking pixels and fingerprinting scripts."),
         )
         .item(SettingItem::render(|_, _, cx| {
             let blocker = crate::blocker::Blocker::get(cx);
@@ -640,12 +696,19 @@ fn content_blocking_group() -> SettingGroup {
             let status = match &blocker.status {
                 BlockerStatus::Off => "Off.".to_string(),
                 BlockerStatus::Preparing => "Updating filter lists…".to_string(),
-                BlockerStatus::Ready { rules, lists, updated, network_only } => {
+                BlockerStatus::Ready {
+                    rules,
+                    lists,
+                    updated,
+                    network_only,
+                } => {
                     let mut text = format!("Active: {} rules", group_digits(*rules));
                     if !lists.is_empty() {
                         text.push_str(&format!(" from {}", lists.join(" and ")));
                     }
-                    if let Some(updated) = updated.and_then(|u| u.duration_since(std::time::UNIX_EPOCH).ok()) {
+                    if let Some(updated) =
+                        updated.and_then(|u| u.duration_since(std::time::UNIX_EPOCH).ok())
+                    {
                         text.push_str(&format!(", updated {}", relative_time(updated.as_secs())));
                     }
                     text.push('.');
@@ -684,7 +747,10 @@ fn content_blocking_group() -> SettingGroup {
                 .gap_1()
                 .child(div().child("Allowed sites"))
                 .when(sites.is_empty(), |el| {
-                    el.child(muted("None. Use the shield in the address bar to allow ads on a site.", cx))
+                    el.child(muted(
+                        "None. Use the shield in the address bar to allow ads on a site.",
+                        cx,
+                    ))
                 })
                 .children(sites.into_iter().enumerate().map(|(ix, site)| {
                     h_flex()
@@ -699,7 +765,9 @@ fn content_blocking_group() -> SettingGroup {
                                 .icon(IconName::Delete)
                                 .tooltip("Block ads on this site again")
                                 .on_click(move |_, _, cx| {
-                                    AppState::update_settings(cx, |s| s.adblock_allowlist.retain(|d| *d != site))
+                                    AppState::update_settings(cx, |s| {
+                                        s.adblock_allowlist.retain(|d| *d != site)
+                                    })
                                 }),
                         )
                 }))
@@ -710,7 +778,7 @@ fn group_digits(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);

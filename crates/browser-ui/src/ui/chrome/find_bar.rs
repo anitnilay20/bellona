@@ -17,16 +17,21 @@ use crate::{
 };
 
 impl BrowserWindow {
-    pub(in crate::ui) fn render_find_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(in crate::ui) fn render_find_bar(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         if !self.find_open || self.active_tab().is_settings() {
             return None;
         }
         let colors = IslandColors::get(cx);
         let step = |backwards: bool| {
-            cx.listener(move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                let query = this.find_input.read(cx).value().to_string();
-                this.find_in_page(&query, backwards, cx);
-            })
+            cx.listener(
+                move |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    let query = this.find_input.read(cx).value().to_string();
+                    this.find_in_page(&query, backwards, cx);
+                },
+            )
         };
         Some(
             h_flex()
@@ -42,8 +47,16 @@ impl BrowserWindow {
                 .rounded(px(RADIUS_CONTROL))
                 .shadow(colors.shadow(2.))
                 .occlude()
-                .child(squircle(RADIUS_CONTROL, colors.surface, Some(colors.border)))
-                .child(div().flex_1().child(Input::new(&self.find_input).small().appearance(false)))
+                .child(squircle(
+                    RADIUS_CONTROL,
+                    colors.surface,
+                    Some(colors.border),
+                ))
+                .child(
+                    div()
+                        .flex_1()
+                        .child(Input::new(&self.find_input).small().appearance(false)),
+                )
                 .child(
                     Button::new("find-prev")
                         .ghost()

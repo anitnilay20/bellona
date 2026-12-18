@@ -95,36 +95,40 @@ fn appearance_page() -> SettingPage {
 
 fn shell_page() -> SettingPage {
     SettingPage::new("Shell & Input").groups(vec![SettingGroup::new().items(vec![
-        SettingItem::new(
-            "Shell program",
-            SettingField::input(
-                |cx| SharedString::from(TerminalSettings::get(cx).shell.clone().unwrap_or_default()),
-                |val, cx| {
-                    let trimmed = val.trim().to_string();
-                    terminal_ui::update_settings(cx, |s| {
-                        s.shell = (!trimmed.is_empty()).then_some(trimmed);
-                    });
-                },
-            ),
-        )
-        .description("Leave empty to use $SHELL (or /bin/zsh)."),
-        SettingItem::new(
-            "Option as Meta",
-            SettingField::switch(
-                |cx| TerminalSettings::get(cx).option_as_meta,
-                |on, cx| terminal_ui::update_settings(cx, |s| s.option_as_meta = on),
-            ),
-        )
-        .description("Send ESC-prefixed keys for shell word motions (Alt/Option)."),
-        SettingItem::new(
-            "Shell integration",
-            SettingField::switch(
-                |cx| TerminalSettings::get(cx).shell_integration,
-                |on, cx| terminal_ui::update_settings(cx, |s| s.shell_integration = on),
-            ),
-        )
-        .description("Mark prompts and commands in zsh for exit-code tracking."),
-    ])])
+            SettingItem::new(
+                "Shell program",
+                SettingField::input(
+                    |cx| {
+                        SharedString::from(
+                            TerminalSettings::get(cx).shell.clone().unwrap_or_default(),
+                        )
+                    },
+                    |val, cx| {
+                        let trimmed = val.trim().to_string();
+                        terminal_ui::update_settings(cx, |s| {
+                            s.shell = (!trimmed.is_empty()).then_some(trimmed);
+                        });
+                    },
+                ),
+            )
+            .description("Leave empty to use $SHELL (or /bin/zsh)."),
+            SettingItem::new(
+                "Option as Meta",
+                SettingField::switch(
+                    |cx| TerminalSettings::get(cx).option_as_meta,
+                    |on, cx| terminal_ui::update_settings(cx, |s| s.option_as_meta = on),
+                ),
+            )
+            .description("Send ESC-prefixed keys for shell word motions (Alt/Option)."),
+            SettingItem::new(
+                "Shell integration",
+                SettingField::switch(
+                    |cx| TerminalSettings::get(cx).shell_integration,
+                    |on, cx| terminal_ui::update_settings(cx, |s| s.shell_integration = on),
+                ),
+            )
+            .description("Mark prompts and commands in zsh for exit-code tracking."),
+        ])])
 }
 
 fn agent_page() -> SettingPage {

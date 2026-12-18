@@ -22,7 +22,7 @@ use gpui_kit::*;
 
 pub use chat_core::AgentOptions;
 pub use settings::{ChatSettings, update_settings};
-pub use ui::{ChatEvent, ChatOptions, ChatView, ContextUsage};
+pub use ui::{ChatEvent, ChatOptions, ChatView, ConfiguredEnvironment, ContextUsage};
 
 #[derive(Clone, Debug)]
 pub struct Options {

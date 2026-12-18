@@ -345,7 +345,12 @@ async fn call_openai_compat(
     if !api_key.is_empty() {
         req = req.bearer_auth(api_key);
     }
-    let resp = req.send().await?.error_for_status()?.json::<Value>().await?;
+    let resp = req
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<Value>()
+        .await?;
     parse_openai_turn(&resp)
 }
 
@@ -679,7 +684,9 @@ async fn execute_tool(
                 compressed.compressed
             ))
         }
-        "bellona_heartbeat" | "bellona_request_lease" | "bellona_request_dependency"
+        "bellona_heartbeat"
+        | "bellona_request_lease"
+        | "bellona_request_dependency"
         | "bellona_submit_evidence" => {
             if let Some(srv) = mcp {
                 let resp = srv.handle_request(&JsonRpcRequest {
@@ -711,8 +718,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_rust_backend_runs_multi_turn_tool_loop() {
-        let tmp_dir =
-            std::env::temp_dir().join(format!("bellona-native-loop-{}", Uuid::new_v4()));
+        let tmp_dir = std::env::temp_dir().join(format!("bellona-native-loop-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&tmp_dir).unwrap();
 
         // Local mock OpenAI-compatible HTTP server:

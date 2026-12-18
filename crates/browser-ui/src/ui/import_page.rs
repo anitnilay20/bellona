@@ -22,7 +22,8 @@ use gpui_kit::*;
 use super::settings_page::muted;
 use crate::{engine::cookies, state::AppState};
 
-const FULL_DISK_ACCESS_URL: &str = "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
+const FULL_DISK_ACCESS_URL: &str =
+    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles";
 
 /// One import at a time, across all windows.
 static IMPORTING: AtomicBool = AtomicBool::new(false);
@@ -105,7 +106,9 @@ pub fn import_page() -> SettingPage {
 
 fn access_status(cx: &App) -> impl IntoElement {
     if safari::has_full_disk_access() {
-        return h_flex().child(muted("✓ This app can read Safari's data.", cx)).into_any_element();
+        return h_flex()
+            .child(muted("✓ This app can read Safari's data.", cx))
+            .into_any_element();
     }
     v_flex()
         .gap_2()
@@ -136,8 +139,12 @@ fn choose_export_file(window: &mut Window, cx: &mut App) {
     });
     window
         .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let Ok(Ok(Some(paths))) = paths.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
             let _ = cx.update(|window, cx| start(Source::Export(path), window, cx));
         })
         .detach();
@@ -238,7 +245,10 @@ struct Report {
 
 impl Report {
     fn failed(err: ImportError) -> Self {
-        let mut report = Self { needs_full_disk_access: err.needs_full_disk_access(), ..Default::default() };
+        let mut report = Self {
+            needs_full_disk_access: err.needs_full_disk_access(),
+            ..Default::default()
+        };
         if !report.needs_full_disk_access {
             report.errors.push(err.to_string());
         }
@@ -253,7 +263,10 @@ impl Report {
 
     fn notify(self, window: &mut Window, cx: &mut App) {
         if !self.done.is_empty() {
-            window.push_notification(Notification::success(format!("Imported {}.", self.done.join(", "))), cx);
+            window.push_notification(
+                Notification::success(format!("Imported {}.", self.done.join(", "))),
+                cx,
+            );
         }
         if self.needs_full_disk_access {
             window.push_notification(

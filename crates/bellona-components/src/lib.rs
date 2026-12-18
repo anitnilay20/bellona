@@ -14,7 +14,11 @@ pub use sidebar::Sidebar;
 pub use sidebar_row::{DomainHeader, SidebarRow};
 pub use squircle::{DotGridCanvas, IconSquircle, SquircleCard};
 
-use gpui_kit::{Pixels, px};
+use std::rc::Rc;
+
+use gpui_kit::{App, ClickEvent, Pixels, Window, px};
+
+pub(crate) type ClickHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 /// Concentric Apple-style squircle corner radii across the Bellona shell.
 pub mod radius {

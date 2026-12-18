@@ -55,7 +55,11 @@ pub const SEARCH_CONTEXT: &str = "TerminalSearch";
 /// ctrl keys belong to the shell).
 macro_rules! key {
     ($k:literal) => {
-        if cfg!(target_os = "macos") { concat!("cmd-", $k) } else { concat!("ctrl-shift-", $k) }
+        if cfg!(target_os = "macos") {
+            concat!("cmd-", $k)
+        } else {
+            concat!("ctrl-shift-", $k)
+        }
     };
 }
 
@@ -107,9 +111,16 @@ pub fn menus(app_name: &str) -> Vec<Menu> {
 /// [`menus`], with the Agent menu checked to match `agent`.
 pub fn menus_with(app_name: &str, agent: &crate::agent::AgentSettings) -> Vec<Menu> {
     use crate::agent::Permission;
-    let menu = |name: &str, items: Vec<MenuItem>| Menu { name: name.to_string().into(), items, disabled: false };
+    let menu = |name: &str, items: Vec<MenuItem>| Menu {
+        name: name.to_string().into(),
+        items,
+        disabled: false,
+    };
     vec![
-        menu(app_name, vec![MenuItem::action(format!("Quit {app_name}"), Quit)]),
+        menu(
+            app_name,
+            vec![MenuItem::action(format!("Quit {app_name}"), Quit)],
+        ),
         menu(
             "Shell",
             vec![
@@ -154,11 +165,15 @@ pub fn menus_with(app_name: &str, agent: &crate::agent::AgentSettings) -> Vec<Me
         menu(
             "Agent",
             vec![
-                MenuItem::action("Allow AI Agents (MCP Server)", ToggleAgentServer).checked(agent.enabled),
+                MenuItem::action("Allow AI Agents (MCP Server)", ToggleAgentServer)
+                    .checked(agent.enabled),
                 MenuItem::separator(),
-                MenuItem::action("Read Only", AgentReadOnly).checked(agent.permission == Permission::ReadOnly),
-                MenuItem::action("Ask Before Running Commands", AgentAskFirst).checked(agent.permission == Permission::Ask),
-                MenuItem::action("Full Access", AgentFullAccess).checked(agent.permission == Permission::Full),
+                MenuItem::action("Read Only", AgentReadOnly)
+                    .checked(agent.permission == Permission::ReadOnly),
+                MenuItem::action("Ask Before Running Commands", AgentAskFirst)
+                    .checked(agent.permission == Permission::Ask),
+                MenuItem::action("Full Access", AgentFullAccess)
+                    .checked(agent.permission == Permission::Full),
                 MenuItem::separator(),
                 MenuItem::action("Copy Claude Code Setup Command", CopyAgentSetup),
                 MenuItem::action("Copy MCP JSON Config", CopyAgentJson),

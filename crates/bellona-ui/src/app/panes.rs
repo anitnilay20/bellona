@@ -13,7 +13,9 @@ use std::time::Duration;
 use chat_ui::{ChatEvent, ChatOptions, ChatView};
 use gpui_kit::{BorrowAppContext, Context, Entity, Window};
 use ide_ui::{IdeEvent, IdeWorkspace, PanelOptions as IdePanelOptions};
-use orchestrator_ui::{OrchestratorEvent, OrchestratorView, PanelOptions as OrchestratorPanelOptions};
+use orchestrator_ui::{
+    OrchestratorEvent, OrchestratorView, PanelOptions as OrchestratorPanelOptions,
+};
 use terminal_ui::{TerminalPanel, TerminalView};
 
 use bellona_core::settings::AgentConnection;
@@ -41,15 +43,44 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<ChatView>> {
+        let configured_envs = configured_chat_environments(&cx.global::<SettingsStore>().settings);
         if let Some(chat) = &self.chat {
-            return Some(chat.clone());
+            let chat = chat.clone();
+            chat.update(cx, |c, cx| {
+                c.set_configured_environments(configured_envs, cx)
+            });
+            return Some(chat);
         }
         let picked = self.chat_agent_pick(cx)?;
         let agent = picked.chat.ok()?;
         let cwd = self.active_cwd(cx);
         self.pane_cwd = Some(cwd.clone());
         let mut options = ChatOptions::new(cwd);
-        if matches!(agent.environment, Environment::Ssh { .. }) {
+        let settings = &cx.global::<SettingsStore>().settings;
+        options.configured_environments = Some(configured_envs);
+        let mut chosen_env = agent.environment;
+        if chosen_env == Environment::Local
+            && let Some(active_id) = settings.active_environment
+            && let Some(entry) = settings.environments.iter().find(|e| e.id == active_id)
+        {
+            match &entry.kind {
+                bellona_core::settings::EnvironmentKind::Local => {}
+                bellona_core::settings::EnvironmentKind::Ssh { host, user, .. } => {
+                    let target = if user.trim().is_empty() {
+                        host.trim().to_string()
+                    } else {
+                        format!("{}@{}", user.trim(), host.trim())
+                    };
+                    if !target.is_empty() {
+                        chosen_env = Environment::Ssh { host: target };
+                    }
+                }
+                bellona_core::settings::EnvironmentKind::Cloud { .. } => {
+                    chosen_env = Environment::Cloud;
+                }
+            }
+        }
+        if matches!(chosen_env, Environment::Ssh { .. }) {
             options.cwd = PathBuf::from("~");
             options.agent.cwd = options.cwd.clone();
         }
@@ -61,7 +92,7 @@ impl App {
         options.agent.commands = agent.commands;
         options.agent.skill_dirs = agent.skill_dirs;
         options.agent.remote_program = agent.remote_program;
-        options.agent.environment = agent.environment;
+        options.agent.environment = chosen_env;
         options.file_links = true;
         // The app's context sidebar lists the conversations.
         options.conversations = false;
@@ -192,9 +223,13 @@ impl App {
         }
         let (name, cwd) = self.active_project_meta(cx);
         let orch = orchestrator_ui::panel(OrchestratorPanelOptions::new(name, cwd), cx);
-        cx.subscribe_in(&orch, window, |this, _, event: &OrchestratorEvent, window, cx| {
-            this.on_orchestrator_event(event, window, cx)
-        })
+        cx.subscribe_in(
+            &orch,
+            window,
+            |this, _, event: &OrchestratorEvent, window, cx| {
+                this.on_orchestrator_event(event, window, cx)
+            },
+        )
         .detach();
         cx.observe(&orch, |_, _, cx| cx.notify()).detach();
         self.orchestrator = Some(orch.clone());
@@ -207,7 +242,10 @@ impl App {
             .active_project
             .and_then(|id| s.projects.iter().find(|p| p.id == id))
         {
-            return (project.name.clone(), project.project_locations.first().cloned());
+            return (
+                project.name.clone(),
+                project.project_locations.first().cloned(),
+            );
         }
         ("No Project".into(), None)
     }
@@ -465,4 +503,50 @@ impl App {
             }
         }
     }
+}
+
+fn configured_chat_environments(
+    settings: &bellona_core::settings::BellonaSettings,
+) -> Vec<chat_ui::ConfiguredEnvironment> {
+    settings
+        .environments
+        .iter()
+        .filter_map(|env| match &env.kind {
+            bellona_core::settings::EnvironmentKind::Local => {
+                Some(chat_ui::ConfiguredEnvironment {
+                    label: env.name.clone(),
+                    subtitle: Some("Local machine".into()),
+                    environment: Environment::Local,
+                })
+            }
+            bellona_core::settings::EnvironmentKind::Ssh {
+                host, user, port, ..
+            } => {
+                let h = host.trim();
+                if h.is_empty() {
+                    return None;
+                }
+                let target = if user.trim().is_empty() {
+                    h.to_string()
+                } else {
+                    format!("{}@{h}", user.trim())
+                };
+                Some(chat_ui::ConfiguredEnvironment {
+                    label: env.name.clone(),
+                    subtitle: Some(format!("SSH · {target}:{port}")),
+                    environment: Environment::Ssh { host: target },
+                })
+            }
+            bellona_core::settings::EnvironmentKind::Cloud { provider, org, .. } => {
+                Some(chat_ui::ConfiguredEnvironment {
+                    label: env.name.clone(),
+                    subtitle: Some(match org {
+                        Some(o) => format!("{} · {o}", provider.label()),
+                        None => provider.label().to_string(),
+                    }),
+                    environment: Environment::Cloud,
+                })
+            }
+        })
+        .collect()
 }

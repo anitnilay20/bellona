@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use gpui_kit::component::list::ListItem;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -15,11 +16,15 @@ pub struct SidebarRow {
     label: SharedString,
     trailing: Option<SharedString>,
     active: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::ClickHandler>,
 }
 
 impl SidebarRow {
-    pub fn new(id: impl Into<ElementId>, icon: impl IntoElement, label: impl Into<SharedString>) -> Self {
+    pub fn new(
+        id: impl Into<ElementId>,
+        icon: impl IntoElement,
+        label: impl Into<SharedString>,
+    ) -> Self {
         Self {
             id: id.into(),
             icon: icon.into_any_element(),
@@ -46,7 +51,10 @@ impl SidebarRow {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -57,41 +65,51 @@ impl RenderOnce for SidebarRow {
         let active = self.active;
         let on_click = self.on_click;
         let t = cx.theme();
-        let active_bg = t.secondary;
-        let hover_bg = t.accent;
         let fg = t.foreground;
         let muted = t.muted_foreground;
-        let icon_fg = if active { fg } else { self.icon_color.unwrap_or(muted) };
+        let icon_fg = if active {
+            fg
+        } else {
+            self.icon_color.unwrap_or(muted)
+        };
 
-        h_flex()
-            .id(self.id)
+        ListItem::new(self.id)
             .w_full()
-            .justify_between()
-            .items_center()
             .px(px(8.0))
             .py(px(5.0))
             .rounded(radius::PILL)
+            .selected(active)
             .cursor_pointer()
-            .when(active, |s| s.bg(active_bg))
-            .hover(move |s| s.bg(hover_bg))
             .child(
                 h_flex()
-                    .gap(px(8.0))
+                    .w_full()
+                    .justify_between()
                     .items_center()
-                    .min_w_0()
-                    .flex_1()
-                    .child(div().text_color(icon_fg).text_size(px(13.0)).child(self.icon))
+                    .gap(px(8.0))
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(if active { fg } else { muted })
-                            .truncate()
-                            .child(self.label),
-                    ),
+                        h_flex()
+                            .gap(px(8.0))
+                            .items_center()
+                            .min_w_0()
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_color(icon_fg)
+                                    .text_size(px(13.0))
+                                    .child(self.icon),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if active { fg } else { muted })
+                                    .truncate()
+                                    .child(self.label),
+                            ),
+                    )
+                    .when_some(self.trailing.filter(|t| !t.is_empty()), |this, val| {
+                        this.child(div().text_xs().text_color(muted).child(val))
+                    }),
             )
-            .when_some(self.trailing.filter(|t| !t.is_empty()), |this, val| {
-                this.child(div().text_xs().text_color(muted).child(val))
-            })
             .when_some(on_click, |this, cb| {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })
@@ -106,7 +124,7 @@ pub struct DomainHeader {
     count: SharedString,
     expanded: bool,
     chevron: AnyElement,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::ClickHandler>,
 }
 
 impl DomainHeader {
@@ -127,7 +145,10 @@ impl DomainHeader {
         }
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -157,7 +178,12 @@ impl RenderOnce for DomainHeader {
                     .gap(px(6.0))
                     .items_center()
                     .overflow_hidden()
-                    .child(div().text_color(muted).text_size(px(12.0)).child(self.chevron))
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .text_size(px(12.0))
+                            .child(self.chevron),
+                    )
                     .child(
                         div()
                             .text_size(px(10.5))
@@ -167,7 +193,13 @@ impl RenderOnce for DomainHeader {
                             .child(self.title),
                     ),
             )
-            .child(div().text_xs().text_color(muted).pl(px(6.0)).child(self.count))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .pl(px(6.0))
+                    .child(self.count),
+            )
             .when_some(on_click, |this, cb| {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })

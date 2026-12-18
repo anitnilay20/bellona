@@ -1,6 +1,7 @@
 use bellona_components::{IconButton, SquircleCard, radius};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -10,10 +11,95 @@ use orchestrator_core::{
 };
 
 use crate::artifacts::render_artifacts_drawer;
-use crate::state::{
-    DragMode, HoveredUnit, IsoGridCanvas, render_iso_plate, render_minimap,
-};
+use crate::state::{DragMode, HoveredUnit, IsoGridCanvas, render_iso_plate, render_minimap};
 use crate::{OrchestratorEvent, OrchestratorView};
+
+impl OrchestratorView {
+    pub fn title_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let total_count = self.orch.clusters.len();
+        let active_count = (0..total_count)
+            .filter(|&ix| self.is_cluster_active(ix))
+            .count();
+        h_flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{active_count}/{total_count} active")),
+            )
+            .child(
+                Switch::new("orch-show-inactive")
+                    .checked(self.show_inactive)
+                    .label("Show inactive")
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.show_inactive = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap(px(2.0))
+                    .items_center()
+                    .child(
+                        IconButton::new("orch-zoom-out", IconName::Minus, "Zoom out").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let anim_id = this.orch.step_zoom(-0.14);
+                                this.run_camera_anim(anim_id, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .px(px(4.0))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(self.orch.zoom_label.clone()),
+                    )
+                    .child(
+                        IconButton::new("orch-zoom-in", IconName::Plus, "Zoom in").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let anim_id = this.orch.step_zoom(0.14);
+                                this.run_camera_anim(anim_id, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .child(
+                IconButton::new(
+                    "orch-align",
+                    IconName::LayoutDashboard,
+                    "Auto-align & reset camera",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let anim_id = this.orch.auto_align();
+                    this.run_camera_anim(anim_id, cx);
+                    cx.notify();
+                })),
+            )
+            .child(
+                IconButton::new(
+                    "orch-artifacts-toggle",
+                    IconName::FileText,
+                    "Toggle Artifacts & Generative UI",
+                )
+                .selected(self.show_artifacts)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.show_artifacts = !this.show_artifacts;
+                    if this.show_artifacts {
+                        this.refresh_artifacts(cx);
+                    } else {
+                        cx.notify();
+                    }
+                })),
+            )
+            .into_any_element()
+    }
+}
 
 impl Render for OrchestratorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -65,7 +151,9 @@ impl Render for OrchestratorView {
         let pulse_t = self.orch.pulse_phase;
         let hov_t = self.orch.hover_progress;
 
-        let (dx, dy) = self.orch.world_to_screen(self.orch.root_x, self.orch.root_y);
+        let (dx, dy) = self
+            .orch
+            .world_to_screen(self.orch.root_x, self.orch.root_y);
         let root_visible = self.orch.is_visible(dx, dy, 120.0);
         let root_dimmed = self.orch.expanded_cluster.is_some();
         let root_hov = self.orch.hovered == Some(HoveredUnit::Orchestrator);
@@ -82,14 +170,18 @@ impl Render for OrchestratorView {
         let mut visible_cmds = Vec::with_capacity(self.orch.clusters.len());
 
         for (c_idx, c) in self.orch.clusters.iter().enumerate() {
-            let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
             let is_exp = self.orch.expanded_cluster == Some(c_idx);
-            let dimmed = self.orch.expanded_cluster.is_some() && !is_exp;
+            let is_active = self.is_cluster_active(c_idx) || is_exp;
+            if !is_active && !self.show_inactive {
+                continue;
+            }
+            let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
+            let dimmed = !is_active || (self.orch.expanded_cluster.is_some() && !is_exp);
             let is_hov = self.orch.hovered == Some(HoveredUnit::Coordinator(c_idx));
-            cmd_edges.push((dx, dy, cx_s, cy_s, c.accent, dimmed));
+            cmd_edges.push((dx, dy, cx_s, cy_s, c.accent, dimmed, is_active));
             if self.orch.is_visible(cx_s, cy_s, 140.0) {
                 cmd_diamonds.push((cx_s, cy_s, is_exp, dimmed, is_hov));
-                visible_cmds.push(c_idx);
+                visible_cmds.push((c_idx, dimmed));
             }
         }
 
@@ -105,10 +197,14 @@ impl Render for OrchestratorView {
             .filter(|c| matches!(c.status.as_str(), "pending" | "proposed"))
             .filter_map(|c| {
                 let src = self.orch.clusters.iter().find(|cl| {
-                    cl.name.to_string().eq_ignore_ascii_case(&c.source_coordinator)
+                    cl.name
+                        .to_string()
+                        .eq_ignore_ascii_case(&c.source_coordinator)
                 })?;
                 let dst = self.orch.clusters.iter().find(|cl| {
-                    cl.name.to_string().eq_ignore_ascii_case(&c.target_coordinator)
+                    cl.name
+                        .to_string()
+                        .eq_ignore_ascii_case(&c.target_coordinator)
                 })?;
                 let (x1, y1) = self.orch.world_to_screen(src.x, src.y);
                 let (x2, y2) = self.orch.world_to_screen(dst.x, dst.y);
@@ -217,14 +313,21 @@ impl Render for OrchestratorView {
                 }),
             )
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let dy: f32 = match ev.delta {
-                    ScrollDelta::Lines(pt) => pt.y * 12.0,
-                    ScrollDelta::Pixels(pt) => pt.y.into(),
-                    ScrollDelta::Pages(pt) => pt.y * 120.0,
+                let (dx, dy): (f32, f32) = match ev.delta {
+                    ScrollDelta::Lines(pt) => (pt.x * 24.0, pt.y * 24.0),
+                    ScrollDelta::Pixels(pt) => (pt.x.into(), pt.y.into()),
+                    ScrollDelta::Pages(pt) => (pt.x * 120.0, pt.y * 120.0),
                 };
-                if dy.abs() > 0.1 {
-                    let anim_id = this.orch.step_zoom(if dy > 0.0 { 0.08 } else { -0.08 });
-                    this.run_camera_anim(anim_id, cx);
+                if ev.modifiers.platform || ev.modifiers.control {
+                    if dy.abs() > 0.1 {
+                        let anim_id = this.orch.step_zoom(if dy > 0.0 { 0.08 } else { -0.08 });
+                        this.run_camera_anim(anim_id, cx);
+                        cx.notify();
+                    }
+                } else if dx.abs() > 0.1 || dy.abs() > 0.1 {
+                    this.orch.cancel_anim();
+                    this.orch.cam_x += dx;
+                    this.orch.cam_y += dy;
                     cx.notify();
                 }
             }))
@@ -239,7 +342,7 @@ impl Render for OrchestratorView {
                         let w: f32 = bounds.size.width.into();
                         let h: f32 = bounds.size.height.into();
                         if w > 1.0 && h > 1.0 {
-                            let _ = this_entity.update(cx, |view, _| {
+                            this_entity.update(cx, |view, _| {
                                 view.orch.canvas_w = w;
                                 view.orch.canvas_h = h;
                             });
@@ -250,7 +353,8 @@ impl Render for OrchestratorView {
                         let ox: f32 = bounds.origin.x.into();
                         let oy: f32 = bounds.origin.y.into();
 
-                        for (idx_e, (x1, y1, x2, y2, accent, dimmed)) in cmd_edges.iter().enumerate()
+                        for (idx_e, (x1, y1, x2, y2, accent, dimmed, is_active)) in
+                            cmd_edges.iter().enumerate()
                         {
                             let mut pb = PathBuilder::stroke(if *dimmed { px(1.0) } else { px(1.6) });
                             let sx = ox + *x1;
@@ -270,7 +374,8 @@ impl Render for OrchestratorView {
                                 window.paint_path(path, col);
                             }
 
-                            if !*dimmed {
+                            // Ping-pong particle animation only on active, non-dimmed coordinators
+                            if *is_active && !*dimmed {
                                 let t_dn = (pulse_t + (idx_e as f32) * 0.19) % 1.0;
                                 let px_dn = sx + (ex - sx) * t_dn;
                                 let py_dn = sy + (ey - sy) * t_dn;
@@ -429,11 +534,9 @@ impl Render for OrchestratorView {
                         ),
                 )
             })
-            .children(visible_cmds.into_iter().map(|c_idx| {
+            .children(visible_cmds.into_iter().map(|(c_idx, dimmed)| {
                 let c = &self.orch.clusters[c_idx];
                 let (cx_s, cy_s) = self.orch.world_to_screen(c.x, c.y);
-                let is_exp = self.orch.expanded_cluster == Some(c_idx);
-                let dimmed = self.orch.expanded_cluster.is_some() && !is_exp;
                 let is_hov = self.orch.hovered == Some(HoveredUnit::Coordinator(c_idx));
                 let orig_x = c.x;
                 let orig_y = c.y;
@@ -488,71 +591,6 @@ impl Render for OrchestratorView {
                         })),
                     )
             }))
-            .child(
-                h_flex()
-                    .absolute()
-                    .top(px(14.0))
-                    .right(px(14.0))
-                    .gap(px(4.0))
-                    .p(px(4.0))
-                    .rounded(radius::CONTROL)
-                    .bg(theme.muted)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        IconButton::new("orch-zoom-out", IconName::Minus, "Zoom out").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let anim_id = this.orch.step_zoom(-0.14);
-                                this.run_camera_anim(anim_id, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .px(px(6.0))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(self.orch.zoom_label.clone()),
-                    )
-                    .child(
-                        IconButton::new("orch-zoom-in", IconName::Plus, "Zoom in").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let anim_id = this.orch.step_zoom(0.14);
-                                this.run_camera_anim(anim_id, cx);
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        IconButton::new(
-                            "orch-align",
-                            IconName::LayoutDashboard,
-                            "Auto-align & reset camera",
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let anim_id = this.orch.auto_align();
-                            this.run_camera_anim(anim_id, cx);
-                            cx.notify();
-                        })),
-                    )
-                    .child(
-                        IconButton::new(
-                            "orch-artifacts-toggle",
-                            IconName::FileText,
-                            "Toggle Artifacts & Generative UI",
-                        )
-                        .selected(self.show_artifacts)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_artifacts = !this.show_artifacts;
-                            if this.show_artifacts {
-                                this.refresh_artifacts(cx);
-                            } else {
-                                cx.notify();
-                            }
-                        })),
-                    ),
-            )
             .when_some(top_denial, |root, denial| {
                 let cwd_for_lease = project_cwd.clone();
                 let denial_id = denial.denial_id.clone();

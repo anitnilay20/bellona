@@ -72,7 +72,7 @@ impl IslandColors {
                 color: self.shadow_far,
                 offset: point(px(0.), px(3. * elevation)),
                 blur_radius: px(12. * elevation),
-                spread_radius: px(-1. * elevation),
+                spread_radius: px(-elevation),
                 inset: false,
             },
         ]
@@ -94,7 +94,9 @@ pub fn squircle(radius: f32, fill: Hsla, border: Option<Hsla>) -> impl IntoEleme
                     bounds.origin + point(px(0.5), px(0.5)),
                     size(bounds.size.width - px(1.), bounds.size.height - px(1.)),
                 );
-                if let Some(path) = squircle_path(inset, (radius - 0.5).max(0.), PathBuilder::stroke(px(1.))) {
+                if let Some(path) =
+                    squircle_path(inset, (radius - 0.5).max(0.), PathBuilder::stroke(px(1.)))
+                {
                     window.paint_path(path, border);
                 }
             }
@@ -134,29 +136,56 @@ fn corner(radius: f32, smoothing: f32, budget: f32) -> Corner {
     let d = c * angle_beta.to_radians().tan();
     let b = (p - arc - c - d) / 3.;
     let a = 2. * b;
-    Corner { a, b, c, d, p, radius }
+    Corner {
+        a,
+        b,
+        c,
+        d,
+        p,
+        radius,
+    }
 }
 
 /// Builds the squircle outline for `bounds`.
-pub fn squircle_path(bounds: Bounds<Pixels>, radius: f32, mut builder: PathBuilder) -> Option<Path> {
+pub fn squircle_path(
+    bounds: Bounds<Pixels>,
+    radius: f32,
+    mut builder: PathBuilder,
+) -> Option<Path> {
     let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
     let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
     if w <= 0. || h <= 0. {
         return None;
     }
     let k = corner(radius, SMOOTHING, w.min(h) / 2.);
-    let Corner { a, b, c, d, p, radius: r, .. } = k;
+    let Corner {
+        a,
+        b,
+        c,
+        d,
+        p,
+        radius: r,
+        ..
+    } = k;
     let pt = |x: f32, y: f32| point(px(x0 + x), px(y0 + y));
     let radii = point(px(r), px(r));
 
     builder.move_to(pt(w - p, 0.));
     // Top right.
-    builder.cubic_bezier_to(pt(w - p + a + b + c, d), pt(w - p + a, 0.), pt(w - p + a + b, 0.));
+    builder.cubic_bezier_to(
+        pt(w - p + a + b + c, d),
+        pt(w - p + a, 0.),
+        pt(w - p + a + b, 0.),
+    );
     builder.arc_to(radii, px(0.), false, true, pt(w - d, p - a - b - c));
     builder.cubic_bezier_to(pt(w, p), pt(w, p - a - b), pt(w, p - a));
     builder.line_to(pt(w, h - p));
     // Bottom right.
-    builder.cubic_bezier_to(pt(w - d, h - p + a + b + c), pt(w, h - p + a), pt(w, h - p + a + b));
+    builder.cubic_bezier_to(
+        pt(w - d, h - p + a + b + c),
+        pt(w, h - p + a),
+        pt(w, h - p + a + b),
+    );
     builder.arc_to(radii, px(0.), false, true, pt(w - p + a + b + c, h - d));
     builder.cubic_bezier_to(pt(w - p, h), pt(w - p + a + b, h), pt(w - p + a, h));
     builder.line_to(pt(p, h));

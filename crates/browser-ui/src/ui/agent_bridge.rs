@@ -76,16 +76,22 @@ fn answer(reply: &Reply, output: ToolOutput) {
 // ------------------------------------------------------------------ targets
 
 fn find_tab(tab: TabId, cx: &App) -> Option<(AnyWindowHandle, Entity<BrowserWindow>)> {
-    Agent::windows(cx).into_iter().find(|(_, b)| b.read(cx).tab_ix(tab).is_some())
+    Agent::windows(cx)
+        .into_iter()
+        .find(|(_, b)| b.read(cx).tab_ix(tab).is_some())
 }
 
 fn resolve(tab: Option<u64>, cx: &App) -> Result<Target, String> {
     match tab {
         Some(id) => {
             let tab = id as TabId;
-            let (window, browser) =
-                find_tab(tab, cx).ok_or_else(|| format!("No tab {id}. Call list_tabs to see the open tabs."))?;
-            Ok(Target { window, browser, tab })
+            let (window, browser) = find_tab(tab, cx)
+                .ok_or_else(|| format!("No tab {id}. Call list_tabs to see the open tabs."))?;
+            Ok(Target {
+                window,
+                browser,
+                tab,
+            })
         }
         None => {
             let (window, browser) = Agent::windows(cx)
@@ -93,19 +99,35 @@ fn resolve(tab: Option<u64>, cx: &App) -> Result<Target, String> {
                 .next()
                 .ok_or("No browser window is open. Use new_tab to open one.")?;
             let tab = browser.read(cx).active_tab().id;
-            Ok(Target { window, browser, tab })
+            Ok(Target {
+                window,
+                browser,
+                tab,
+            })
         }
     }
 }
 
 /// "Title — address", plus "(loading)" when it is.
 fn page_line(tab: TabId, cx: &App) -> String {
-    let Some((_, browser)) = find_tab(tab, cx) else { return "(the tab was closed)".into() };
+    let Some((_, browser)) = find_tab(tab, cx) else {
+        return "(the tab was closed)".into();
+    };
     let browser = browser.read(cx);
-    let Some(ix) = browser.tab_ix(tab) else { return String::new() };
+    let Some(ix) = browser.tab_ix(tab) else {
+        return String::new();
+    };
     let t = &browser.tabs[ix];
-    let title = if t.title.trim().is_empty() { "(untitled)" } else { t.title.trim() };
-    format!("{title} — {}{}", t.url, if t.loading { " (loading)" } else { "" })
+    let title = if t.title.trim().is_empty() {
+        "(untitled)"
+    } else {
+        t.title.trim()
+    };
+    format!(
+        "{title} — {}{}",
+        t.url,
+        if t.loading { " (loading)" } else { "" }
+    )
 }
 
 fn tab_loading(tab: TabId, cx: &App) -> Option<bool> {
@@ -120,7 +142,9 @@ fn show_activity(target: &Target, cx: &mut App) {
     target.browser.update(cx, |_, cx| cx.notify());
     let browser = target.browser.downgrade();
     cx.spawn(async move |cx| {
-        cx.background_executor().timer(ACTIVITY_GLOW + Duration::from_millis(50)).await;
+        cx.background_executor()
+            .timer(ACTIVITY_GLOW + Duration::from_millis(50))
+            .await;
         let _ = browser.update(cx, |_, cx| cx.notify());
     })
     .detach();
@@ -134,7 +158,9 @@ async fn settle(tab: TabId, since: Instant, grace: Duration, cx: &mut AsyncApp) 
             let started = agent::last_load_start(tab, cx).is_some_and(|at| at >= since);
             (started, tab_loading(tab, cx))
         });
-        let (started, Some(loading)) = state else { return Settled::Unchanged };
+        let (started, Some(loading)) = state else {
+            return Settled::Unchanged;
+        };
         let now = Instant::now();
         if started || (loading && grace.is_zero()) {
             if !loading {
@@ -153,14 +179,29 @@ async fn settle(tab: TabId, since: Instant, grace: Duration, cx: &mut AsyncApp) 
 fn settled_note(settled: &Settled, tab: TabId, cx: &App) -> String {
     match settled {
         Settled::Loaded => format!("\nA new page loaded: {}", page_line(tab, cx)),
-        Settled::StillLoading => format!("\nA page is still loading after {} s: {}", LOAD_TIMEOUT.as_secs(), page_line(tab, cx)),
+        Settled::StillLoading => format!(
+            "\nA page is still loading after {} s: {}",
+            LOAD_TIMEOUT.as_secs(),
+            page_line(tab, cx)
+        ),
         Settled::Unchanged => String::new(),
     }
 }
 
 /// Runs an agent.js operation in the tab's page.
-fn page_op(target: &Target, op: &str, args: serde_json::Value, cx: &App) -> oneshot::Receiver<Result<String, String>> {
-    run_script(target, AGENT_JS, &[("op", op), ("argsJson", &args.to_string())], World::Agent, cx)
+fn page_op(
+    target: &Target,
+    op: &str,
+    args: serde_json::Value,
+    cx: &App,
+) -> oneshot::Receiver<Result<String, String>> {
+    run_script(
+        target,
+        AGENT_JS,
+        &[("op", op), ("argsJson", &args.to_string())],
+        World::Agent,
+        cx,
+    )
 }
 
 fn run_script(
@@ -172,13 +213,19 @@ fn run_script(
 ) -> oneshot::Receiver<Result<String, String>> {
     let (tx, rx) = oneshot::channel();
     let browser = target.browser.read(cx);
-    let webview = browser.tab_ix(target.tab).and_then(|ix| browser.tabs[ix].webview().cloned());
+    let webview = browser
+        .tab_ix(target.tab)
+        .and_then(|ix| browser.tabs[ix].webview().cloned());
     match webview {
-        Some(webview) => crate::engine::agent::call(webview.read(cx).raw(), body, args, world, move |result| {
-            let _ = tx.send(result);
-        }),
+        Some(webview) => {
+            crate::engine::agent::call(webview.read(cx).raw(), body, args, world, move |result| {
+                let _ = tx.send(result);
+            })
+        }
         None => {
-            let _ = tx.send(Err("This tab shows the browser's settings, not a web page.".into()));
+            let _ = tx.send(Err(
+                "This tab shows the browser's settings, not a web page.".into(),
+            ));
         }
     }
     rx
@@ -198,7 +245,8 @@ fn clip(mut text: String) -> String {
 
 fn resolve_url(input: &str, cx: &App) -> Result<String, String> {
     let engine = AppState::settings(cx).search_engine;
-    let url = omnibox::resolve(input, engine).ok_or_else(|| format!("Not an address or search: {input}"))?;
+    let url = omnibox::resolve(input, engine)
+        .ok_or_else(|| format!("Not an address or search: {input}"))?;
     if url == SETTINGS_URL || url.starts_with("gpui:") {
         return Err("The browser's own pages (like settings) are off limits to agents.".into());
     }
@@ -215,11 +263,23 @@ fn list_tabs(cx: &App) -> ToolOutput {
     let mut out = String::new();
     for (n, (_, browser)) in windows.iter().enumerate() {
         let browser = browser.read(cx);
-        let kind = if browser.mode() == super::browser::BrowserMode::Panel { "Browser panel" } else { "Window" };
-        out.push_str(&format!("{kind} {}{}:\n", n + 1, if n == 0 { " (front)" } else { "" }));
+        let kind = if browser.mode() == super::browser::BrowserMode::Panel {
+            "Browser panel"
+        } else {
+            "Window"
+        };
+        out.push_str(&format!(
+            "{kind} {}{}:\n",
+            n + 1,
+            if n == 0 { " (front)" } else { "" }
+        ));
         for (ix, tab) in browser.tabs.iter().enumerate() {
             let marker = if ix == browser.active { "*" } else { " " };
-            let title = if tab.is_settings() { "Settings".to_string() } else { tab.label().to_string() };
+            let title = if tab.is_settings() {
+                "Settings".to_string()
+            } else {
+                tab.label().to_string()
+            };
             out.push_str(&format!(
                 "{marker} tab_id {}: {title} — {}{}\n",
                 tab.id,
@@ -228,7 +288,9 @@ fn list_tabs(cx: &App) -> ToolOutput {
             ));
         }
     }
-    out.push_str("\n* marks each window's active tab. Commands without tab_id use the front window's.");
+    out.push_str(
+        "\n* marks each window's active tab. Commands without tab_id use the front window's.",
+    );
     ToolOutput::text(out)
 }
 
@@ -243,10 +305,15 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
     let since = Instant::now();
     let windows = Agent::windows(cx);
     let opened_window = windows.is_empty();
-    let before: Vec<TabId> = windows.iter().flat_map(|(_, b)| b.read(cx).tabs.iter().map(|t| t.id).collect::<Vec<_>>()).collect();
+    let before: Vec<TabId> = windows
+        .iter()
+        .flat_map(|(_, b)| b.read(cx).tabs.iter().map(|t| t.id).collect::<Vec<_>>())
+        .collect();
     if let Some((window, browser)) = windows.first().cloned() {
         let _ = window.update(cx, |_, window, cx| {
-            browser.update(cx, |b, cx| b.open_url_in_new_tab(url.clone(), !background, window, cx));
+            browser.update(cx, |b, cx| {
+                b.open_url_in_new_tab(url.clone(), !background, window, cx)
+            });
         });
     } else {
         crate::open_window(vec![url.clone()], 0, cx);
@@ -255,13 +322,12 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
         // A new window appears asynchronously; find the tab that wasn't there before.
         let mut tab = None;
         for _ in 0..100 {
-            tab = cx
-                .update(|cx| {
-                    Agent::windows(cx)
-                        .iter()
-                        .flat_map(|(_, b)| b.read(cx).tabs.iter().map(|t| t.id).collect::<Vec<_>>())
-                        .find(|id| !before.contains(id))
-                });
+            tab = cx.update(|cx| {
+                Agent::windows(cx)
+                    .iter()
+                    .flat_map(|(_, b)| b.read(cx).tabs.iter().map(|t| t.id).collect::<Vec<_>>())
+                    .find(|id| !before.contains(id))
+            });
 
             if tab.is_some() {
                 break;
@@ -277,16 +343,23 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
             }
         });
         let settled = settle(tab, since, Duration::ZERO, cx).await;
-        let text = cx
-            .update(|cx| {
-                let place = if opened_window { "in a new window" } else if background { "in the background" } else { "" };
-                let mut text = format!("Opened tab_id {tab} {place}: {}", page_line(tab, cx));
-                if matches!(settled, Settled::StillLoading) {
-                    text.push_str(&format!("\nStill loading after {} s.", LOAD_TIMEOUT.as_secs()));
-                }
-                text
-            })
-            ;
+        let text = cx.update(|cx| {
+            let place = if opened_window {
+                "in a new window"
+            } else if background {
+                "in the background"
+            } else {
+                ""
+            };
+            let mut text = format!("Opened tab_id {tab} {place}: {}", page_line(tab, cx));
+            if matches!(settled, Settled::StillLoading) {
+                text.push_str(&format!(
+                    "\nStill loading after {} s.",
+                    LOAD_TIMEOUT.as_secs()
+                ));
+            }
+            text
+        });
         answer(&reply, ToolOutput::text(text));
     })
     .detach();
@@ -306,7 +379,10 @@ fn on_tab(command: Command, target: Target, reply: Reply, cx: &mut App) {
                     }
                 })
             });
-            answer(&reply, ToolOutput::text(format!("Closed tab_id {tab}: {line}")));
+            answer(
+                &reply,
+                ToolOutput::text(format!("Closed tab_id {tab}: {line}")),
+            );
         }
         Command::SelectTab { .. } => {
             let browser = target.browser.clone();
@@ -317,7 +393,10 @@ fn on_tab(command: Command, target: Target, reply: Reply, cx: &mut App) {
                     }
                 })
             });
-            answer(&reply, ToolOutput::text(format!("Switched to tab_id {tab}: {}", page_line(tab, cx))));
+            answer(
+                &reply,
+                ToolOutput::text(format!("Switched to tab_id {tab}: {}", page_line(tab, cx))),
+            );
         }
         Command::Navigate { url, .. } => navigate(target, url, reply, cx),
         Command::ReadPage { max_chars, .. } => {
@@ -332,8 +411,19 @@ fn on_tab(command: Command, target: Target, reply: Reply, cx: &mut App) {
             let rx = page_op(&target, "click", json!({ "ref": element }), cx);
             act_and_settle(tab, rx, reply, cx);
         }
-        Command::Type { element, text, submit, clear, .. } => {
-            let rx = page_op(&target, "type", json!({ "ref": element, "text": text, "submit": submit, "clear": clear }), cx);
+        Command::Type {
+            element,
+            text,
+            submit,
+            clear,
+            ..
+        } => {
+            let rx = page_op(
+                &target,
+                "type",
+                json!({ "ref": element, "text": text, "submit": submit, "clear": clear }),
+                cx,
+            );
             if submit {
                 act_and_settle(tab, rx, reply, cx);
             } else {
@@ -342,14 +432,24 @@ fn on_tab(command: Command, target: Target, reply: Reply, cx: &mut App) {
         }
         Command::PressKey { key, element, .. } => {
             let enter = matches!(key.as_str(), "Enter" | "Return");
-            let rx = page_op(&target, "press_key", json!({ "key": key, "ref": element }), cx);
+            let rx = page_op(
+                &target,
+                "press_key",
+                json!({ "key": key, "ref": element }),
+                cx,
+            );
             if enter {
                 act_and_settle(tab, rx, reply, cx);
             } else {
                 reply_with_script(rx, reply, cx);
             }
         }
-        Command::Scroll { direction, amount, element, .. } => {
+        Command::Scroll {
+            direction,
+            amount,
+            element,
+            ..
+        } => {
             let rx = page_op(
                 &target,
                 "scroll",
@@ -358,7 +458,9 @@ fn on_tab(command: Command, target: Target, reply: Reply, cx: &mut App) {
             );
             reply_with_script(rx, reply, cx);
         }
-        Command::WaitFor { text, timeout_ms, .. } => wait_for(target, text, timeout_ms, reply, cx),
+        Command::WaitFor {
+            text, timeout_ms, ..
+        } => wait_for(target, text, timeout_ms, reply, cx),
         Command::Screenshot { .. } => screenshot(target, reply, cx),
         Command::Evaluate { script, .. } => evaluate(target, script, reply, cx),
     }
@@ -377,7 +479,12 @@ fn reply_with_script(rx: oneshot::Receiver<Result<String, String>>, reply: Reply
 }
 
 /// Runs an action, then reports any page load it caused.
-fn act_and_settle(tab: TabId, rx: oneshot::Receiver<Result<String, String>>, reply: Reply, cx: &mut App) {
+fn act_and_settle(
+    tab: TabId,
+    rx: oneshot::Receiver<Result<String, String>>,
+    reply: Reply,
+    cx: &mut App,
+) {
     let since = Instant::now();
     cx.spawn(async move |cx| {
         let result = rx.await;
@@ -403,12 +510,18 @@ fn navigate(target: Target, input: String, reply: Reply, cx: &mut App) {
     let tab = target.tab;
     let since = Instant::now();
     let browser = target.browser.clone();
-    let history = matches!(input.trim().to_ascii_lowercase().as_str(), "back" | "forward" | "reload");
+    let history = matches!(
+        input.trim().to_ascii_lowercase().as_str(),
+        "back" | "forward" | "reload"
+    );
     if history {
         let ix = browser.read(cx).tab_ix(tab);
         let webview = ix.and_then(|ix| browser.read(cx).tabs[ix].webview().cloned());
         let Some(webview) = webview else {
-            return answer(&reply, ToolOutput::error("This tab shows the browser's settings, not a web page."));
+            return answer(
+                &reply,
+                ToolOutput::error("This tab shows the browser's settings, not a web page."),
+            );
         };
         webview.update(cx, |w, _| {
             let _ = match input.trim().to_ascii_lowercase().as_str() {
@@ -431,21 +544,28 @@ fn navigate(target: Target, input: String, reply: Reply, cx: &mut App) {
             })
         });
         if !started {
-            return answer(&reply, ToolOutput::error("This tab shows the browser's settings. Use new_tab to open a page."));
+            return answer(
+                &reply,
+                ToolOutput::error(
+                    "This tab shows the browser's settings. Use new_tab to open a page.",
+                ),
+            );
         }
     }
     cx.spawn(async move |cx| {
         let grace = if history { NAV_GRACE } else { Duration::ZERO };
         let settled = settle(tab, since, grace, cx).await;
-        let text = cx
-            .update(|cx| match settled {
-                Settled::Loaded => format!("Loaded {}", page_line(tab, cx)),
-                Settled::StillLoading => {
-                    format!("Still loading after {} s: {}", LOAD_TIMEOUT.as_secs(), page_line(tab, cx))
-                }
-                Settled::Unchanged => format!("Now at {}", page_line(tab, cx)),
-            })
-            ;
+        let text = cx.update(|cx| match settled {
+            Settled::Loaded => format!("Loaded {}", page_line(tab, cx)),
+            Settled::StillLoading => {
+                format!(
+                    "Still loading after {} s: {}",
+                    LOAD_TIMEOUT.as_secs(),
+                    page_line(tab, cx)
+                )
+            }
+            Settled::Unchanged => format!("Now at {}", page_line(tab, cx)),
+        });
         answer(&reply, ToolOutput::text(text));
     })
     .detach();
@@ -467,15 +587,29 @@ fn wait_for(target: Target, text: Option<String>, timeout_ms: u64, reply: Reply,
         };
         // Poll in short slices so a page load in between doesn't end the wait.
         loop {
-            let slice = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(1));
-            let rx = cx.update(|cx| page_op(&target, "wait_for", json!({ "text": text, "timeout_ms": slice.as_millis() as u64 }), cx));
+            let slice = deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_secs(1));
+            let rx = cx.update(|cx| {
+                page_op(
+                    &target,
+                    "wait_for",
+                    json!({ "text": text, "timeout_ms": slice.as_millis() as u64 }),
+                    cx,
+                )
+            });
             if let Ok(Ok(found)) = rx.await {
                 return answer(&reply, ToolOutput::text(found));
             }
             if Instant::now() >= deadline {
-                return answer(&reply, ToolOutput::error(format!("\"{text}\" did not appear within {timeout_ms} ms")));
+                return answer(
+                    &reply,
+                    ToolOutput::error(format!("\"{text}\" did not appear within {timeout_ms} ms")),
+                );
             }
-            cx.background_executor().timer(Duration::from_millis(100)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
         }
     })
     .detach();
@@ -483,9 +617,14 @@ fn wait_for(target: Target, text: Option<String>, timeout_ms: u64, reply: Reply,
 
 fn screenshot(target: Target, reply: Reply, cx: &mut App) {
     let browser = target.browser.read(cx);
-    let webview = browser.tab_ix(target.tab).and_then(|ix| browser.tabs[ix].webview().cloned());
+    let webview = browser
+        .tab_ix(target.tab)
+        .and_then(|ix| browser.tabs[ix].webview().cloned());
     let Some(webview) = webview else {
-        return answer(&reply, ToolOutput::error("This tab shows the browser's settings, not a web page."));
+        return answer(
+            &reply,
+            ToolOutput::error("This tab shows the browser's settings, not a web page."),
+        );
     };
     let line = page_line(target.tab, cx);
     snapshot(webview.read(cx).raw(), SCREENSHOT_WIDTH, move |result| {
@@ -513,9 +652,12 @@ fn evaluate(target: Target, script: String, reply: Reply, cx: &mut App) {
         for (n, as_expression) in forms.iter().enumerate() {
             let body = evaluate_body(&script, *as_expression);
             let rx = cx.update(|cx| run_script(&target, &body, &[], World::Page, cx));
-            result = rx.await.unwrap_or_else(|_| Err("The tab closed before answering".into()));
+            result = rx
+                .await
+                .unwrap_or_else(|_| Err("The tab closed before answering".into()));
             // Not an expression after all: run it as statements.
-            let retry = n + 1 < forms.len() && matches!(&result, Err(m) if m.contains("SyntaxError"));
+            let retry =
+                n + 1 < forms.len() && matches!(&result, Err(m) if m.contains("SyntaxError"));
             if !retry {
                 break;
             }

@@ -22,12 +22,14 @@ pub struct RailItem {
     pub route: Route,
 }
 
+pub type RouteSelectCallback = Rc<dyn Fn(Route, &mut Window, &mut GpuiApp)>;
+
 #[derive(IntoElement)]
 pub struct NavRail {
     pub items: Vec<RailItem>,
     pub active: Route,
     pub app_icon: Option<SharedString>,
-    pub on_select: Option<Rc<dyn Fn(Route, &mut Window, &mut GpuiApp)>>,
+    pub on_select: Option<RouteSelectCallback>,
 }
 
 impl Default for NavRail {

@@ -18,7 +18,7 @@ pub struct IconButton {
     corner: Pixels,
     color: Option<Hsla>,
     selected: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::ClickHandler>,
 }
 
 impl IconButton {
@@ -74,6 +74,7 @@ impl RenderOnce for IconButton {
             .compact()
             .with_size(Size::Medium)
             .rounded(ButtonRounded::Size(self.corner))
+            .selected(self.selected)
             .cursor_pointer()
             .tooltip(self.tooltip)
             .child(

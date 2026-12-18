@@ -35,17 +35,20 @@ pub fn import(cookies: Vec<ImportedCookie>) -> oneshot::Receiver<Result<usize, S
         remaining: usize,
         tx: Option<oneshot::Sender<Result<usize, String>>>,
     }
-    let progress = Rc::new(RefCell::new(Progress { remaining: total, tx: Some(tx) }));
+    let progress = Rc::new(RefCell::new(Progress {
+        remaining: total,
+        tx: Some(tx),
+    }));
     let store = unsafe { WKWebsiteDataStore::defaultDataStore(mtm).httpCookieStore() };
     for cookie in ns_cookies {
         let progress = progress.clone();
         let done = RcBlock::new(move || {
             let mut p = progress.borrow_mut();
             p.remaining -= 1;
-            if p.remaining == 0 {
-                if let Some(tx) = p.tx.take() {
-                    let _ = tx.send(Ok(total));
-                }
+            if p.remaining == 0
+                && let Some(tx) = p.tx.take()
+            {
+                let _ = tx.send(Ok(total));
             }
         });
         unsafe { store.setCookie_completionHandler(&cookie, Some(&done)) };
@@ -58,9 +61,9 @@ pub fn import(cookies: Vec<ImportedCookie>) -> oneshot::Receiver<Result<usize, S
 fn ns_cookie(c: &ImportedCookie) -> Option<objc2::rc::Retained<objc2_foundation::NSHTTPCookie>> {
     use objc2::runtime::AnyObject;
     use objc2_foundation::{
-        NSDate, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName, NSHTTPCookiePath,
-        NSHTTPCookiePropertyKey, NSHTTPCookieSecure, NSHTTPCookieValue, NSHTTPCookieVersion, NSMutableDictionary,
-        NSString, ns_string,
+        NSDate, NSHTTPCookie, NSHTTPCookieDomain, NSHTTPCookieExpires, NSHTTPCookieName,
+        NSHTTPCookiePath, NSHTTPCookiePropertyKey, NSHTTPCookieSecure, NSHTTPCookieValue,
+        NSHTTPCookieVersion, NSMutableDictionary, NSString, ns_string,
     };
 
     if c.name.is_empty() || c.domain.is_empty() {
@@ -72,7 +75,12 @@ fn ns_cookie(c: &ImportedCookie) -> Option<objc2::rc::Retained<objc2_foundation:
     let domain = NSString::from_str(&c.domain);
     let properties: objc2::rc::Retained<NSMutableDictionary<NSHTTPCookiePropertyKey, AnyObject>> = unsafe {
         NSMutableDictionary::from_slices(
-            &[NSHTTPCookieName, NSHTTPCookieValue, NSHTTPCookiePath, NSHTTPCookieDomain],
+            &[
+                NSHTTPCookieName,
+                NSHTTPCookieValue,
+                NSHTTPCookiePath,
+                NSHTTPCookieDomain,
+            ],
             &[&*name, &*value, &*path, &*domain],
         )
     };

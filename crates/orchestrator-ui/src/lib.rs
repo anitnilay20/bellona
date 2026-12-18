@@ -49,6 +49,7 @@ pub struct OrchestratorView {
     pub artifacts: Vec<ArtifactItem>,
     pub show_artifacts: bool,
     pub selected_artifact: usize,
+    pub show_inactive: bool,
     pub status_banner: Option<(bool, String)>,
 }
 
@@ -92,8 +93,33 @@ impl OrchestratorView {
             artifacts,
             show_artifacts: false,
             selected_artifact: 0,
+            show_inactive: false,
             status_banner: None,
         }
+    }
+
+    pub fn is_cluster_active(&self, c_idx: usize) -> bool {
+        let Some(c) = self.orch.clusters.get(c_idx) else {
+            return false;
+        };
+        let name = c.name.as_ref();
+        let safe_dom: String = name
+            .to_ascii_lowercase()
+            .chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() { ch } else { '-' })
+            .collect();
+        self.snapshot.worktrees.iter().any(|w| {
+            w.domain.eq_ignore_ascii_case(&safe_dom) || w.domain.eq_ignore_ascii_case(name)
+        }) || self
+            .snapshot
+            .active_domains
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case(name) || d.eq_ignore_ascii_case(&safe_dom))
+            || self.snapshot.contracts.iter().any(|ct| {
+                matches!(ct.status.as_str(), "pending" | "proposed")
+                    && (ct.source_coordinator.eq_ignore_ascii_case(name)
+                        || ct.target_coordinator.eq_ignore_ascii_case(name))
+            })
     }
 
     pub fn refresh_snapshot(&mut self, cx: &mut Context<Self>) {

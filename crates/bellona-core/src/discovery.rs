@@ -128,7 +128,12 @@ pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<Discovered
         for container in ["apps", "packages", "services", "libs", "crates", "modules"] {
             let dir = root.join(container);
             if dir.is_dir() {
-                push_glob_pattern(root, &format!("{container}/*"), "monorepo-dir", &mut domains);
+                push_glob_pattern(
+                    root,
+                    &format!("{container}/*"),
+                    "monorepo-dir",
+                    &mut domains,
+                );
             }
         }
     }
@@ -169,9 +174,8 @@ pub fn ai_discover_workspace_domains_sync(
         .filter(|s| !s.is_empty())
         .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
     let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!(
-        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
-    );
+    let full_prompt =
+        format!("{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}");
     if let Ok(parsed) = invoke_provider_scan(root, provider, &full_prompt)
         && !parsed.is_empty()
     {
@@ -210,18 +214,29 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
-    on_line(&format!("Building repository snapshot for {}...", root.display()));
+    on_line(&format!(
+        "Building repository snapshot for {}...",
+        root.display()
+    ));
     let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!(
-        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
-    );
+    let full_prompt =
+        format!("{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}");
     let agent_label = binary_override
         .map(str::trim)
         .filter(|b| !b.is_empty())
         .unwrap_or(provider);
-    on_line(&format!("Launching {agent_label} agent in {}...", root.display()));
+    on_line(&format!(
+        "Launching {agent_label} agent in {}...",
+        root.display()
+    ));
 
-    match invoke_provider_scan_streaming(root, provider, binary_override, &full_prompt, &mut on_line) {
+    match invoke_provider_scan_streaming(
+        root,
+        provider,
+        binary_override,
+        &full_prompt,
+        &mut on_line,
+    ) {
         Ok(parsed) if !parsed.is_empty() => {
             on_line(&format!("AI scan parsed {} domains ✓", parsed.len()));
             return (parsed, format!("ai:{provider}"));
@@ -230,12 +245,17 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
             on_line("AI returned 0 domains; falling back to manifest scan...");
         }
         Err(e) => {
-            on_line(&format!("AI scan failed ({e}); falling back to manifest scan..."));
+            on_line(&format!(
+                "AI scan failed ({e}); falling back to manifest scan..."
+            ));
         }
     }
 
     let fallback = discover_workspace_domains(root);
-    on_line(&format!("Manifest scan discovered {} domains ✓", fallback.len()));
+    on_line(&format!(
+        "Manifest scan discovered {} domains ✓",
+        fallback.len()
+    ));
     (fallback, "manifest-fallback".into())
 }
 
@@ -268,7 +288,9 @@ fn invoke_provider_scan(
             &["-p", prompt, "--output-format", "text"],
         )?,
         "openai" => run_cli_prompt(repo_root, "codex", &["exec", prompt])?,
-        "antigravity" => run_cli_prompt(repo_root, "agy", &["-p", prompt, "--output-format", "text"])?,
+        "antigravity" => {
+            run_cli_prompt(repo_root, "agy", &["-p", prompt, "--output-format", "text"])?
+        }
         "gemini" => run_cli_prompt(repo_root, "gemini", &["-p", prompt])?,
         "ollama" => run_cli_prompt(repo_root, "ollama", &["run", "qwen2.5-coder", prompt])?,
         _ => return Err(anyhow!("Unsupported scan provider: {provider}")),
@@ -316,9 +338,8 @@ pub fn build_ai_scan_command(
         .filter(|s| !s.is_empty())
         .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
     let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!(
-        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
-    );
+    let full_prompt =
+        format!("{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}");
     let default_bin = match provider {
         "anthropic" => "claude",
         "openai" => "codex",
@@ -348,8 +369,12 @@ pub fn parse_ai_scan_output(raw: &str, provider: &str) -> Result<Vec<DiscoveredD
 }
 
 fn parse_domains_json(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>> {
-    let start = raw.find('[').ok_or_else(|| anyhow!("No JSON array in AI output"))?;
-    let end = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
+    let start = raw
+        .find('[')
+        .ok_or_else(|| anyhow!("No JSON array in AI output"))?;
+    let end = raw
+        .rfind(']')
+        .ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
     let slice = &raw[start..=end];
 
     #[derive(Deserialize)]
@@ -373,14 +398,20 @@ fn parse_domains_json(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>
 
 fn build_repo_snapshot(root: &Path) -> String {
     let mut out = String::new();
-    out.push_str(&format!("Root: {}\nTop-level & sub-project directories:\n", root.display()));
+    out.push_str(&format!(
+        "Root: {}\nTop-level & sub-project directories:\n",
+        root.display()
+    ));
 
     if let Ok(entries) = std::fs::read_dir(root) {
         let mut names: Vec<_> = entries
             .filter_map(|e| e.ok())
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().to_string();
-                if matches!(name.as_str(), ".git" | "node_modules" | "target" | ".bellona" | "dist" | "build") {
+                if matches!(
+                    name.as_str(),
+                    ".git" | "node_modules" | "target" | ".bellona" | "dist" | "build"
+                ) {
                     return None;
                 }
                 Some((name, e.path()))
@@ -501,7 +532,10 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let domains = discover_workspace_domains(root);
         let ids: Vec<_> = domains.iter().map(|d| d.id.as_str()).collect();
-        assert!(ids.contains(&"bellona-core"), "missing bellona-core in {ids:?}");
+        assert!(
+            ids.contains(&"bellona-core"),
+            "missing bellona-core in {ids:?}"
+        );
         assert!(ids.contains(&"bellona-ui"), "missing bellona-ui in {ids:?}");
         assert!(ids.contains(&"verify"), "missing verify in {ids:?}");
     }

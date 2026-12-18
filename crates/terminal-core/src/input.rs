@@ -27,7 +27,12 @@ impl Mods {
 /// `key` is the key's name (`"a"`, `"enter"`, `"up"`, `"f5"`); `app_cursor` is the
 /// terminal's application-cursor mode; with `option_as_meta`, ⌥ sends ESC before the key
 /// (readline's ⌥B / ⌥F word moves) instead of typing a special character.
-pub fn encode_key(key: &str, mods: Mods, app_cursor: bool, option_as_meta: bool) -> Option<Vec<u8>> {
+pub fn encode_key(
+    key: &str,
+    mods: Mods,
+    app_cursor: bool,
+    option_as_meta: bool,
+) -> Option<Vec<u8>> {
     if mods.cmd {
         return None;
     }
@@ -48,10 +53,21 @@ pub fn encode_key(key: &str, mods: Mods, app_cursor: bool, option_as_meta: bool)
         })
     };
     let tilde = |code: u8| {
-        Some(if mods.any() { format!("\x1b[{code};{}~", mods.param()) } else { format!("\x1b[{code}~") }.into_bytes())
+        Some(
+            if mods.any() {
+                format!("\x1b[{code};{}~", mods.param())
+            } else {
+                format!("\x1b[{code}~")
+            }
+            .into_bytes(),
+        )
     };
     let function = |letter: u8| {
-        Some(if mods.any() { format!("\x1b[1;{}{}", mods.param(), letter as char).into_bytes() } else { vec![0x1b, b'O', letter] })
+        Some(if mods.any() {
+            format!("\x1b[1;{}{}", mods.param(), letter as char).into_bytes()
+        } else {
+            vec![0x1b, b'O', letter]
+        })
     };
     match key {
         "enter" => esc_prefix(vec![b'\r']),
@@ -86,7 +102,9 @@ pub fn encode_key(key: &str, mods: Mods, app_cursor: bool, option_as_meta: bool)
         "f12" => tilde(24),
         _ => {
             let mut chars = key.chars();
-            let (Some(c), None) = (chars.next(), chars.next()) else { return None };
+            let (Some(c), None) = (chars.next(), chars.next()) else {
+                return None;
+            };
             if mods.ctrl {
                 let byte = match c.to_ascii_lowercase() {
                     c @ 'a'..='z' => c as u8 & 0x1f,
@@ -102,7 +120,11 @@ pub fn encode_key(key: &str, mods: Mods, app_cursor: bool, option_as_meta: bool)
                 return esc_prefix(vec![byte]);
             }
             if mods.alt && option_as_meta && c.is_ascii() {
-                let c = if mods.shift { c.to_ascii_uppercase() } else { c };
+                let c = if mods.shift {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                };
                 return Some(vec![0x1b, c as u8]);
             }
             None
@@ -137,7 +159,15 @@ pub enum MouseButton {
 /// A mouse event for programs that asked for mouse reports (vim, htop, tmux). `column`
 /// and `row` start at 0. `sgr` is the terminal's SGR mouse mode; without it the legacy
 /// encoding is used, which can't report past column or row 222.
-pub fn encode_mouse(button: MouseButton, pressed: bool, motion: bool, column: usize, row: usize, mods: Mods, sgr: bool) -> Option<Vec<u8>> {
+pub fn encode_mouse(
+    button: MouseButton,
+    pressed: bool,
+    motion: bool,
+    column: usize,
+    row: usize,
+    mods: Mods,
+    sgr: bool,
+) -> Option<Vec<u8>> {
     let mut code: u8 = match button {
         MouseButton::Left => 0,
         MouseButton::Middle => 1,
@@ -158,14 +188,26 @@ pub fn encode_mouse(button: MouseButton, pressed: bool, motion: bool, column: us
         return None;
     }
     let code = if pressed { code } else { 3 + (code & !3) };
-    Some(vec![0x1b, b'[', b'M', 32 + code, 33 + column as u8, 33 + row as u8])
+    Some(vec![
+        0x1b,
+        b'[',
+        b'M',
+        32 + code,
+        33 + column as u8,
+        33 + row as u8,
+    ])
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NONE: Mods = Mods { shift: false, alt: false, ctrl: false, cmd: false };
+    const NONE: Mods = Mods {
+        shift: false,
+        alt: false,
+        ctrl: false,
+        cmd: false,
+    };
 
     fn key(k: &str, mods: Mods) -> Option<Vec<u8>> {
         encode_key(k, mods, false, true)
@@ -177,19 +219,46 @@ mod tests {
         assert_eq!(key("backspace", NONE), Some(vec![0x7f]));
         assert_eq!(key("up", NONE), Some(b"\x1b[A".to_vec()));
         assert_eq!(encode_key("up", NONE, true, true), Some(b"\x1bOA".to_vec()));
-        assert_eq!(key("right", Mods { ctrl: true, ..NONE }), Some(b"\x1b[1;5C".to_vec()));
-        assert_eq!(key("tab", Mods { shift: true, ..NONE }), Some(b"\x1b[Z".to_vec()));
+        assert_eq!(
+            key("right", Mods { ctrl: true, ..NONE }),
+            Some(b"\x1b[1;5C".to_vec())
+        );
+        assert_eq!(
+            key(
+                "tab",
+                Mods {
+                    shift: true,
+                    ..NONE
+                }
+            ),
+            Some(b"\x1b[Z".to_vec())
+        );
         assert_eq!(key("pageup", NONE), Some(b"\x1b[5~".to_vec()));
         assert_eq!(key("f1", NONE), Some(b"\x1bOP".to_vec()));
-        assert_eq!(key("f5", Mods { shift: true, ..NONE }), Some(b"\x1b[15;2~".to_vec()));
+        assert_eq!(
+            key(
+                "f5",
+                Mods {
+                    shift: true,
+                    ..NONE
+                }
+            ),
+            Some(b"\x1b[15;2~".to_vec())
+        );
     }
 
     #[test]
     fn encodes_control_and_meta() {
         assert_eq!(key("c", Mods { ctrl: true, ..NONE }), Some(vec![3]));
         assert_eq!(key("[", Mods { ctrl: true, ..NONE }), Some(vec![0x1b]));
-        assert_eq!(key("b", Mods { alt: true, ..NONE }), Some(b"\x1bb".to_vec()));
-        assert_eq!(encode_key("b", Mods { alt: true, ..NONE }, false, false), None);
+        assert_eq!(
+            key("b", Mods { alt: true, ..NONE }),
+            Some(b"\x1bb".to_vec())
+        );
+        assert_eq!(
+            encode_key("b", Mods { alt: true, ..NONE }, false, false),
+            None
+        );
         // Plain text and ⌘ shortcuts are not encoded here.
         assert_eq!(key("a", NONE), None);
         assert_eq!(key("c", Mods { cmd: true, ..NONE }), None);
@@ -198,13 +267,25 @@ mod tests {
     #[test]
     fn encodes_pastes() {
         assert_eq!(encode_paste("a\nb", false), b"a\rb".to_vec());
-        assert_eq!(encode_paste("a\x1b[201~b", true), b"\x1b[200~a[201~b\x1b[201~".to_vec());
+        assert_eq!(
+            encode_paste("a\x1b[201~b", true),
+            b"\x1b[200~a[201~b\x1b[201~".to_vec()
+        );
     }
 
     #[test]
     fn encodes_mouse_reports() {
-        assert_eq!(encode_mouse(MouseButton::Left, true, false, 4, 9, NONE, true), Some(b"\x1b[<0;5;10M".to_vec()));
-        assert_eq!(encode_mouse(MouseButton::WheelUp, true, false, 0, 0, NONE, true), Some(b"\x1b[<64;1;1M".to_vec()));
-        assert_eq!(encode_mouse(MouseButton::Left, false, false, 0, 0, NONE, false), Some(vec![0x1b, b'[', b'M', 35, 33, 33]));
+        assert_eq!(
+            encode_mouse(MouseButton::Left, true, false, 4, 9, NONE, true),
+            Some(b"\x1b[<0;5;10M".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(MouseButton::WheelUp, true, false, 0, 0, NONE, true),
+            Some(b"\x1b[<64;1;1M".to_vec())
+        );
+        assert_eq!(
+            encode_mouse(MouseButton::Left, false, false, 0, 0, NONE, false),
+            Some(vec![0x1b, b'[', b'M', 35, 33, 33])
+        );
     }
 }

@@ -47,8 +47,10 @@ pub fn call(
     let world = match world {
         World::Page => unsafe { WKContentWorld::pageWorld(mtm) },
         World::Agent => AGENT_WORLD.with(|w| {
-            w.get_or_init(|| unsafe { WKContentWorld::worldWithName(&NSString::from_str("gpui-browser-agent"), mtm) })
-                .clone()
+            w.get_or_init(|| unsafe {
+                WKContentWorld::worldWithName(&NSString::from_str("gpui-browser-agent"), mtm)
+            })
+            .clone()
         }),
     };
     let keys: Vec<Retained<NSString>> = args.iter().map(|(k, _)| NSString::from_str(k)).collect();
@@ -63,7 +65,8 @@ pub fn call(
         if let Some(error) = unsafe { error.as_ref() } {
             let mut message = error.localizedDescription().to_string();
             let info = error.userInfo();
-            if let Some(detail) = info.objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
+            if let Some(detail) =
+                info.objectForKey(&NSString::from_str("WKJavaScriptExceptionMessage"))
                 && let Ok(detail) = detail.downcast::<NSString>()
             {
                 message = detail.to_string();
@@ -114,7 +117,11 @@ pub struct Snapshot {
 
 /// Captures what the web view shows, at most `max_width` pixels wide.
 #[cfg(target_os = "macos")]
-pub fn snapshot(webview: &wry::WebView, max_width: f64, done: impl FnOnce(Result<Snapshot, String>) + 'static) {
+pub fn snapshot(
+    webview: &wry::WebView,
+    max_width: f64,
+    done: impl FnOnce(Result<Snapshot, String>) + 'static,
+) {
     use std::cell::Cell;
 
     use block2::RcBlock;
@@ -131,7 +138,9 @@ pub fn snapshot(webview: &wry::WebView, max_width: f64, done: impl FnOnce(Result
     let view = webview.webview();
     let bounds: NSRect = unsafe { msg_send![&*view, bounds] };
     let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*view, window] };
-    let scale: f64 = window.map(|w| unsafe { msg_send![&*w, backingScaleFactor] }).unwrap_or(2.0);
+    let scale: f64 = window
+        .map(|w| unsafe { msg_send![&*w, backingScaleFactor] })
+        .unwrap_or(2.0);
     if bounds.size.width < 1. || bounds.size.height < 1. {
         done(Err("the tab is not on screen (a background tab, or a window that has not drawn it yet). Use select_tab first, or read_page for its content".into()));
         return;
@@ -161,13 +170,18 @@ pub fn snapshot(webview: &wry::WebView, max_width: f64, done: impl FnOnce(Result
             rep.and_then(|rep| {
                 let key = NSString::from_str("NSImageCompressionFactor");
                 let quality = NSNumber::new_f64(0.8);
-                let properties = NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[quality.as_ref()]);
+                let properties =
+                    NSDictionary::<NSString, AnyObject>::from_slices(&[&*key], &[quality.as_ref()]);
                 // NSBitmapImageFileTypeJPEG
                 let data: Option<Retained<NSData>> =
                     msg_send![&*rep, representationUsingType: 3usize, properties: &*properties];
                 let width: isize = msg_send![&*rep, pixelsWide];
                 let height: isize = msg_send![&*rep, pixelsHigh];
-                data.map(|d| Snapshot { jpeg: d.to_vec(), width: width as u32, height: height as u32 })
+                data.map(|d| Snapshot {
+                    jpeg: d.to_vec(),
+                    width: width as u32,
+                    height: height as u32,
+                })
             })
         };
         done(encoded.ok_or_else(|| "Could not encode the snapshot".to_string()));
@@ -176,7 +190,11 @@ pub fn snapshot(webview: &wry::WebView, max_width: f64, done: impl FnOnce(Result
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn snapshot(_webview: &wry::WebView, _max_width: f64, done: impl FnOnce(Result<Snapshot, String>) + 'static) {
+pub fn snapshot(
+    _webview: &wry::WebView,
+    _max_width: f64,
+    done: impl FnOnce(Result<Snapshot, String>) + 'static,
+) {
     done(Err("Screenshots need macOS for now".into()));
 }
 

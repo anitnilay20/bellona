@@ -54,7 +54,12 @@ pub const IDENTIFIER_PREFIX: &str = "gpui-browser-";
 /// Loads (downloading if needed) and converts the lists `config` asks for.
 /// Blocking: call off the UI thread.
 pub fn prepare(config: &BlockerConfig, force_download: bool) -> Prepared {
-    let mut prepared = Prepared { sets: Vec::new(), errors: Vec::new(), updated: None, lists: Vec::new() };
+    let mut prepared = Prepared {
+        sets: Vec::new(),
+        errors: Vec::new(),
+        updated: None,
+        lists: Vec::new(),
+    };
     let wanted: Vec<(&'static str, FilterList)> = [
         (config.ads, ("ads", FilterList::EasyList)),
         (config.trackers, ("trackers", FilterList::EasyPrivacy)),
@@ -96,7 +101,13 @@ fn rule_set(name: &'static str, text: &str, allowlist: &[String]) -> RuleSet {
     let (_, fallback_json) = encode(false);
     let digest = Sha256::digest(json.as_bytes());
     let hash: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-    RuleSet { name, identifier: format!("{IDENTIFIER_PREFIX}{name}-{hash}"), json, fallback_json, rules }
+    RuleSet {
+        name,
+        identifier: format!("{IDENTIFIER_PREFIX}{name}-{hash}"),
+        json,
+        fallback_json,
+        rules,
+    }
 }
 
 /// The host to put on the allowlist for a page URL (`www.` dropped).
@@ -107,10 +118,15 @@ pub fn site_of(url: &str) -> Option<String> {
 
 /// Whether `url` is on a site in the allowlist (including its subdomains).
 pub fn is_allowlisted(allowlist: &[String], url: &str) -> bool {
-    let Some(host) = url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_ascii_lowercase)) else {
+    let Some(host) = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+    else {
         return false;
     };
-    allowlist.iter().any(|site| host == *site || host.ends_with(&format!(".{site}")))
+    allowlist
+        .iter()
+        .any(|site| host == *site || host.ends_with(&format!(".{site}")))
 }
 
 #[cfg(test)]
@@ -135,6 +151,9 @@ mod tests {
         assert!(is_allowlisted(&list, "https://www.example.com/a"));
         assert!(is_allowlisted(&list, "https://example.com/"));
         assert!(!is_allowlisted(&list, "https://notexample.com/"));
-        assert_eq!(site_of("https://www.Example.com/x").as_deref(), Some("example.com"));
+        assert_eq!(
+            site_of("https://www.Example.com/x").as_deref(),
+            Some("example.com")
+        );
     }
 }

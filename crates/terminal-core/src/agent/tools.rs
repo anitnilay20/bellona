@@ -13,15 +13,36 @@ pub type TerminalRef = Option<u64>;
 pub enum Command {
     ListTerminals,
     /// `cwd`: a folder; the tab opens in the worktree group that holds it.
-    NewTerminal { cwd: Option<String> },
-    CloseTerminal { terminal: u64 },
-    RunCommand { terminal: TerminalRef, command: String, timeout_secs: u64 },
+    NewTerminal {
+        cwd: Option<String>,
+    },
+    CloseTerminal {
+        terminal: u64,
+    },
+    RunCommand {
+        terminal: TerminalRef,
+        command: String,
+        timeout_secs: u64,
+    },
     /// Literal text and named keys (`enter`, `ctrl-c`, `up`…), sent in that order.
-    SendKeys { terminal: TerminalRef, text: Option<String>, keys: Vec<String> },
-    Interrupt { terminal: TerminalRef },
-    ReadOutput { terminal: TerminalRef, lines: usize },
+    SendKeys {
+        terminal: TerminalRef,
+        text: Option<String>,
+        keys: Vec<String>,
+    },
+    Interrupt {
+        terminal: TerminalRef,
+    },
+    ReadOutput {
+        terminal: TerminalRef,
+        lines: usize,
+    },
     /// Waits for `text` to show, or with no text for the shell to be back at a prompt.
-    WaitFor { terminal: TerminalRef, text: Option<String>, timeout_secs: u64 },
+    WaitFor {
+        terminal: TerminalRef,
+        text: Option<String>,
+        timeout_secs: u64,
+    },
 }
 
 /// How much an agent may do without asking.
@@ -72,7 +93,10 @@ impl Command {
 
     /// Whether the command changes anything (the rest only look).
     pub fn writes(&self) -> bool {
-        !matches!(self, Self::ListTerminals | Self::ReadOutput { .. } | Self::WaitFor { .. })
+        !matches!(
+            self,
+            Self::ListTerminals | Self::ReadOutput { .. } | Self::WaitFor { .. }
+        )
     }
 
     /// Whether this command may run. `busy`: a program is running in its terminal (so
@@ -119,7 +143,10 @@ const MAX_WAIT_TIMEOUT: u64 = 300;
 /// them with the cursor keys in normal mode.
 pub fn key_bytes(name: &str) -> Option<Vec<u8>> {
     let name = name.trim().to_ascii_lowercase();
-    if let Some(letter) = name.strip_prefix("ctrl-").or_else(|| name.strip_prefix("ctrl+")) {
+    if let Some(letter) = name
+        .strip_prefix("ctrl-")
+        .or_else(|| name.strip_prefix("ctrl+"))
+    {
         let mut chars = letter.chars();
         return match (chars.next(), chars.next()) {
             (Some(c @ 'a'..='z'), None) => Some(vec![c as u8 - b'a' + 1]),
@@ -130,9 +157,15 @@ pub fn key_bytes(name: &str) -> Option<Vec<u8>> {
             _ => None,
         };
     }
-    if let Some(key) = name.strip_prefix("alt-").or_else(|| name.strip_prefix("alt+")) {
+    if let Some(key) = name
+        .strip_prefix("alt-")
+        .or_else(|| name.strip_prefix("alt+"))
+    {
         let mut bytes = vec![0x1b];
-        bytes.extend(key_bytes(key).or_else(|| (key.chars().count() == 1).then(|| key.as_bytes().to_vec()))?);
+        bytes.extend(
+            key_bytes(key)
+                .or_else(|| (key.chars().count() == 1).then(|| key.as_bytes().to_vec()))?,
+        );
         return Some(bytes);
     }
     let bytes: &[u8] = match name.as_str() {
@@ -183,11 +216,17 @@ pub struct ToolOutput {
 
 impl ToolOutput {
     pub fn text(text: impl Into<String>) -> Self {
-        Self { content: vec![Content::Text(text.into())], is_error: false }
+        Self {
+            content: vec![Content::Text(text.into())],
+            is_error: false,
+        }
     }
 
     pub fn error(text: impl Into<String>) -> Self {
-        Self { content: vec![Content::Text(text.into())], is_error: true }
+        Self {
+            content: vec![Content::Text(text.into())],
+            is_error: true,
+        }
     }
 
     pub fn to_json(&self) -> Value {
@@ -259,7 +298,11 @@ struct WaitArgs {
 }
 
 fn args<T: for<'de> Deserialize<'de>>(arguments: &Value) -> Result<T, String> {
-    let value = if arguments.is_null() { json!({}) } else { arguments.clone() };
+    let value = if arguments.is_null() {
+        json!({})
+    } else {
+        arguments.clone()
+    };
     serde_json::from_value(value).map_err(|err| format!("Invalid arguments: {err}"))
 }
 
@@ -270,8 +313,12 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
             args::<NoArgs>(arguments)?;
             Command::ListTerminals
         }
-        "new_terminal" => Command::NewTerminal { cwd: args::<NewArgs>(arguments)?.cwd },
-        "close_terminal" => Command::CloseTerminal { terminal: args::<CloseArgs>(arguments)?.terminal_id },
+        "new_terminal" => Command::NewTerminal {
+            cwd: args::<NewArgs>(arguments)?.cwd,
+        },
+        "close_terminal" => Command::CloseTerminal {
+            terminal: args::<CloseArgs>(arguments)?.terminal_id,
+        },
         "run_command" => {
             let a: RunArgs = args(arguments)?;
             if a.command.trim().is_empty() {
@@ -279,13 +326,19 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
             }
             // What the user approves must be what gets typed: escape sequences could
             // drive the line editor unseen.
-            if a.command.chars().any(|c| c.is_control() && c != '\n' && c != '\t') {
+            if a.command
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t')
+            {
                 return Err("`command` has control characters; use send_keys for keys".into());
             }
             Command::RunCommand {
                 terminal: a.terminal_id,
                 command: a.command,
-                timeout_secs: a.timeout_secs.unwrap_or(DEFAULT_RUN_TIMEOUT).clamp(1, MAX_RUN_TIMEOUT),
+                timeout_secs: a
+                    .timeout_secs
+                    .unwrap_or(DEFAULT_RUN_TIMEOUT)
+                    .clamp(1, MAX_RUN_TIMEOUT),
             }
         }
         "send_keys" => {
@@ -294,21 +347,35 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
                 return Err("Give `text`, `keys` or both".into());
             }
             if let Some(bad) = a.keys.iter().find(|k| key_bytes(k).is_none()) {
-                return Err(format!("Unknown key `{bad}`. Use names like enter, tab, esc, up, ctrl-c, alt-b, f5."));
+                return Err(format!(
+                    "Unknown key `{bad}`. Use names like enter, tab, esc, up, ctrl-c, alt-b, f5."
+                ));
             }
-            Command::SendKeys { terminal: a.terminal_id, text: a.text.filter(|t| !t.is_empty()), keys: a.keys }
+            Command::SendKeys {
+                terminal: a.terminal_id,
+                text: a.text.filter(|t| !t.is_empty()),
+                keys: a.keys,
+            }
         }
-        "interrupt" => Command::Interrupt { terminal: args::<TerminalArgs>(arguments)?.terminal_id },
+        "interrupt" => Command::Interrupt {
+            terminal: args::<TerminalArgs>(arguments)?.terminal_id,
+        },
         "read_output" => {
             let a: ReadArgs = args(arguments)?;
-            Command::ReadOutput { terminal: a.terminal_id, lines: a.lines.unwrap_or(DEFAULT_LINES).clamp(1, MAX_LINES) }
+            Command::ReadOutput {
+                terminal: a.terminal_id,
+                lines: a.lines.unwrap_or(DEFAULT_LINES).clamp(1, MAX_LINES),
+            }
         }
         "wait_for" => {
             let a: WaitArgs = args(arguments)?;
             Command::WaitFor {
                 terminal: a.terminal_id,
                 text: a.text.filter(|t| !t.is_empty()),
-                timeout_secs: a.timeout_secs.unwrap_or(DEFAULT_WAIT_TIMEOUT).clamp(1, MAX_WAIT_TIMEOUT),
+                timeout_secs: a
+                    .timeout_secs
+                    .unwrap_or(DEFAULT_WAIT_TIMEOUT)
+                    .clamp(1, MAX_WAIT_TIMEOUT),
             }
         }
         other => return Err(format!("Unknown tool: {other}")),
@@ -408,21 +475,44 @@ mod tests {
 
     #[test]
     fn parses_tool_calls() {
-        assert_eq!(parse("list_terminals", &Value::Null), Ok(Command::ListTerminals));
         assert_eq!(
-            parse("run_command", &json!({ "command": "ls", "timeout_secs": 9999 })),
-            Ok(Command::RunCommand { terminal: None, command: "ls".into(), timeout_secs: MAX_RUN_TIMEOUT })
+            parse("list_terminals", &Value::Null),
+            Ok(Command::ListTerminals)
+        );
+        assert_eq!(
+            parse(
+                "run_command",
+                &json!({ "command": "ls", "timeout_secs": 9999 })
+            ),
+            Ok(Command::RunCommand {
+                terminal: None,
+                command: "ls".into(),
+                timeout_secs: MAX_RUN_TIMEOUT
+            })
         );
         assert!(parse("run_command", &json!({ "command": " " })).is_err());
         assert!(parse("run_command", &json!({ "command": "ls\x1b[D\x1b[Drm" })).is_err());
         assert!(parse("run_command", &json!({ "command": "ls\r" })).is_err());
-        assert!(parse("run_command", &json!({ "command": "for f in *; do\n\techo $f\ndone" })).is_ok());
+        assert!(
+            parse(
+                "run_command",
+                &json!({ "command": "for f in *; do\n\techo $f\ndone" })
+            )
+            .is_ok()
+        );
         assert!(parse("run_command", &json!({ "command": "ls", "shell": "bash" })).is_err());
         assert!(parse("send_keys", &json!({})).is_err());
         assert!(parse("send_keys", &json!({ "keys": ["hyper-x"] })).is_err());
         assert_eq!(
-            parse("send_keys", &json!({ "text": "q", "keys": ["enter"], "terminal_id": 3 })),
-            Ok(Command::SendKeys { terminal: Some(3), text: Some("q".into()), keys: vec!["enter".into()] })
+            parse(
+                "send_keys",
+                &json!({ "text": "q", "keys": ["enter"], "terminal_id": 3 })
+            ),
+            Ok(Command::SendKeys {
+                terminal: Some(3),
+                text: Some("q".into()),
+                keys: vec!["enter".into()]
+            })
         );
         assert!(parse("close_terminal", &json!({})).is_err());
         assert!(parse("format_disk", &json!({})).is_err());
@@ -432,11 +522,18 @@ mod tests {
     fn every_listed_tool_parses() {
         for tool in list()["tools"].as_array().unwrap() {
             let name = tool["name"].as_str().unwrap();
-            let required = tool["inputSchema"]["required"].as_array().cloned().unwrap_or_default();
+            let required = tool["inputSchema"]["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
             let mut args = json!({});
             for key in required {
                 let key = key.as_str().unwrap();
-                args[key] = if key == "terminal_id" { json!(1) } else { json!("x") };
+                args[key] = if key == "terminal_id" {
+                    json!(1)
+                } else {
+                    json!("x")
+                };
             }
             if name == "send_keys" {
                 // Needs one of two optional fields.
@@ -448,8 +545,15 @@ mod tests {
 
     #[test]
     fn gates_by_permission() {
-        let run = Command::RunCommand { terminal: None, command: "ls".into(), timeout_secs: 5 };
-        let read = Command::ReadOutput { terminal: None, lines: 5 };
+        let run = Command::RunCommand {
+            terminal: None,
+            command: "ls".into(),
+            timeout_secs: 5,
+        };
+        let read = Command::ReadOutput {
+            terminal: None,
+            lines: 5,
+        };
         let close = Command::CloseTerminal { terminal: 1 };
         assert_eq!(run.gate(Permission::ReadOnly, false), Gate::Refused);
         assert_eq!(read.gate(Permission::ReadOnly, false), Gate::Allowed);

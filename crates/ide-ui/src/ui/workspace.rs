@@ -482,13 +482,13 @@ impl IdeWorkspace {
             Ok(()) => true,
             Err(err) => {
                 let name = document.read(cx).title();
-                let _ = window.prompt(
+                drop(window.prompt(
                     PromptLevel::Critical,
                     &format!("Couldn't save {name}"),
                     Some(&err.to_string()),
                     &["OK"],
                     cx,
-                );
+                ));
                 false
             }
         }

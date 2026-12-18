@@ -3,7 +3,10 @@ use std::path::PathBuf;
 use bellona_ui::assets::BellonaAssets;
 use bellona_ui::router::{Route, Router, SettingRoutes};
 use bellona_ui::settings::SettingsStore;
-use bellona_ui::{app::{App, ToggleSidebar}, theme};
+use bellona_ui::{
+    app::{App, ToggleSidebar},
+    theme,
+};
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
@@ -21,9 +24,14 @@ fn main() {
             eprintln!("usage: bellona-ui --mcp-bridge <socket>");
             std::process::exit(2);
         };
-        let result = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        let result = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
             Ok(runtime) => runtime
-                .block_on(bellona_core::bridge_stdio_to_unix(std::path::Path::new(&socket)))
+                .block_on(bellona_core::bridge_stdio_to_unix(std::path::Path::new(
+                    &socket,
+                )))
                 .map_err(|err| err.to_string()),
             Err(err) => Err(err.to_string()),
         };
@@ -48,16 +56,12 @@ fn main() {
         cx.set_menus(vec![
             Menu {
                 name: "Bellona".into(),
-                items: vec![
-                    MenuItem::action("Quit Bellona", Quit),
-                ],
+                items: vec![MenuItem::action("Quit Bellona", Quit)],
                 disabled: false,
             },
             Menu {
                 name: "File".into(),
-                items: vec![
-                    MenuItem::action("Close Window", CloseWindow),
-                ],
+                items: vec![MenuItem::action("Close Window", CloseWindow)],
                 disabled: false,
             },
             Menu {
@@ -103,10 +107,7 @@ fn main() {
                 .menus(false),
             cx,
         );
-        terminal_ui::init(
-            terminal_ui::Options::new("Bellona").menus(false),
-            cx,
-        );
+        terminal_ui::init(terminal_ui::Options::new("Bellona").menus(false), cx);
         let chat_dir = bellona_core::config_dir::config_root()
             .unwrap_or_else(|| PathBuf::from(".bellona"))
             .join("chat");
@@ -143,9 +144,9 @@ fn main() {
         let opts = WindowOptions {
             ..TitleBar::window_options()
         };
-        let _ = open_window(opts, cx, |window, cx| {
+        drop(open_window(opts, cx, |window, cx| {
             let app = cx.new(|cx| App::new(window, cx));
             cx.new(|cx| Root::new(app, window, cx))
-        });
+        }));
     });
 }

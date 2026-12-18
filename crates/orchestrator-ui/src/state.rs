@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use bellona_components::radius;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::h_flex;
+use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
@@ -130,8 +130,7 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
 
             let d_top = iso_squircle_sdf(fx, fy, cx, cy, rx, ry, corner);
             let d_bot = iso_squircle_sdf(fx, fy, cx, cy + thick, rx, ry, corner);
-            let d_sh =
-                iso_squircle_sdf(fx, fy, cx, cy + thick + 12.0, rx + 8.0, ry + 5.0, corner);
+            let d_sh = iso_squircle_sdf(fx, fy, cx, cy + thick + 12.0, rx + 8.0, ry + 5.0, corner);
 
             let mut r = 0.0_f32;
             let mut g = 0.0_f32;
@@ -200,12 +199,7 @@ pub struct OrchestratorState {
 
 impl OrchestratorState {
     pub fn from_snapshot(snap: &ProjectSnapshot) -> Self {
-        let accents = [
-            rgb(0x4ade80),
-            rgb(0x60a5fa),
-            rgb(0xfbbf24),
-            rgb(0xf87171),
-        ];
+        let accents = [rgb(0x4ade80), rgb(0x60a5fa), rgb(0xfbbf24), rgb(0xf87171)];
         let avatars = [
             UnitAvatar::Shield,
             UnitAvatar::Sword,
@@ -263,7 +257,11 @@ impl OrchestratorState {
         if self.anim.is_some() {
             return true;
         }
-        let target_exp = if self.expanded_cluster.is_some() { 1.0 } else { 0.0 };
+        let target_exp = if self.expanded_cluster.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         if (target_exp - self.expand_progress).abs() > 0.01 {
             return true;
         }
@@ -282,14 +280,24 @@ impl OrchestratorState {
 
         self.pulse_phase = (self.pulse_phase + dt * 0.42) % 1.0;
 
-        let target_exp = if self.expanded_cluster.is_some() { 1.0 } else { 0.0 };
+        let target_exp = if self.expanded_cluster.is_some() {
+            1.0
+        } else {
+            0.0
+        };
         self.expand_progress += (target_exp - self.expand_progress) * (dt * 14.0).min(1.0);
 
         let target_hov = if self.hovered.is_some() { 1.0 } else { 0.0 };
         self.hover_progress += (target_hov - self.hover_progress) * (dt * 18.0).min(1.0);
     }
 
-    fn start_anim(&mut self, target_x: f32, target_y: f32, target_scale: f32, duration_ms: f32) -> u64 {
+    fn start_anim(
+        &mut self,
+        target_x: f32,
+        target_y: f32,
+        target_scale: f32,
+        duration_ms: f32,
+    ) -> u64 {
         self.anim_gen = self.anim_gen.wrapping_add(1);
         self.anim = Some(CameraAnim {
             start_x: self.cam_x,
@@ -395,6 +403,7 @@ impl OrchestratorState {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_iso_plate(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -423,8 +432,16 @@ pub fn render_iso_plate(
         .child(
             div()
                 .relative()
-                .w(px(if custom_svg.is_some() { 44.0 * s } else { 40.0 * s }))
-                .h(px(if custom_svg.is_some() { 44.0 * s } else { 40.0 * s }))
+                .w(px(if custom_svg.is_some() {
+                    44.0 * s
+                } else {
+                    40.0 * s
+                }))
+                .h(px(if custom_svg.is_some() {
+                    44.0 * s
+                } else {
+                    40.0 * s
+                }))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -483,10 +500,11 @@ pub struct IsoGridCanvas {
 }
 
 impl RenderOnce for IsoGridCanvas {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let cam_x = self.cam_x;
         let cam_y = self.cam_y;
         let cam_scale = self.cam_scale;
+        let line_col = cx.theme().foreground.opacity(0.06);
 
         canvas(
             |_bounds, _win, _cx| {},
@@ -501,7 +519,6 @@ impl RenderOnce for IsoGridCanvas {
                 let off_x = cam_x.rem_euclid(tile_w);
                 let off_y = cam_y.rem_euclid(tile_h);
 
-                let line_col = hsla(0.0, 0.0, 1.0, 0.036);
                 let mut pb = PathBuilder::stroke(px(1.0));
 
                 let cols = (w / tile_w).ceil() as i32 + 4;

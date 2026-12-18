@@ -23,7 +23,10 @@ pub struct LoadProgress {
 
 impl LoadProgress {
     pub fn start() -> Self {
-        Self { shown: START, finished_at: None }
+        Self {
+            shown: START,
+            finished_at: None,
+        }
     }
 
     /// The bar's width as a fraction of the page.
@@ -35,7 +38,9 @@ impl LoadProgress {
     pub fn opacity(&self, now: Instant) -> f32 {
         match self.finished_at {
             None => 1.,
-            Some(at) => 1. - (now.saturating_duration_since(at).as_secs_f32() / FADE.as_secs_f32()).min(1.),
+            Some(at) => {
+                1. - (now.saturating_duration_since(at).as_secs_f32() / FADE.as_secs_f32()).min(1.)
+            }
         }
     }
 
@@ -74,7 +79,11 @@ mod tests {
         for _ in 0..30 {
             p.step(true, Some(0.6), now);
         }
-        assert!(p.fraction() > 0.59 && p.fraction() < 0.65, "{}", p.fraction());
+        assert!(
+            p.fraction() > 0.59 && p.fraction() < 0.65,
+            "{}",
+            p.fraction()
+        );
         // A lower estimate (a new subresource wave) never pulls the bar back.
         let before = p.fraction();
         p.step(true, Some(0.3), now);

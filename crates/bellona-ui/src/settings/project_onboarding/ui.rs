@@ -328,12 +328,8 @@ impl OnboardingView {
         let prov = self.suggest_provider(cx);
         let bin_override = self.suggest_agent_binary(cx);
         let label = self.suggest_agent_label(cx);
-        self.push_terminal_line(
-            format!("── Suggest Routing Rules ({label}) ──"),
-            cx,
-        );
-        self.suggest_status =
-            Some(format!("Generating suggestions via {label}...").into());
+        self.push_terminal_line(format!("── Suggest Routing Rules ({label}) ──"), cx);
+        self.suggest_status = Some(format!("Generating suggestions via {label}...").into());
         let connected = self.connected.clone();
         let domain_list: Vec<String> = self
             .domains
@@ -1551,22 +1547,40 @@ impl Render for OnboardingView {
                     .child(
                         v_flex()
                             .gap(px(2.0))
-                            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Project Onboarding"))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Scan domains, set routing rules & customize your units")),
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child("Project Onboarding"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(
+                                        "Scan domains, set routing rules & customize your units",
+                                    ),
+                            ),
                     )
-                    .child(
-                        h_flex()
-                            .flex_wrap()
-                            .gap(px(6.0))
-                            .children(OnboardingStep::all().iter().copied().map(|s| {
-                                let active = s == self.step;
-                                Self::ob_pill(("ob-step", s.index()), s.label(), active, None, cx.theme())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.step = s;
-                                        cx.notify();
-                                    }))
-                            })),
-                    ),
+                    .child(h_flex().flex_wrap().gap(px(6.0)).children(
+                        OnboardingStep::all().iter().copied().map(|s| {
+                            let active = s == self.step;
+                            Self::ob_pill(
+                                ("ob-step", s.index()),
+                                s.label(),
+                                active,
+                                None,
+                                cx.theme(),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.step = s;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                    )),
             )
             .child(
                 h_flex()
@@ -1609,7 +1623,11 @@ impl Render for OnboardingView {
                                             .border_1()
                                             .border_color(cx.theme().border)
                                             .text_xs()
-                                            .text_color(if idx == 0 { cx.theme().muted_foreground } else { cx.theme().foreground })
+                                            .text_color(if idx == 0 {
+                                                cx.theme().muted_foreground
+                                            } else {
+                                                cx.theme().foreground
+                                            })
                                             .child("Back")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if idx > 0 {
@@ -1639,7 +1657,11 @@ impl Render for OnboardingView {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(cx.theme().sidebar)
-                                            .child(if is_last { "Launch Project" } else { "Continue" })
+                                            .child(if is_last {
+                                                "Launch Project"
+                                            } else {
+                                                "Continue"
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 if is_last {
                                                     this.finish_and_launch(cx);

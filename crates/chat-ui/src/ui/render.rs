@@ -3,20 +3,23 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Selectable as _, Side, Sizable as _, TitleBar,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Side, Sizable as _,
+    TitleBar, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::chat_view::{ChatView, MODES, mode_label};
+use super::chat_view::{ChatView, ConfiguredEnvironment, MODES, mode_label};
 use super::entries::{format_cost, format_duration, markdown, render_todos};
 use super::markdown_entry::ComposerResize;
 use crate::actions::{
@@ -91,6 +94,50 @@ impl ChatView {
 
     fn render_title(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let changed = self.changed_files();
+        let changes_btn: AnyElement = if changed == 0 {
+            bellona_components::IconButton::new(
+                "toggle-changes",
+                Lucide::GitCompare,
+                format!("Changes ({})", cmd("⇧C")),
+            )
+            .icon_size(px(14.))
+            .selected(self.show_changes)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
+            .into_any_element()
+        } else {
+            Button::new("toggle-changes")
+                .ghost()
+                .xsmall()
+                .icon(Lucide::GitCompare)
+                .label(changed.to_string())
+                .selected(self.show_changes)
+                .cursor_pointer()
+                .tooltip(format!("Changes ({})", cmd("⇧C")))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
+                .into_any_element()
+        };
+
+        let right_controls = h_flex()
+            .items_center()
+            .gap_1()
+            .child(changes_btn)
+            .child(self.render_session_menu(cx))
+            .child(
+                Button::new("new-chat")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Plus)
+                    .label("New chat")
+                    .cursor_pointer()
+                    .tooltip(cmd("N"))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
+            );
+
+        if !self.title_bar {
+            return right_controls.into_any_element();
+        }
+
         h_flex()
             .w_full()
             .pr_2()
@@ -121,81 +168,144 @@ impl ChatView {
                     .child(self.title()),
             )
             .child(div().flex_1())
-            .child({
-                let changed = self.changed_files();
-                Button::new("toggle-changes")
-                    .ghost()
-                    .xsmall()
-                    .icon(Lucide::GitCompare)
-                    .when(changed > 0, |b| b.label(changed.to_string()))
-                    .selected(self.show_changes)
-                    .tooltip(format!("Changes ({})", cmd("⇧C")))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_changes(cx)))
-            })
-            .child(self.render_session_menu(cx))
-            .child(
-                Button::new("new-chat")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Plus)
-                    .label("New chat")
-                    .tooltip(cmd("N"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_chat(window, cx))),
-            )
+            .child(right_controls)
+            .into_any_element()
     }
 
     /// Local, an SSH host, or Cloud.
     fn render_environment_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
         let current = self.environment.clone();
-        let hosts = self.ssh_hosts.clone();
-        Button::new("environment")
-            .ghost()
-            .xsmall()
-            .icon(environment_icon(&current))
-            .label(current.label())
-            .dropdown_caret(true)
-            .tooltip("Where Claude Code runs")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu
-                    .min_w(px(240.))
-                    .max_h(px(480.))
-                    .scrollable(true)
-                    .check_side(Side::Right);
-                let pick = |env: Environment| {
-                    let w = weak.clone();
-                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                        let _ =
-                            w.update(cx, |this, cx| this.set_environment(env.clone(), window, cx));
-                    }
-                };
-                menu = menu.item(
-                    PopupMenuItem::new("Local — this computer")
-                        .icon(Lucide::Monitor)
-                        .checked(current == Environment::Local)
-                        .on_click(pick(Environment::Local)),
-                );
-                menu = menu.item(
-                    PopupMenuItem::new("Cloud — a claude.ai/code session")
-                        .icon(Lucide::Cloud)
-                        .checked(current == Environment::Cloud)
-                        .on_click(pick(Environment::Cloud)),
-                );
-                menu = menu.separator().label("SSH");
-                if hosts.is_empty() {
-                    menu =
-                        menu.item(PopupMenuItem::new("No hosts in ~/.ssh/config").disabled(true));
+        let items: Vec<ConfiguredEnvironment> =
+            if let Some(configured) = &self.configured_environments {
+                configured.clone()
+            } else {
+                let mut fallback = vec![
+                    ConfiguredEnvironment {
+                        label: "Local — this computer".into(),
+                        subtitle: None,
+                        environment: Environment::Local,
+                    },
+                    ConfiguredEnvironment {
+                        label: "Cloud — a claude.ai/code session".into(),
+                        subtitle: None,
+                        environment: Environment::Cloud,
+                    },
+                ];
+                for host in &self.ssh_hosts {
+                    fallback.push(ConfiguredEnvironment {
+                        label: host.clone(),
+                        subtitle: Some("SSH".into()),
+                        environment: Environment::Ssh { host: host.clone() },
+                    });
                 }
-                for host in &hosts {
-                    let env = Environment::Ssh { host: host.clone() };
-                    menu = menu.item(
-                        PopupMenuItem::new(host.clone())
-                            .icon(Lucide::Server)
-                            .checked(current == env)
-                            .on_click(pick(env)),
-                    );
+                fallback
+            };
+        let trigger_label = items
+            .iter()
+            .find(|item| item.environment == current)
+            .map(|item| item.label.clone())
+            .unwrap_or_else(|| current.label());
+
+        Popover::new("environment-popover")
+            .p(px(6.0))
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("environment")
+                    .ghost()
+                    .xsmall()
+                    .icon(environment_icon(&current))
+                    .label(trigger_label)
+                    .dropdown_caret(true)
+                    .cursor_pointer()
+                    .tooltip("Where agent runs"),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                if items.is_empty() {
+                    return div()
+                        .min_w(px(220.0))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .text_xs()
+                        .text_color(t.muted_foreground)
+                        .child("No environments configured")
+                        .into_any_element();
                 }
-                menu
+                v_flex()
+                    .min_w(px(240.0))
+                    .max_h(px(360.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0))
+                    .children(items.iter().enumerate().map(|(ix, item)| {
+                        let checked = item.environment == current;
+                        let env = item.environment.clone();
+                        let w = weak.clone();
+                        let st = pop_state.clone();
+                        let icon = environment_icon(&env);
+                        ListItem::new(("env-picker-item", ix))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .selected(checked)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
+                                let _ = w.update(cx, |this, cx| {
+                                    this.set_environment(env.clone(), window, cx);
+                                });
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .child(Icon::new(icon).size(px(13.0)).text_color(
+                                                if checked {
+                                                    t.foreground
+                                                } else {
+                                                    t.muted_foreground
+                                                },
+                                            ))
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(t.foreground)
+                                                            .child(item.label.clone()),
+                                                    )
+                                                    .when_some(
+                                                        item.subtitle.clone(),
+                                                        |col, sub| {
+                                                            col.child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(t.muted_foreground)
+                                                                    .child(sub),
+                                                            )
+                                                        },
+                                                    ),
+                                            ),
+                                    )
+                                    .when(checked, |row| {
+                                        row.child(
+                                            Icon::new(Lucide::Check)
+                                                .size_3()
+                                                .text_color(t.foreground),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element()
             })
             .into_any_element()
     }
@@ -303,10 +413,12 @@ impl ChatView {
         let focus = self.focus_handle(cx);
         let in_cloud = self.environment == Environment::Cloud;
         let recent = self.recent_projects.clone();
-        let hosts = self.ssh_hosts.clone();
         Button::new("session-menu")
             .ghost()
-            .xsmall()
+            .compact()
+            .with_size(gpui_kit::component::Size::Medium)
+            .rounded(ButtonRounded::Size(bellona_components::radius::PILL))
+            .cursor_pointer()
             .icon(Lucide::Ellipsis)
             .tooltip("Session")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
@@ -329,7 +441,7 @@ impl ChatView {
                             let _ = w.update(cx, |this, cx| this.new_chat(window, cx));
                         }),
                 );
-                let (weak, recent, hosts) = (weak.clone(), recent.clone(), hosts.clone());
+                let (weak, recent) = (weak.clone(), recent.clone());
                 menu.submenu_with_icon(
                     Some(Lucide::Box.into()),
                     "New session in",
@@ -362,28 +474,6 @@ impl ChatView {
                                     let _ = w.update(cx, |this, cx| this.pick_folder(window, cx));
                                 }),
                         );
-                        menu = menu.separator().label("Environments");
-                        let w = weak.clone();
-                        menu = menu.item(PopupMenuItem::new("Cloud").icon(Lucide::Cloud).on_click(
-                            move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| {
-                                    this.set_environment(Environment::Cloud, window, cx)
-                                });
-                            },
-                        ));
-                        for host in &hosts {
-                            let w = weak.clone();
-                            let env = Environment::Ssh { host: host.clone() };
-                            menu = menu.item(
-                                PopupMenuItem::new(format!("{host} (SSH)"))
-                                    .icon(Lucide::Server)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = w.update(cx, |this, cx| {
-                                            this.set_environment(env.clone(), window, cx)
-                                        });
-                                    }),
-                            );
-                        }
                         menu
                     },
                 )
@@ -1329,6 +1419,7 @@ impl ChatView {
             .label(mode_label(&mode))
             .text_color(mode_color)
             .dropdown_caret(true)
+            .cursor_pointer()
             .tooltip("Permission mode (⇧Tab)")
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let mut menu = menu;
@@ -1365,6 +1456,7 @@ impl ChatView {
             .icon(Lucide::Cpu)
             .label(model_label)
             .dropdown_caret(true)
+            .cursor_pointer()
             .tooltip("Model")
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                 let mut menu = menu.min_w(px(280.));
@@ -1406,6 +1498,7 @@ impl ChatView {
                         .unwrap_or_else(|| "Auto".into()),
                 )
                 .dropdown_caret(true)
+                .cursor_pointer()
                 .tooltip("Effort: how hard Claude thinks (restarts the session when idle)")
                 .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
                     let mut menu = menu;

@@ -1,4 +1,5 @@
 use browser_core::omnibox;
+use gpui_kit::component::Selectable as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -9,7 +10,6 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit::component::Selectable as _;
 
 use super::truncate;
 use crate::{
@@ -23,7 +23,11 @@ use crate::{
 };
 
 impl BrowserWindow {
-    pub(in crate::ui) fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(in crate::ui) fn render_toolbar(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let address_focused = self.address.focus_handle(cx).is_focused(window);
         let colors = IslandColors::get(cx);
         let tab = self.active_tab();
@@ -41,8 +45,12 @@ impl BrowserWindow {
             .take(12)
             .map(|e| (truncate(&e.label(), 48), e.url.clone()))
             .collect();
-        let recently_closed: Vec<String> =
-            state.closed_tabs.recent().take(8).map(|t| truncate(&t.label(), 48)).collect();
+        let recently_closed: Vec<String> = state
+            .closed_tabs
+            .recent()
+            .take(8)
+            .map(|t| truncate(&t.label(), 48))
+            .collect();
         // Drawn after everything else so it sits above the page (and the native web view).
         let suggestions = (!self.omnibox.suggestions.is_empty())
             .then(|| deferred(self.render_suggestions(cx)).with_priority(1));

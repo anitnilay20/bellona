@@ -38,15 +38,28 @@ pub struct Frame {
 }
 
 /// The columns of `line` a match or selection covers (inclusive), if any.
-fn columns_on(start: GridPoint, end: GridPoint, line: Line, last: usize, block: bool) -> Option<(usize, usize)> {
+fn columns_on(
+    start: GridPoint,
+    end: GridPoint,
+    line: Line,
+    last: usize,
+    block: bool,
+) -> Option<(usize, usize)> {
     if line < start.line || line > end.line {
         return None;
     }
     if block {
-        let (a, b) = (start.column.0.min(end.column.0), start.column.0.max(end.column.0));
+        let (a, b) = (
+            start.column.0.min(end.column.0),
+            start.column.0.max(end.column.0),
+        );
         return Some((a, b));
     }
-    let from = if line == start.line { start.column.0 } else { 0 };
+    let from = if line == start.line {
+        start.column.0
+    } else {
+        0
+    };
     let to = if line == end.line { end.column.0 } else { last };
     (from <= to).then_some((from, to))
 }
@@ -70,7 +83,10 @@ impl Element for TerminalElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let style = Style { size: Size::full(), ..Default::default() };
+        let style = Style {
+            size: Size::full(),
+            ..Default::default()
+        };
         (window.request_layout(style, [], cx), ())
     }
 
@@ -86,12 +102,25 @@ impl Element for TerminalElement {
         let settings = TerminalSettings::get(cx).clone();
         let font_size = px(settings.font_size);
         let regular = font(settings.font_family.clone());
-        let bold = Font { weight: FontWeight::BOLD, ..regular.clone() };
-        let italic = Font { style: FontStyle::Italic, ..regular.clone() };
-        let bold_italic = Font { weight: FontWeight::BOLD, style: FontStyle::Italic, ..regular.clone() };
+        let bold = Font {
+            weight: FontWeight::BOLD,
+            ..regular.clone()
+        };
+        let italic = Font {
+            style: FontStyle::Italic,
+            ..regular.clone()
+        };
+        let bold_italic = Font {
+            weight: FontWeight::BOLD,
+            style: FontStyle::Italic,
+            ..regular.clone()
+        };
         let text_system = window.text_system().clone();
         let font_id = text_system.resolve_font(&regular);
-        let cell_width = text_system.advance(font_id, font_size, 'm').map(|s| s.width).unwrap_or(font_size * 0.6);
+        let cell_width = text_system
+            .advance(font_id, font_size, 'm')
+            .map(|s| s.width)
+            .unwrap_or(font_size * 0.6);
         let line_height = (font_size * settings.line_height).round();
         let pad = px(PADDING);
         let columns = (((bounds.size.width - pad * 2.) / cell_width).floor() as u16).max(2);
@@ -103,8 +132,14 @@ impl Element for TerminalElement {
 
         // Size the grid to the space, and remember the layout for mouse positions.
         let matches: Vec<Match> = self.view.update(cx, |view, _| {
-            view.layout = Some(GridLayout { bounds, cell_width, line_height });
-            let Ok(session) = &view.session else { return Vec::new() };
+            view.layout = Some(GridLayout {
+                bounds,
+                cell_width,
+                line_height,
+            });
+            let Ok(session) = &view.session else {
+                return Vec::new();
+            };
             session.resize(GridSize {
                 columns,
                 rows,
@@ -116,8 +151,15 @@ impl Element for TerminalElement {
         });
 
         let view = self.view.read(cx);
-        let mut frame = Frame { rects: Vec::new(), lines: Vec::new(), cursor: None, line_height };
-        let Ok(session) = &view.session else { return frame };
+        let mut frame = Frame {
+            rects: Vec::new(),
+            lines: Vec::new(),
+            cursor: None,
+            line_height,
+        };
+        let Ok(session) = &view.session else {
+            return frame;
+        };
         let palette = view.palette;
         let current = view.search.current.clone();
         let scroll_px = view.scroll_px;
@@ -136,7 +178,11 @@ impl Element for TerminalElement {
         let default_bg = palette.background;
 
         // The row above the screen shows while scrolled part of a line into the history.
-        let first = if scroll_px > px(0.) && display_offset < history { -1 } else { 0 };
+        let first = if scroll_px > px(0.) && display_offset < history {
+            -1
+        } else {
+            0
+        };
         for row in first..(rows as i32).min(screen_lines) {
             let line = Line(row - display_offset);
             let y = origin.y + line_height * row as f32 + scroll_px;
@@ -148,17 +194,28 @@ impl Element for TerminalElement {
                 highlights.push((sel.start, sel.end, sel.is_block, selection_color));
             }
             for m in &matches {
-                let color = if current.as_ref() == Some(m) { current_match_color } else { match_color };
+                let color = if current.as_ref() == Some(m) {
+                    current_match_color
+                } else {
+                    match_color
+                };
                 highlights.push((*m.start(), *m.end(), false, color));
             }
 
             // Text segments: split at wide characters, which take two cells.
             let mut segments: Vec<(usize, String, Vec<TextRun>)> = Vec::new();
             let mut bg_run: Option<(usize, usize, Hsla)> = None;
-            let flush_bg = |run: Option<(usize, usize, Hsla)>, rects: &mut Vec<(Bounds<Pixels>, Hsla)>| {
+            let flush_bg = |run: Option<(usize, usize, Hsla)>,
+                            rects: &mut Vec<(Bounds<Pixels>, Hsla)>| {
                 if let Some((from, to, color)) = run {
                     let x = origin.x + cell_width * from as f32;
-                    rects.push((Bounds::new(point(x, y), size(cell_width * (to - from + 1) as f32, line_height)), color));
+                    rects.push((
+                        Bounds::new(
+                            point(x, y),
+                            size(cell_width * (to - from + 1) as f32, line_height),
+                        ),
+                        color,
+                    ));
                 }
             };
             let start_segment = |segments: &mut Vec<(usize, String, Vec<TextRun>)>, col: usize| {
@@ -192,8 +249,15 @@ impl Element for TerminalElement {
                 let is_cursor = point_here == cursor.point && cursor.shape != CursorShape::Hidden;
                 let mut fg = hsla(fg);
                 if is_cursor {
-                    let shape = if focused { cursor.shape } else { CursorShape::HollowBlock };
-                    let bounds = Bounds::new(point(origin.x + cell_width * col as f32, y), size(cell_width * width as f32, line_height));
+                    let shape = if focused {
+                        cursor.shape
+                    } else {
+                        CursorShape::HollowBlock
+                    };
+                    let bounds = Bounds::new(
+                        point(origin.x + cell_width * col as f32, y),
+                        size(cell_width * width as f32, line_height),
+                    );
                     frame.cursor = Some((bounds, hsla(palette.cursor), shape));
                     if focused && shape == CursorShape::Block {
                         fg = hsla(palette.background);
@@ -203,30 +267,55 @@ impl Element for TerminalElement {
                 if wide {
                     start_segment(&mut segments, col);
                 }
-                let font = match (cell.flags.contains(Flags::BOLD), cell.flags.contains(Flags::ITALIC)) {
+                let font = match (
+                    cell.flags.contains(Flags::BOLD),
+                    cell.flags.contains(Flags::ITALIC),
+                ) {
                     (true, true) => bold_italic.clone(),
                     (true, false) => bold.clone(),
                     (false, true) => italic.clone(),
                     (false, false) => regular.clone(),
                 };
-                let underline = cell.flags.intersects(Flags::ALL_UNDERLINES).then(|| UnderlineStyle {
-                    thickness: px(1.),
-                    color: Some(fg),
-                    wavy: cell.flags.contains(Flags::UNDERCURL),
-                });
+                let underline =
+                    cell.flags
+                        .intersects(Flags::ALL_UNDERLINES)
+                        .then(|| UnderlineStyle {
+                            thickness: px(1.),
+                            color: Some(fg),
+                            wavy: cell.flags.contains(Flags::UNDERCURL),
+                        });
                 let strikethrough =
-                    cell.flags.contains(Flags::STRIKEOUT).then(|| StrikethroughStyle { thickness: px(1.), color: Some(fg) });
-                let c = if cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) { ' ' } else { cell.c };
+                    cell.flags
+                        .contains(Flags::STRIKEOUT)
+                        .then(|| StrikethroughStyle {
+                            thickness: px(1.),
+                            color: Some(fg),
+                        });
+                let c = if cell.c == '\0' || cell.flags.contains(Flags::HIDDEN) {
+                    ' '
+                } else {
+                    cell.c
+                };
                 let (_, text, runs) = segments.last_mut().unwrap();
                 let len = c.len_utf8();
                 text.push(c);
                 match runs.last_mut() {
                     Some(run)
-                        if run.color == fg && run.font == font && run.underline == underline && run.strikethrough == strikethrough =>
+                        if run.color == fg
+                            && run.font == font
+                            && run.underline == underline
+                            && run.strikethrough == strikethrough =>
                     {
                         run.len += len
                     }
-                    _ => runs.push(TextRun { len, font, color: fg, background_color: None, underline, strikethrough }),
+                    _ => runs.push(TextRun {
+                        len,
+                        font,
+                        color: fg,
+                        background_color: None,
+                        underline,
+                        strikethrough,
+                    }),
                 }
                 if wide {
                     start_segment(&mut segments, col + 2);
@@ -236,7 +325,13 @@ impl Element for TerminalElement {
             for (start, end, block, color) in highlights {
                 if let Some((from, to)) = columns_on(start, end, line, last, block) {
                     let x = origin.x + cell_width * from as f32;
-                    frame.rects.push((Bounds::new(point(x, y), size(cell_width * (to - from + 1) as f32, line_height)), color));
+                    frame.rects.push((
+                        Bounds::new(
+                            point(x, y),
+                            size(cell_width * (to - from + 1) as f32, line_height),
+                        ),
+                        color,
+                    ));
                 }
             }
 
@@ -255,10 +350,18 @@ impl Element for TerminalElement {
                     keep -= run.len;
                     true
                 });
-                let wide_char = trimmed.chars().count() == 1 && text.chars().next().is_some_and(|c| c.len_utf8() > 1);
+                let wide_char = trimmed.chars().count() == 1
+                    && text.chars().next().is_some_and(|c| c.len_utf8() > 1);
                 let force = if wide_char { None } else { Some(cell_width) };
-                let shaped = text_system.shape_line(SharedString::from(trimmed.to_string()), font_size, &runs, force);
-                frame.lines.push((point(origin.x + cell_width * col as f32, y), shaped));
+                let shaped = text_system.shape_line(
+                    SharedString::from(trimmed.to_string()),
+                    font_size,
+                    &runs,
+                    force,
+                );
+                frame
+                    .lines
+                    .push((point(origin.x + cell_width * col as f32, y), shaped));
             }
         }
         frame
@@ -282,9 +385,15 @@ impl Element for TerminalElement {
             if let Some((rect, color, shape)) = frame.cursor {
                 match shape {
                     CursorShape::Block => window.paint_quad(fill(rect, color)),
-                    CursorShape::Beam => window.paint_quad(fill(Bounds::new(rect.origin, size(px(2.), rect.size.height)), color)),
+                    CursorShape::Beam => window.paint_quad(fill(
+                        Bounds::new(rect.origin, size(px(2.), rect.size.height)),
+                        color,
+                    )),
                     CursorShape::Underline => window.paint_quad(fill(
-                        Bounds::new(point(rect.left(), rect.bottom() - px(2.)), size(rect.size.width, px(2.))),
+                        Bounds::new(
+                            point(rect.left(), rect.bottom() - px(2.)),
+                            size(rect.size.width, px(2.)),
+                        ),
                         color,
                     )),
                     CursorShape::HollowBlock => hollow = Some((rect, color)),
@@ -292,13 +401,24 @@ impl Element for TerminalElement {
                 }
             }
             for (origin, line) in &frame.lines {
-                let _ = line.paint(*origin, frame.line_height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(
+                    *origin,
+                    frame.line_height,
+                    TextAlign::Left,
+                    None,
+                    window,
+                    cx,
+                );
             }
             if let Some((rect, color)) = hollow {
                 window.paint_quad(outline(rect, color, BorderStyle::Solid));
             }
         });
         let focus = self.view.read(cx).focus_handle.clone();
-        window.handle_input(&focus, ElementInputHandler::new(bounds, self.view.clone()), cx);
+        window.handle_input(
+            &focus,
+            ElementInputHandler::new(bounds, self.view.clone()),
+            cx,
+        );
     }
 }

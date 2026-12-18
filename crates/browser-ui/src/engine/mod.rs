@@ -143,7 +143,9 @@ pub fn create_webview(
             let passkeys = config.builtin_passkeys;
             move |request| {
                 let frame_url = request.uri().to_string();
-                if let Some(event) = parse_ipc(request.body(), &frame_url, passkeys.then_some(&token)) {
+                if let Some(event) =
+                    parse_ipc(request.body(), &frame_url, passkeys.then_some(&token))
+                {
                     send(event);
                 }
             }
@@ -152,7 +154,10 @@ pub fn create_webview(
             let send = send.clone();
             let dir = config.download_dir.clone();
             move |url, path| {
-                let dir = dir.read().map(|d| d.clone()).unwrap_or_else(|_| std::env::temp_dir());
+                let dir = dir
+                    .read()
+                    .map(|d| d.clone())
+                    .unwrap_or_else(|_| std::env::temp_dir());
                 let target = browser_core::downloads::target_path(&dir, &url, path);
                 *path = target.clone();
                 send(PageEvent::DownloadStarted(target));
@@ -222,34 +227,9 @@ pub fn settle_passkey(
             serde_json::json!({ "name": e.name, "message": e.message }),
         ),
     };
-    let js = format!(
-        "window.__gpuiPasskeys && window.__gpuiPasskeys.settle({id}, {ok}, {err});"
-    );
+    let js = format!("window.__gpuiPasskeys && window.__gpuiPasskeys.settle({id}, {ok}, {err});");
     if let Err(e) = webview.evaluate_script(&js) {
         eprintln!("failed to deliver passkey result: {e}");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{PageEvent, PasskeyMessage, PasskeyOp, parse_ipc};
-
-    #[::core::prelude::v1::test]
-    fn passkey_messages_need_the_token() {
-        let token = "secret".to_string();
-        let msg = r#"{"t":"webauthn","token":"secret","id":3,"op":"get","origin":"https://a.test","options":{}}"#;
-        assert!(matches!(
-            parse_ipc(msg, "https://a.test/", Some(&token)),
-            Some(PageEvent::Passkey(PasskeyMessage::Request { id: 3, op: PasskeyOp::Get, .. }))
-        ));
-        let forged = msg.replace("secret", "guess");
-        assert!(parse_ipc(&forged, "https://a.test/", Some(&token)).is_none());
-        // Passkeys disabled for this web view: never accepted.
-        assert!(parse_ipc(msg, "https://a.test/", None).is_none());
-        assert!(matches!(
-            parse_ipc(r#"{"t":"key","v":"KeyT"}"#, "", None),
-            Some(PageEvent::Shortcut(k)) if k == "KeyT"
-        ));
     }
 }
 
@@ -278,7 +258,6 @@ pub fn round_corners(webview: &wry::WebView, radius: f64) {
 #[cfg(not(target_os = "macos"))]
 pub fn round_corners(_webview: &wry::WebView, _radius: f64) {}
 
-
 /// WebKit's estimate of how much of the current load is done (0–1).
 #[cfg(target_os = "macos")]
 pub fn load_progress(webview: &wry::WebView) -> Option<f32> {
@@ -293,4 +272,31 @@ pub fn load_progress(webview: &wry::WebView) -> Option<f32> {
 #[cfg(not(target_os = "macos"))]
 pub fn load_progress(_webview: &wry::WebView) -> Option<f32> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PageEvent, PasskeyMessage, PasskeyOp, parse_ipc};
+
+    #[::core::prelude::v1::test]
+    fn passkey_messages_need_the_token() {
+        let token = "secret".to_string();
+        let msg = r#"{"t":"webauthn","token":"secret","id":3,"op":"get","origin":"https://a.test","options":{}}"#;
+        assert!(matches!(
+            parse_ipc(msg, "https://a.test/", Some(&token)),
+            Some(PageEvent::Passkey(PasskeyMessage::Request {
+                id: 3,
+                op: PasskeyOp::Get,
+                ..
+            }))
+        ));
+        let forged = msg.replace("secret", "guess");
+        assert!(parse_ipc(&forged, "https://a.test/", Some(&token)).is_none());
+        // Passkeys disabled for this web view: never accepted.
+        assert!(parse_ipc(msg, "https://a.test/", None).is_none());
+        assert!(matches!(
+            parse_ipc(r#"{"t":"key","v":"KeyT"}"#, "", None),
+            Some(PageEvent::Shortcut(k)) if k == "KeyT"
+        ));
+    }
 }

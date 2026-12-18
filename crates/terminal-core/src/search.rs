@@ -31,7 +31,11 @@ impl Search {
         }
         self.query = query.to_string();
         self.current = None;
-        self.regex = if query.is_empty() { None } else { RegexSearch::new(&escape(query)).ok() };
+        self.regex = if query.is_empty() {
+            None
+        } else {
+            RegexSearch::new(&escape(query)).ok()
+        };
         self.regex.is_some() || query.is_empty()
     }
 
@@ -51,16 +55,24 @@ impl Search {
             (None, Direction::Left) => viewport_end(term),
             (None, Direction::Right) => viewport_start(term),
         };
-        let side = if direction == Direction::Left { Side::Right } else { Side::Left };
+        let side = if direction == Direction::Left {
+            Side::Right
+        } else {
+            Side::Left
+        };
         self.current = term.search_next(regex, origin, direction, side, None);
         self.current.clone()
     }
 
     /// The matches on screen, top to bottom.
     pub fn visible_matches<T>(&mut self, term: &Term<T>) -> Vec<Match> {
-        let Some(regex) = self.regex.as_mut() else { return Vec::new() };
+        let Some(regex) = self.regex.as_mut() else {
+            return Vec::new();
+        };
         let (start, end) = (viewport_start(term), viewport_end(term));
-        RegexIter::new(start, end, Direction::Right, term, regex).take(MAX_VISIBLE).collect()
+        RegexIter::new(start, end, Direction::Right, term, regex)
+            .take(MAX_VISIBLE)
+            .collect()
     }
 }
 
@@ -112,12 +124,18 @@ mod tests {
         let second = search.find(&term, Direction::Left).unwrap();
         assert_eq!(second.start().line, Line(1));
         // Wraps back to the bottom one.
-        assert_eq!(search.find(&term, Direction::Left).unwrap().start().line, Line(3));
+        assert_eq!(
+            search.find(&term, Direction::Left).unwrap().start().line,
+            Line(3)
+        );
         // Regex characters are literal; smart case.
         assert!(search.set_query("A.B"));
         assert!(search.find(&term, Direction::Left).is_none());
         assert!(search.set_query("a.b"));
-        assert_eq!(*search.find(&term, Direction::Left).unwrap().start(), Point::new(Line(1), Column(7)));
+        assert_eq!(
+            *search.find(&term, Direction::Left).unwrap().start(),
+            Point::new(Line(1), Column(7))
+        );
         assert_eq!(search.visible_matches(&term).len(), 1);
     }
 

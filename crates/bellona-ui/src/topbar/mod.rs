@@ -4,22 +4,26 @@ use std::rc::Rc;
 
 use gpui_kit::{AnyElement, App as GpuiApp, ClickEvent, IntoElement, SharedString, Window};
 
+pub type TopBarClickCallback = Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>;
+
 #[derive(IntoElement)]
 pub struct TopBar {
     pub title: SharedString,
     /// Shown before the title: the project picker.
     pub project: Option<AnyElement>,
+    /// Route-specific right-side controls (Chat or Command Map controls).
+    pub extra_controls: Option<AnyElement>,
     pub fps: Option<u32>,
     pub sidebar_collapsed: bool,
     pub browser_open: bool,
     pub terminal_open: bool,
     pub browser_full_width: bool,
-    pub on_toggle_sidebar: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
-    pub on_toggle_browser: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
-    pub on_toggle_terminal: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
-    pub on_browser_full_width: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
-    pub on_setup: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
-    pub on_quit: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
+    pub on_toggle_sidebar: Option<TopBarClickCallback>,
+    pub on_toggle_browser: Option<TopBarClickCallback>,
+    pub on_toggle_terminal: Option<TopBarClickCallback>,
+    pub on_browser_full_width: Option<TopBarClickCallback>,
+    pub on_setup: Option<TopBarClickCallback>,
+    pub on_quit: Option<TopBarClickCallback>,
 }
 
 impl TopBar {
@@ -27,6 +31,7 @@ impl TopBar {
         Self {
             title: title.into(),
             project: None,
+            extra_controls: None,
             fps: None,
             sidebar_collapsed: false,
             browser_open: false,
@@ -43,6 +48,11 @@ impl TopBar {
 
     pub fn project(mut self, picker: impl IntoElement) -> Self {
         self.project = Some(picker.into_any_element());
+        self
+    }
+
+    pub fn extra_controls(mut self, controls: impl IntoElement) -> Self {
+        self.extra_controls = Some(controls.into_any_element());
         self
     }
 

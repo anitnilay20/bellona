@@ -55,6 +55,7 @@ impl Settings {
                 .collect(),
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Environments
             | SettingRoutes::Appearance => Vec::new(),
         }
     }
@@ -75,6 +76,7 @@ impl Settings {
             }
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Environments
             | SettingRoutes::Appearance => 0,
         }
     }
@@ -101,6 +103,7 @@ impl Settings {
             }
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Environments
             | SettingRoutes::Appearance => {}
         }
     }

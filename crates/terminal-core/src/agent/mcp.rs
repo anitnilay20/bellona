@@ -45,14 +45,26 @@ fn result(id: &Value, result: Value) -> Value {
 pub fn handle(body: &[u8], dispatch: &Dispatch) -> Option<Value> {
     let message: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
-        Err(err) => return Some(error(&Value::Null, PARSE_ERROR, format!("Invalid JSON: {err}"))),
+        Err(err) => {
+            return Some(error(
+                &Value::Null,
+                PARSE_ERROR,
+                format!("Invalid JSON: {err}"),
+            ));
+        }
     };
     if message.is_array() {
-        return Some(error(&Value::Null, INVALID_REQUEST, "Batches are not supported"));
+        return Some(error(
+            &Value::Null,
+            INVALID_REQUEST,
+            "Batches are not supported",
+        ));
     }
     let Some(method) = message.get("method").and_then(Value::as_str) else {
         // A response or garbage; nothing to answer.
-        return message.get("id").map(|id| error(id, INVALID_REQUEST, "Expected a request"));
+        return message
+            .get("id")
+            .map(|id| error(id, INVALID_REQUEST, "Expected a request"));
     };
     // Requests have an id; notifications (like notifications/initialized) do not.
     let id = message.get("id")?.clone();
@@ -60,8 +72,14 @@ pub fn handle(body: &[u8], dispatch: &Dispatch) -> Option<Value> {
 
     Some(match method {
         "initialize" => {
-            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
-            let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+            let asked = params
+                .get("protocolVersion")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let version = PROTOCOL_VERSIONS
+                .iter()
+                .find(|v| **v == asked)
+                .unwrap_or(&PROTOCOL_VERSIONS[0]);
             result(
                 &id,
                 json!({
@@ -131,7 +149,10 @@ mod tests {
 
     #[test]
     fn notifications_get_no_reply() {
-        assert_eq!(call(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })), None);
+        assert_eq!(
+            call(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })),
+            None
+        );
     }
 
     #[test]
@@ -141,7 +162,12 @@ mod tests {
         .unwrap();
         assert_eq!(reply["id"], "a");
         assert_eq!(reply["result"]["isError"], false);
-        assert!(reply["result"]["content"][0]["text"].as_str().unwrap().contains("RunCommand"));
+        assert!(
+            reply["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("RunCommand")
+        );
 
         let reply = call(json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call",
             "params": { "name": "run_command", "arguments": {} } }))

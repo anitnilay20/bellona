@@ -9,7 +9,10 @@ use std::{rc::Rc, time::SystemTime};
 use browser_core::adblock::{self, BlockerConfig};
 use gpui_kit::*;
 
-use crate::{engine::content_blocker::{self, CompiledList}, state::AppState};
+use crate::{
+    engine::content_blocker::{self, CompiledList},
+    state::AppState,
+};
 
 #[derive(Clone, Debug)]
 pub enum BlockerStatus {
@@ -102,18 +105,31 @@ pub fn refresh(cx: &mut App, force_download: bool) {
                     rules += set.rules;
                     identifiers.push(set.identifier.clone());
                 }
-                Err(err) => warnings.push(format!("{}: WebKit couldn't compile the rules ({err})", set.name)),
+                Err(err) => warnings.push(format!(
+                    "{}: WebKit couldn't compile the rules ({err})",
+                    set.name
+                )),
             }
         }
-        let _ = cx.update(|cx| {
+        cx.update(|cx| {
             let blocker = cx.global_mut::<Blocker>();
             if blocker.seq != seq {
                 return;
             }
             blocker.status = if lists.is_empty() {
-                BlockerStatus::Failed(warnings.first().cloned().unwrap_or_else(|| "no filter lists available".into()))
+                BlockerStatus::Failed(
+                    warnings
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| "no filter lists available".into()),
+                )
             } else {
-                BlockerStatus::Ready { rules, lists: prepared.lists, updated: prepared.updated, network_only }
+                BlockerStatus::Ready {
+                    rules,
+                    lists: prepared.lists,
+                    updated: prepared.updated,
+                    network_only,
+                }
             };
             for warning in &warnings {
                 eprintln!("content blocker: {warning}");
@@ -142,7 +158,8 @@ pub fn toggle_site(url: &str, cx: &mut App) -> Option<bool> {
     let mut allowed = false;
     AppState::update_settings(cx, |s| {
         let before = s.adblock_allowlist.len();
-        s.adblock_allowlist.retain(|d| *d != site && !site.ends_with(&format!(".{d}")));
+        s.adblock_allowlist
+            .retain(|d| *d != site && !site.ends_with(&format!(".{d}")));
         if s.adblock_allowlist.len() == before {
             s.adblock_allowlist.push(site.clone());
             s.adblock_allowlist.sort();

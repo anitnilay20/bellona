@@ -6,7 +6,8 @@ use std::sync::Arc;
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let mut socket_path: Option<PathBuf> = std::env::var_os("BELLONA_MCP_SOCKET").map(PathBuf::from);
+    let mut socket_path: Option<PathBuf> =
+        std::env::var_os("BELLONA_MCP_SOCKET").map(PathBuf::from);
     let mut standalone = false;
 
     while let Some(arg) = args.next() {

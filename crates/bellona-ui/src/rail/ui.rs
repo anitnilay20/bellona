@@ -85,8 +85,7 @@ impl RenderOnce for NavRail {
             .when_some(bottom_item, |col, item| {
                 let cb = on_select.clone();
                 let route = item.route;
-                let is_active =
-                    std::mem::discriminant(&active) == std::mem::discriminant(&route);
+                let is_active = std::mem::discriminant(&active) == std::mem::discriminant(&route);
                 col.child(
                     v_flex().items_center().child(
                         RailButton::new(item.id, render_rail_icon(item.icon))

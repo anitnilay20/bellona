@@ -17,7 +17,7 @@ pub struct ActionCard {
     icon_bg: Option<Hsla>,
     icon_fg: Option<Hsla>,
     button_primary: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<crate::ClickHandler>,
 }
 
 impl ActionCard {
@@ -52,7 +52,10 @@ impl ActionCard {
         self
     }
 
-    pub fn on_click(mut self, handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
         self.on_click = Some(Rc::new(handler));
         self
     }
@@ -66,7 +69,11 @@ impl RenderOnce for ActionCard {
         let border = t.border;
         let fg = t.foreground;
         let muted = t.muted_foreground;
-        let btn_bg = if self.button_primary { t.red } else { t.secondary };
+        let btn_bg = if self.button_primary {
+            t.red
+        } else {
+            t.secondary
+        };
 
         let mut badge = IconSquircle::new(self.icon);
         if let Some(bg) = self.icon_bg {

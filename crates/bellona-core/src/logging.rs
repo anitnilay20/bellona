@@ -35,12 +35,10 @@ pub fn log_dir() -> PathBuf {
 ///
 /// Safe to call multiple times; subsequent calls are no-ops.
 pub fn init(default_filter: &str) -> LogGuard {
-    let filter = EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| EnvFilter::new(default_filter));
+    let filter =
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_filter));
 
-    let stderr_layer = fmt::layer()
-        .with_writer(std::io::stderr)
-        .with_target(true);
+    let stderr_layer = fmt::layer().with_writer(std::io::stderr).with_target(true);
 
     let dir = log_dir();
     let (file_layer, file_guard) = match std::fs::create_dir_all(&dir) {

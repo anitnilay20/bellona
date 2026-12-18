@@ -161,7 +161,7 @@ pub fn init(options: Options, cx: &mut App) {
                 if let Ok(Ok(Some(paths))) = paths.await
                     && let Some(path) = paths.into_iter().next()
                 {
-                    let _ = cx.update(|cx| open_window(path, cx));
+                    cx.update(|cx| open_window(path, cx));
                 }
             })
             .detach();

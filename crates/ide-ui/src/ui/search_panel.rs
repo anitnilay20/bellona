@@ -35,10 +35,12 @@ enum Row {
     Match(usize),
 }
 
+pub(crate) type UnsavedLookup = Box<dyn Fn(&App) -> HashMap<PathBuf, String>>;
+
 pub struct SearchPanel {
     root: PathBuf,
     /// Open files' unsaved text, searched in place of the disk's.
-    unsaved: Box<dyn Fn(&App) -> HashMap<PathBuf, String>>,
+    unsaved: UnsavedLookup,
     input: Entity<InputState>,
     case_sensitive: bool,
     results: SearchResults,

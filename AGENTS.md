@@ -15,3 +15,6 @@
    - Define themes as `gpui-kit` JSON files under `crates/bellona-ui/themes/` (`bellona-dark.json` is the default) and apply via `crate::theme::apply_theme`.
 4. **Design Rules:**
    - Follow [DESIGN.md](DESIGN.md) for required tooltips on icon-only buttons, concentric squircle radii (`components::radius`), and zero mock data.
+5. **Dropdowns, Popups & Interactive Items:**
+   - For dropdowns and selection popups, use `gpui_kit::component::popover::Popover` with `gpui_kit::component::list::ListItem` rows (and `.overflow_y_scrollbar()` for scrollable lists).
+   - Every clickable item must have hover feedback and `.cursor_pointer()` (`ListItem` includes built-in hover styling—do not chain `.hover(...)` on `ListItem`, which panics under `gpui-fast`).

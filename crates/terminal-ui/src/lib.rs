@@ -40,7 +40,10 @@ use std::path::PathBuf;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-pub use ui::{Decision, PanelOptions, TerminalEvent, TerminalMode, TerminalPanel, TerminalPanelEvent, TerminalView};
+pub use ui::{
+    Decision, PanelOptions, TerminalEvent, TerminalMode, TerminalPanel, TerminalPanelEvent,
+    TerminalView,
+};
 
 /// Terminal settings, shared by every terminal in the app (a GPUI global). Change them
 /// with [`update_settings`]; open terminals pick changes up on their next frame.
@@ -70,7 +73,11 @@ pub struct TerminalSettings {
 impl Default for TerminalSettings {
     fn default() -> Self {
         Self {
-            font_family: if cfg!(target_os = "macos") { "Menlo".into() } else { "DejaVu Sans Mono".into() },
+            font_family: if cfg!(target_os = "macos") {
+                "Menlo".into()
+            } else {
+                "DejaVu Sans Mono".into()
+            },
             font_size: 13.,
             default_font_size: 13.,
             line_height: 1.3,
@@ -89,7 +96,8 @@ impl TerminalSettings {
     /// The current settings (the defaults before [`init`]).
     pub fn get(cx: &App) -> &Self {
         static DEFAULT: std::sync::OnceLock<TerminalSettings> = std::sync::OnceLock::new();
-        cx.try_global::<Self>().unwrap_or_else(|| DEFAULT.get_or_init(Self::default))
+        cx.try_global::<Self>()
+            .unwrap_or_else(|| DEFAULT.get_or_init(Self::default))
     }
 }
 
@@ -109,7 +117,12 @@ pub struct Options {
 
 impl Options {
     pub fn new(app_name: impl Into<SharedString>) -> Self {
-        Self { app_name: app_name.into(), settings: TerminalSettings::default(), key_bindings: true, menus: true }
+        Self {
+            app_name: app_name.into(),
+            settings: TerminalSettings::default(),
+            key_bindings: true,
+            menus: true,
+        }
     }
 
     pub fn settings(mut self, settings: TerminalSettings) -> Self {
@@ -144,14 +157,22 @@ pub fn init(options: Options, cx: &mut App) {
     }
     if options.menus {
         cx.set_global(MenuBar(options.app_name.clone()));
-        cx.set_menus(actions::menus_with(&options.app_name, &TerminalSettings::get(cx).agent));
+        cx.set_menus(actions::menus_with(
+            &options.app_name,
+            &TerminalSettings::get(cx).agent,
+        ));
     }
     if options.key_bindings || options.menus {
         cx.on_action(|_: &actions::Quit, cx| cx.quit());
         actions::handle_agent_actions(cx);
         // A new window starts in the home folder, like Terminal.app.
         cx.on_action(|_: &actions::NewWindow, cx| {
-            open_window(std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| "/".into()), cx)
+            open_window(
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| "/".into()),
+                cx,
+            )
         });
     }
 }
@@ -170,7 +191,10 @@ pub fn update_settings(cx: &mut App, f: impl FnOnce(&mut TerminalSettings)) {
     agent::sync(cx);
     // Keep the Agent menu's check marks current.
     if let Some(MenuBar(app_name)) = cx.try_global::<MenuBar>().cloned() {
-        cx.set_menus(actions::menus_with(&app_name, &TerminalSettings::get(cx).agent));
+        cx.set_menus(actions::menus_with(
+            &app_name,
+            &TerminalSettings::get(cx).agent,
+        ));
     }
     cx.refresh_windows();
 }

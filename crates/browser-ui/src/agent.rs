@@ -76,7 +76,11 @@ impl Agent {
 
     /// Live browser windows, most recently active first.
     pub fn windows(cx: &App) -> Vec<(AnyWindowHandle, Entity<BrowserWindow>)> {
-        Self::get(cx).windows.iter().filter_map(|(h, w)| Some((*h, w.upgrade()?))).collect()
+        Self::get(cx)
+            .windows
+            .iter()
+            .filter_map(|(h, w)| Some((*h, w.upgrade()?)))
+            .collect()
     }
 }
 
@@ -95,7 +99,12 @@ pub fn sync_with_settings(cx: &mut App) {
         cx.refresh_windows();
         return;
     }
-    let token = match agent.token.clone().map(Ok).unwrap_or_else(agent::load_or_create_token) {
+    let token = match agent
+        .token
+        .clone()
+        .map(Ok)
+        .unwrap_or_else(agent::load_or_create_token)
+    {
         Ok(token) => token,
         Err(err) => {
             agent.status = AgentStatus::Failed(format!("Could not create the access token: {err}"));
@@ -107,14 +116,19 @@ pub fn sync_with_settings(cx: &mut App) {
     let dispatch: Dispatch = std::sync::Arc::new(move |command| {
         let (reply, answer) = mpsc::channel();
         if let Err(err) = queue.unbounded_send(Job { command, reply }) {
-            let _ = err.into_inner().reply.send(ToolOutput::error("The browser is shutting down"));
+            let _ = err
+                .into_inner()
+                .reply
+                .send(ToolOutput::error("The browser is shutting down"));
         }
         answer
     });
     match Server::start(port, token.clone(), dispatch) {
         Ok(server) => {
             eprintln!("agent: MCP server listening on {}", server.url());
-            agent.status = AgentStatus::Running { port: server.port() };
+            agent.status = AgentStatus::Running {
+                port: server.port(),
+            };
             agent.server = Some(server);
         }
         Err(err) => {
@@ -139,7 +153,10 @@ pub fn dispatch(cx: &App) -> Option<Dispatch> {
     Some(std::sync::Arc::new(move |command| {
         let (reply, answer) = mpsc::channel();
         if let Err(err) = queue.unbounded_send(Job { command, reply }) {
-            let _ = err.into_inner().reply.send(ToolOutput::error("The browser is shutting down"));
+            let _ = err
+                .into_inner()
+                .reply
+                .send(ToolOutput::error("The browser is shutting down"));
         }
         answer
     }))
@@ -193,7 +210,9 @@ pub fn browser_focused(browser: EntityId, cx: &mut App) {
 
 pub fn load_started(tab: TabId, cx: &mut App) {
     if cx.has_global::<Agent>() {
-        cx.global_mut::<Agent>().load_started.insert(tab, Instant::now());
+        cx.global_mut::<Agent>()
+            .load_started
+            .insert(tab, Instant::now());
     }
 }
 
@@ -211,7 +230,10 @@ pub fn mark_activity(tab: TabId, cx: &mut App) {
 /// Whether an agent acted on `tab` within [`ACTIVITY_GLOW`].
 pub fn recently_active(tab: TabId, cx: &App) -> bool {
     cx.has_global::<Agent>()
-        && Agent::get(cx).activity.get(&tab).is_some_and(|at| at.elapsed() < ACTIVITY_GLOW)
+        && Agent::get(cx)
+            .activity
+            .get(&tab)
+            .is_some_and(|at| at.elapsed() < ACTIVITY_GLOW)
 }
 
 pub fn is_running(cx: &App) -> bool {

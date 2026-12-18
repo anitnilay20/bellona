@@ -63,7 +63,11 @@ mod tests {
     use super::*;
 
     fn tab(url: &str, index: usize) -> ClosedTab {
-        ClosedTab { url: url.into(), title: String::new(), index }
+        ClosedTab {
+            url: url.into(),
+            title: String::new(),
+            index,
+        }
     }
 
     #[test]

@@ -218,6 +218,23 @@ pub enum PermissionAnswer {
     /// Don't. The message goes to the model; `interrupt` also ends the turn.
     Deny { message: String, interrupt: bool },
 }
+/// The permission decision actually sent to the agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PermissionOutcome {
+    Allowed,
+    Denied,
+    Cancelled,
+}
+
+impl PermissionOutcome {
+    pub(super) fn selected(answer: &PermissionAnswer) -> Self {
+        match answer {
+            PermissionAnswer::Allow { .. } => Self::Allowed,
+            PermissionAnswer::Deny { .. } => Self::Denied,
+        }
+    }
+}
+
 /// A slash command an agent offers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SlashCommand {

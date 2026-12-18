@@ -857,26 +857,37 @@ fn mcp_servers(config: Option<&str>) -> Value {
 
 /// The option an answer picks.
 fn pick_option(options: &[Value], answer: &PermissionAnswer) -> Option<Value> {
-    let by_kind = |kind: &str| {
-        options
-            .iter()
-            .find(|o| o.get("kind").and_then(Value::as_str) == Some(kind))
-            .or_else(|| {
-                let prefix = kind.split('_').next().unwrap_or(kind);
-                options.iter().find(|o| {
-                    o.get("kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| k.starts_with(prefix))
-                })
-            })
-            .and_then(|o| o.get("optionId").cloned())
+    let (kind, requested_id) = match answer {
+        PermissionAnswer::Allow { remember, .. } if !remember.is_empty() => {
+            let id = remember
+                .iter()
+                .find_map(|r| r.get("acp_option")?.as_str())?;
+            ("allow_always", Some(id))
+        }
+        PermissionAnswer::Allow { .. } => ("allow_once", None),
+        PermissionAnswer::Deny { .. } => ("reject_once", None),
     };
-    match answer {
-        PermissionAnswer::Allow { remember, .. } => remember
-            .iter()
-            .find_map(|r| r.get("acp_option").cloned())
-            .or_else(|| by_kind("allow_once")),
-        PermissionAnswer::Deny { .. } => by_kind("reject_once"),
+    options.iter().find_map(|option| {
+        let id = option.get("optionId")?.as_str()?;
+        (option.get("kind")?.as_str()? == kind && requested_id.is_none_or(|wanted| wanted == id))
+            .then(|| Value::from(id))
+    })
+}
+
+fn permission_response(
+    options: &[Value],
+    answer: &PermissionAnswer,
+) -> (Value, super::PermissionOutcome) {
+    use super::PermissionOutcome;
+    match pick_option(options, answer) {
+        Some(id) => (
+            json!({"outcome": {"outcome": "selected", "optionId": id}}),
+            PermissionOutcome::selected(answer),
+        ),
+        None => (
+            json!({"outcome": {"outcome": "cancelled"}}),
+            PermissionOutcome::Cancelled,
+        ),
     }
 }
 
@@ -938,22 +949,27 @@ impl Agent for Acp {
     }
 
     fn answer(&self, request_id: &str, answer: &PermissionAnswer) -> Result<()> {
+        self.answer_with_outcome(request_id, answer).map(|_| ())
+    }
+
+    fn answer_with_outcome(
+        &self,
+        request_id: &str,
+        answer: &PermissionAnswer,
+    ) -> Result<super::PermissionOutcome> {
         let inner = &self.inner;
         let Some((id, options)) = inner.state.lock().permissions.remove(request_id) else {
             return Err(anyhow!("That question was already answered"));
         };
-        let outcome = match pick_option(&options, answer) {
-            Some(option) => json!({"outcome": {"outcome": "selected", "optionId": option}}),
-            None => json!({"outcome": {"outcome": "cancelled"}}),
-        };
-        inner.respond(&id, Ok(outcome));
+        let (response, outcome) = permission_response(&options, answer);
+        inner.write(&json!({"jsonrpc": "2.0", "id": id, "result": response}))?;
         if let PermissionAnswer::Deny {
             interrupt: true, ..
         } = answer
         {
             drop(self.interrupt());
         }
-        Ok(())
+        Ok(outcome)
     }
 
     fn set_permission_mode(&self, mode: &str) -> Reply {
@@ -1043,6 +1059,50 @@ mod tests {
             interrupt: false,
         };
         assert_eq!(pick_option(&options, &deny), Some(json!("r1")));
+
+        let persistent_only = vec![
+            json!({"optionId": "a2", "kind": "allow_always"}),
+            json!({"optionId": "r2", "kind": "reject_always"}),
+        ];
+        assert_eq!(pick_option(&persistent_only, &allow), None);
+        assert_eq!(pick_option(&persistent_only, &deny), None);
+        assert_eq!(pick_option(&persistent_only, &always), Some(json!("a2")));
+
+        // A remembered ID must still be an offered persistent approval.
+        for id in ["missing", "a1", "r1"] {
+            let stale = PermissionAnswer::Allow {
+                input: Value::Null,
+                remember: vec![json!({"acp_option": id})],
+            };
+            assert_eq!(pick_option(&options, &stale), None);
+        }
+    }
+
+    #[test]
+    fn unsupported_scope_cancels_the_request_in_the_protocol_and_transcript() {
+        use crate::{Entry, ToolState, Transcript, protocol::parse_line};
+        let options = [json!({"optionId":"always", "kind":"allow_always"})];
+        let answer = PermissionAnswer::Allow {
+            input: Value::Null,
+            remember: Vec::new(),
+        };
+        let (wire, outcome) = permission_response(&options, &answer);
+        assert_eq!(wire, json!({"outcome":{"outcome":"cancelled"}}));
+
+        let mut transcript = Transcript::new();
+        for event in include_str!("../../tests/fixtures/denied.jsonl")
+            .lines()
+            .filter_map(parse_line)
+        {
+            transcript.apply(event);
+        }
+        let request_id = transcript.pending()[0].request_id.clone();
+        transcript.record_permission_outcome(&request_id, outcome);
+        assert!(transcript.pending().is_empty());
+        let Entry::Tool(tool) = &transcript.entries()[0] else {
+            panic!("expected tool call")
+        };
+        assert_eq!(tool.state, ToolState::Interrupted);
     }
 
     #[test]

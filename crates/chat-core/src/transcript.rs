@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use serde_json::Value;
 
 use super::agent::event::{
-    AgentEvent, Block, Delta, Init, PermissionRequest, TurnResult, UserBlock,
+    AgentEvent, Block, Delta, Init, PermissionOutcome, PermissionRequest, TurnResult, UserBlock,
 };
 
 /// One item of the conversation.
@@ -292,16 +292,28 @@ impl Transcript {
 
     /// The user answered a permission request.
     pub fn answered(&mut self, request_id: &str, allowed: bool) {
+        self.record_permission_outcome(
+            request_id,
+            if allowed {
+                PermissionOutcome::Allowed
+            } else {
+                PermissionOutcome::Denied
+            },
+        );
+    }
+
+    /// Removes the pending question and records the decision the backend sent.
+    pub fn record_permission_outcome(&mut self, request_id: &str, outcome: PermissionOutcome) {
         let Some(ix) = self.pending.iter().position(|p| p.request_id == request_id) else {
             return;
         };
         let pending = self.pending.remove(ix);
         if let Some(id) = &pending.request.tool_use_id {
             self.update_tool(id, |t| {
-                t.state = if allowed {
-                    ToolState::Running
-                } else {
-                    ToolState::Denied
+                t.state = match outcome {
+                    PermissionOutcome::Allowed => ToolState::Running,
+                    PermissionOutcome::Denied => ToolState::Denied,
+                    PermissionOutcome::Cancelled => ToolState::Interrupted,
                 }
             });
         }

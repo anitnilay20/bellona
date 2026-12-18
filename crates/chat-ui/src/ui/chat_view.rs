@@ -1432,12 +1432,18 @@ impl ChatView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pending) = self.transcript.pending().first().cloned() else {
-            return;
-        };
-        let Some(process) = self.process.clone() else {
-            return;
-        };
+        self.answer_pending_request(allow, always, window, cx);
+    }
+
+    fn answer_pending_request(
+        &mut self,
+        allow: bool,
+        always: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<agent::PermissionOutcome> {
+        let pending = self.transcript.pending().first()?.clone();
+        let process = self.process.clone()?;
         let answer = if allow {
             PermissionAnswer::Allow {
                 input: pending.request.input.clone(),
@@ -1463,20 +1469,43 @@ impl ChatView {
                 interrupt: false,
             }
         };
-        if let Err(e) = process.answer(&pending.request_id, &answer) {
-            self.transcript
-                .push_notice(NoticeKind::Error, format!("Couldn't answer: {e}"));
-        }
-        self.transcript.answered(&pending.request_id, allow);
-        self.forget_question(&pending.request_id);
+        let outcome = self.send_permission_answer(process.as_ref(), &pending.request_id, &answer);
         self.sync_scroller(cx);
         cx.notify();
+        outcome
+    }
+
+    fn send_permission_answer(
+        &mut self,
+        process: &dyn Agent,
+        request_id: &str,
+        answer: &PermissionAnswer,
+    ) -> Option<agent::PermissionOutcome> {
+        match process.answer_with_outcome(request_id, answer) {
+            Ok(outcome) => {
+                self.transcript
+                    .record_permission_outcome(request_id, outcome);
+                if outcome == agent::PermissionOutcome::Cancelled {
+                    self.transcript.push_notice(NoticeKind::Warning, "The agent did not offer the selected permission scope. The request was cancelled.");
+                }
+                self.forget_question(request_id);
+                Some(outcome)
+            }
+            Err(e) => {
+                self.transcript
+                    .push_notice(NoticeKind::Error, format!("Couldn't answer: {e}"));
+                None
+            }
+        }
     }
 
     /// Approves a plan (ExitPlanMode), then switches the mode.
     pub fn approve_plan(&mut self, mode: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.answer_request(true, false, window, cx);
-        self.set_mode(mode, cx);
+        if self.answer_pending_request(true, false, window, cx)
+            == Some(agent::PermissionOutcome::Allowed)
+        {
+            self.set_mode(mode, cx);
+        }
     }
 
     /// Forgets the state of every question card.
@@ -1726,12 +1755,7 @@ impl ChatView {
             input,
             remember: Vec::new(),
         };
-        if let Err(e) = process.answer(&pending.request_id, &answer) {
-            self.transcript
-                .push_notice(NoticeKind::Error, format!("Couldn't answer: {e}"));
-        }
-        self.transcript.answered(&pending.request_id, true);
-        self.forget_question(&pending.request_id);
+        self.send_permission_answer(process.as_ref(), &pending.request_id, &answer);
         self.sync_scroller(cx);
         cx.notify();
     }

@@ -13,6 +13,7 @@ use std::time::Duration;
 use chat_ui::{ChatEvent, ChatOptions, ChatView};
 use gpui_kit::{BorrowAppContext, Context, Entity, Window};
 use ide_ui::{IdeEvent, IdeWorkspace, PanelOptions as IdePanelOptions};
+use orchestrator_ui::{OrchestratorEvent, OrchestratorView, PanelOptions as OrchestratorPanelOptions};
 use terminal_ui::{TerminalPanel, TerminalView};
 
 use bellona_core::settings::AgentConnection;
@@ -29,7 +30,7 @@ pub(crate) struct ParkedPanes {
     terminal: Option<Entity<TerminalPanel>>,
     log_tab: Option<Entity<TerminalView>>,
 }
-use crate::router::{Route, Router};
+use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::SettingsStore;
 
 impl App {
@@ -180,6 +181,37 @@ impl App {
         ide
     }
 
+    /// The 2.5D Command Map for the active project, created on first use.
+    pub(crate) fn ensure_orchestrator(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<OrchestratorView> {
+        if let Some(orch) = &self.orchestrator {
+            return orch.clone();
+        }
+        let (name, cwd) = self.active_project_meta(cx);
+        let orch = orchestrator_ui::panel(OrchestratorPanelOptions::new(name, cwd), cx);
+        cx.subscribe_in(&orch, window, |this, _, event: &OrchestratorEvent, window, cx| {
+            this.on_orchestrator_event(event, window, cx)
+        })
+        .detach();
+        cx.observe(&orch, |_, _, cx| cx.notify()).detach();
+        self.orchestrator = Some(orch.clone());
+        orch
+    }
+
+    fn active_project_meta(&self, cx: &gpui_kit::App) -> (String, Option<PathBuf>) {
+        let s = &cx.global::<SettingsStore>().settings;
+        if let Some(project) = s
+            .active_project
+            .and_then(|id| s.projects.iter().find(|p| p.id == id))
+        {
+            return (project.name.clone(), project.project_locations.first().cloned());
+        }
+        ("No Project".into(), None)
+    }
+
     /// The settings changed: when the active project's folder did, the chat starts over
     /// there and the IDE opens there next time it shows; when its agent did, the chat
     /// restarts with it.
@@ -188,6 +220,10 @@ impl App {
         let moved = self.pane_cwd.as_ref().is_some_and(|c| *c != cwd);
         if moved && let Some(old) = self.pane_cwd.replace(cwd.clone()) {
             self.switch_panes(old, cwd, window, cx);
+        }
+        if let Some(orch) = &self.orchestrator {
+            let (name, proj_cwd) = self.active_project_meta(cx);
+            orch.update(cx, |o, cx| o.set_project(name, proj_cwd.as_deref(), cx));
         }
         self.sync_chat_agent(moved, window, cx);
         cx.notify();
@@ -275,6 +311,36 @@ impl App {
                 cx.notify();
             }
             IdeEvent::ActiveFileChanged(_) | IdeEvent::Saved(_) => cx.notify(),
+        }
+    }
+
+    fn on_orchestrator_event(
+        &mut self,
+        event: &OrchestratorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            OrchestratorEvent::OpenDomainChat { .. } => {
+                cx.update_global::<Router, _>(|router, _| {
+                    router.push(Route::Chats);
+                });
+                let _ = self.ensure_chat(window, cx);
+                cx.notify();
+            }
+            OrchestratorEvent::OpenIde => {
+                cx.update_global::<Router, _>(|router, _| {
+                    router.push(Route::Ide);
+                });
+                let _ = self.ensure_ide(window, cx);
+                cx.notify();
+            }
+            OrchestratorEvent::OpenProjectOnboarding => {
+                cx.update_global::<Router, _>(|router, _| {
+                    router.push(Route::Settings(SettingRoutes::ProjectOnboarding));
+                });
+                cx.notify();
+            }
         }
     }
 

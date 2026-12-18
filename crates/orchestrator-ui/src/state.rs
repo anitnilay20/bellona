@@ -1,20 +1,18 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bellona_core::DiscoveredDomain;
+use bellona_components::radius;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
-
-use crate::components::{colors, radius};
+use orchestrator_core::{ProjectSnapshot, ROOT_X, ROOT_Y, WORLD_H, WORLD_W, cluster_coords};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HoveredUnit {
     Orchestrator,
     Coordinator(usize),
-    Worker(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -50,28 +48,6 @@ impl UnitAvatar {
             UnitAvatar::Bot => IconName::Bot,
         }
     }
-
-    pub fn next(self) -> Self {
-        match self {
-            UnitAvatar::Crown => UnitAvatar::Sword,
-            UnitAvatar::Sword => UnitAvatar::Shield,
-            UnitAvatar::Shield => UnitAvatar::Zap,
-            UnitAvatar::Zap => UnitAvatar::Terminal,
-            UnitAvatar::Terminal => UnitAvatar::Bot,
-            UnitAvatar::Bot => UnitAvatar::Crown,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            UnitAvatar::Crown => "Orchestrator",
-            UnitAvatar::Sword => "Builder",
-            UnitAvatar::Shield => "Guardian",
-            UnitAvatar::Zap => "Scout",
-            UnitAvatar::Terminal => "Runner",
-            UnitAvatar::Bot => "Worker",
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -82,7 +58,7 @@ pub struct CoordinatorCluster {
     pub y: f32,
     pub accent: Rgba,
     pub avatar: UnitAvatar,
-    pub worker_indices: Vec<usize>,
+    pub paths: Vec<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -127,12 +103,10 @@ impl PlateSprites {
     }
 }
 
-/// Evaluates signed distance to an isometric squircle (rotated 2:1 diamond with smooth rounded corners).
 #[inline]
 fn iso_squircle_sdf(px: f32, py: f32, cx: f32, cy: f32, rx: f32, ry: f32, corner: f32) -> f32 {
     let dx = (px - cx).abs() / (rx - corner);
     let dy = (py - cy).abs() / (ry - corner);
-    // L1 diamond distance with smooth quadratic corner rounding
     let d = (dx + dy - 1.0) * (rx.min(ry) * 0.7);
     d - corner * 0.55
 }
@@ -148,6 +122,7 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
     let corner = 16.0_f32;
 
     let mut img = RgbaImage::new(w, h);
+
     for y in 0..h {
         for x in 0..w {
             let fx = x as f32 + 0.5;
@@ -155,9 +130,9 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
 
             let d_top = iso_squircle_sdf(fx, fy, cx, cy, rx, ry, corner);
             let d_bot = iso_squircle_sdf(fx, fy, cx, cy + thick, rx, ry, corner);
-            let d_sh = iso_squircle_sdf(fx, fy, cx, cy + thick + 12.0, rx + 8.0, ry + 5.0, corner);
+            let d_sh =
+                iso_squircle_sdf(fx, fy, cx, cy + thick + 12.0, rx + 8.0, ry + 5.0, corner);
 
-            // Soft ground shadow
             let mut r = 0.0_f32;
             let mut g = 0.0_f32;
             let mut b = 0.0_f32;
@@ -168,7 +143,6 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
                 a = sh_cov * 0.44;
             }
 
-            // Extruded 3D bevel slab (darker left, medium right)
             let cov_bot = (1.0 - (d_bot + 0.5).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             if cov_bot > 0.0 {
                 let side_lum = if fx < cx { 0.068 } else { 0.105 };
@@ -178,7 +152,6 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
                 a = a.max(cov_bot);
             }
 
-            // Top brushed-graphite squircle face
             let cov_top = (1.0 - (d_top + 0.5).clamp(0.0, 1.0)).clamp(0.0, 1.0);
             if cov_top > 0.0 {
                 let tr = top_lum * 0.95;
@@ -191,13 +164,10 @@ fn bake_iso_squircle_sprite(top_lum: f32, alpha_mul: f32) -> RenderImage {
             }
 
             let final_a = (a * alpha_mul * 255.0).clamp(0.0, 255.0) as u8;
-            // GPUI RenderImage expects premultiplied BGRA in Frame::new(RgbaImage) -> RenderImage::new converts RGBA->BGRA?
-            // Note: Frame::new takes RGBA, and RenderImage stores BGRA; let's write RGBA and swap R/B!
             let premul = final_a as f32 / 255.0;
             let pr = (r * 255.0 * premul).clamp(0.0, 255.0) as u8;
             let pg = (g * 255.0 * premul).clamp(0.0, 255.0) as u8;
             let pb = (b * 255.0 * premul).clamp(0.0, 255.0) as u8;
-            // GPUI RenderImage stores BGRA channels in the underlying buffer:
             img.put_pixel(x, y, image::Rgba([pb, pg, pr, final_a]));
         }
     }
@@ -228,19 +198,46 @@ pub struct OrchestratorState {
     pub sprites: PlateSprites,
 }
 
-pub const WORLD_W: f32 = 1360.0;
-pub const WORLD_H: f32 = 820.0;
-
 impl OrchestratorState {
-    pub fn new() -> Self {
-        Self::from_domains(&[])
-    }
+    pub fn from_snapshot(snap: &ProjectSnapshot) -> Self {
+        let accents = [
+            rgb(0x4ade80),
+            rgb(0x60a5fa),
+            rgb(0xfbbf24),
+            rgb(0xf87171),
+        ];
+        let avatars = [
+            UnitAvatar::Shield,
+            UnitAvatar::Sword,
+            UnitAvatar::Zap,
+            UnitAvatar::Terminal,
+            UnitAvatar::Bot,
+        ];
+        let clusters = snap
+            .coordinators
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                let count_badge = if c.paths.len() == 1 {
+                    "1 path".into()
+                } else {
+                    format!("{} paths", c.paths.len()).into()
+                };
+                CoordinatorCluster {
+                    name: c.name.clone().into(),
+                    count_badge,
+                    x: c.x,
+                    y: c.y,
+                    accent: accents[i % accents.len()],
+                    avatar: avatars[i % avatars.len()],
+                    paths: c.paths.clone(),
+                }
+            })
+            .collect();
 
-    pub fn from_domains(domains: &[DiscoveredDomain]) -> Self {
-        let clusters = Self::layout_clusters(domains);
         Self {
-            root_x: 680.0,
-            root_y: 440.0,
+            root_x: ROOT_X,
+            root_y: ROOT_Y,
             root_avatar: UnitAvatar::Crown,
             clusters,
             expanded_cluster: None,
@@ -262,64 +259,6 @@ impl OrchestratorState {
         }
     }
 
-    fn cluster_coords(idx: usize, total: usize) -> (f32, f32) {
-        let center_x = 680.0_f32;
-        let center_y = 440.0_f32;
-        // Arrange Coordinators in concentric radial orbits around the centered Orchestrator.
-        let mut ring = 0usize;
-        let mut start = 0usize;
-        loop {
-            let cap = 8 + ring * 8;
-            if idx < start + cap {
-                let in_ring = idx - start;
-                let count_in_ring = (total - start).min(cap).max(1);
-                let angle = (in_ring as f32 / count_in_ring as f32) * std::f32::consts::TAU
-                    - std::f32::consts::FRAC_PI_2
-                    + (ring as f32) * 0.22;
-                let base_r = 250.0 + (ring as f32) * 185.0;
-                let x = center_x + angle.cos() * base_r * 1.28;
-                let y = center_y + angle.sin() * base_r * 0.86;
-                return (x, y);
-            }
-            start += cap;
-            ring += 1;
-        }
-    }
-
-    fn layout_clusters(domains: &[DiscoveredDomain]) -> Vec<CoordinatorCluster> {
-        let accents = [
-            colors::signal_green(),
-            rgb(0x60a5fa),
-            colors::signal_amber(),
-            colors::signal_crimson_fg(),
-        ];
-        let avatars = [
-            UnitAvatar::Shield,
-            UnitAvatar::Sword,
-            UnitAvatar::Zap,
-            UnitAvatar::Terminal,
-            UnitAvatar::Bot,
-        ];
-        let total = domains.len();
-        domains
-            .iter()
-            .enumerate()
-            .map(|(i, d)| {
-                let (x, y) = Self::cluster_coords(i, total);
-                CoordinatorCluster {
-                    name: d.name.clone().into(),
-                    count_badge: "0".into(),
-                    x,
-                    y,
-                    accent: accents[i % accents.len()],
-                    avatar: avatars[i % avatars.len()],
-                    worker_indices: Vec::new(),
-                }
-            })
-            .collect()
-    }
-
-    /// Returns `true` if a high-rate 120fps transition is currently active.
     pub fn is_transitioning(&self) -> bool {
         if self.anim.is_some() {
             return true;
@@ -336,7 +275,6 @@ impl OrchestratorState {
         self.zoom_label = format!("{}%", (self.cam_scale * 100.0).round() as i32).into();
     }
 
-    /// Advances ambient edge pulses, smooth fan-out reveal, and hover lift smoothly.
     pub fn tick_ambient(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.05);
@@ -371,14 +309,12 @@ impl OrchestratorState {
         self.anim = None;
     }
 
-    /// Advances the active ease-out camera animation. Returns `true` if still animating.
     pub fn tick_anim(&mut self) -> bool {
         let Some(a) = self.anim else {
             return false;
         };
         let elapsed = a.started_at.elapsed().as_secs_f32() * 1000.0;
         let t = (elapsed / a.duration_ms).clamp(0.0, 1.0);
-        // Cubic ease-out: fast responsive start, silky smooth deceleration
         let ease = 1.0 - (1.0 - t).powi(3);
         self.cam_x = a.start_x + (a.target_x - a.start_x) * ease;
         self.cam_y = a.start_y + (a.target_y - a.start_y) * ease;
@@ -393,11 +329,11 @@ impl OrchestratorState {
     }
 
     pub fn auto_align(&mut self) -> u64 {
-        self.root_x = 680.0;
-        self.root_y = 440.0;
+        self.root_x = ROOT_X;
+        self.root_y = ROOT_Y;
         let total = self.clusters.len();
         for (i, c) in self.clusters.iter_mut().enumerate() {
-            let (x, y) = Self::cluster_coords(i, total);
+            let (x, y) = cluster_coords(i, total);
             c.x = x;
             c.y = y;
         }
@@ -406,7 +342,10 @@ impl OrchestratorState {
     }
 
     pub fn reset_camera(&mut self) -> u64 {
-        self.start_anim(100.0, 40.0, 0.72, 260.0)
+        let target_scale = 0.72_f32;
+        let tx = (self.canvas_w * 0.5) - self.root_x * target_scale;
+        let ty = (self.canvas_h * 0.5) - self.root_y * target_scale;
+        self.start_anim(tx, ty, target_scale, 260.0)
     }
 
     pub fn semantic_zoom_to(&mut self, idx: usize) -> u64 {
@@ -419,7 +358,7 @@ impl OrchestratorState {
         if let Some(c) = self.clusters.get(idx) {
             let target_scale = 0.96;
             let tx = (self.canvas_w * 0.5) - c.x * target_scale;
-            let ty = (self.canvas_h * 0.20) - c.y * target_scale;
+            let ty = (self.canvas_h * 0.42) - c.y * target_scale;
             self.start_anim(tx, ty, target_scale, 280.0)
         } else {
             self.anim_gen
@@ -431,7 +370,7 @@ impl OrchestratorState {
         let base_x = self.anim.map_or(self.cam_x, |a| a.target_x);
         let base_y = self.anim.map_or(self.cam_y, |a| a.target_y);
 
-        let new_scale = (base_scale + delta).clamp(0.55, 1.9);
+        let new_scale = (base_scale + delta).clamp(0.45, 1.9);
         let cx = self.canvas_w * 0.5;
         let cy = self.canvas_h * 0.5;
         let world_cx = (cx - base_x) / base_scale;
@@ -454,128 +393,8 @@ impl OrchestratorState {
             && sy >= -margin
             && sy <= self.canvas_h + margin
     }
-
-    pub fn worker_world_positions(&self, cmd_idx: usize) -> Vec<(usize, f32, f32)> {
-        let Some(c) = self.clusters.get(cmd_idx) else {
-            return Vec::new();
-        };
-        let count = c.worker_indices.len();
-        let ease = 1.0 - (1.0 - self.expand_progress).powi(3);
-        let cols = if count <= 6 { count.max(1) } else { 6 };
-        let spacing_x = 122.0 * ease;
-        let spacing_y = 86.0 * ease;
-        c.worker_indices
-            .iter()
-            .enumerate()
-            .map(|(i, &w_idx)| {
-                let row = i / cols;
-                let col = i % cols;
-                let row_items = if (row + 1) * cols <= count {
-                    cols
-                } else {
-                    count - row * cols
-                };
-                let row_start_x = c.x - ((row_items.saturating_sub(1)) as f32 * spacing_x) * 0.5;
-                let stagger = if row % 2 == 1 { 26.0 * ease } else { 0.0 };
-                (
-                    w_idx,
-                    row_start_x + (col as f32) * spacing_x + stagger,
-                    c.y + (110.0 + (row as f32) * spacing_y) * ease,
-                )
-            })
-            .collect()
-    }
 }
 
-/// Helper to build a rounded-corner isometric diamond path (smooth squircle corners).
-fn build_rounded_diamond(cx: f32, cy: f32, rx: f32, ry: f32, corner_ratio: f32) -> PathBuilder {
-    let t = corner_ratio.clamp(0.05, 0.25);
-    let top = (cx, cy - ry);
-    let right = (cx + rx, cy);
-    let bottom = (cx, cy + ry);
-    let left = (cx - rx, cy);
-
-    let lerp = |a: (f32, f32), b: (f32, f32), k: f32| -> Point<Pixels> {
-        point(px(a.0 + (b.0 - a.0) * k), px(a.1 + (b.1 - a.1) * k))
-    };
-
-    let mut pb = PathBuilder::fill();
-    pb.move_to(lerp(left, top, 1.0 - t));
-    pb.curve_to(lerp(top, right, t), point(px(top.0), px(top.1)));
-    pb.line_to(lerp(top, right, 1.0 - t));
-    pb.curve_to(lerp(right, bottom, t), point(px(right.0), px(right.1)));
-    pb.line_to(lerp(right, bottom, 1.0 - t));
-    pb.curve_to(lerp(bottom, left, t), point(px(bottom.0), px(bottom.1)));
-    pb.line_to(lerp(bottom, left, 1.0 - t));
-    pb.curve_to(lerp(left, top, t), point(px(left.0), px(left.1)));
-    pb.close();
-    pb
-}
-
-/// Paints a true 2.5D Isometric Squircle Plate (soft ground shadow + 3D extruded bevels + matte top face, zero outer stroke).
-pub fn paint_iso_diamond(
-    window: &mut Window,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    thickness: f32,
-    _accent: Rgba,
-    selected: bool,
-    dimmed: bool,
-) {
-    let alpha_mul = if dimmed { 0.30 } else { 1.0 };
-    let r_corner = 0.14_f32;
-
-    // 1. Soft multi-layered isometric ground shadow underneath
-    let sh_off = thickness + 8.0;
-    if let Ok(p) = build_rounded_diamond(cx, cy + sh_off, rx + 4.0, ry + 2.5, r_corner).build() {
-        window.paint_path(p, hsla(0.0, 0.0, 0.0, 0.34 * alpha_mul));
-    }
-    if let Ok(p) = build_rounded_diamond(cx, cy + sh_off + 3.0, rx + 8.0, ry + 5.0, r_corner).build() {
-        window.paint_path(p, hsla(0.0, 0.0, 0.0, 0.16 * alpha_mul));
-    }
-
-    // 2. 3D Extruded Bevel Slab (bottom squircle + left/right side walls)
-    if let Ok(p) = build_rounded_diamond(cx, cy + thickness, rx, ry, r_corner).build() {
-        window.paint_path(p, hsla(0.67, 0.10, 0.065, alpha_mul));
-    }
-    let mut left_wall = PathBuilder::fill();
-    left_wall.add_polygon(
-        &[
-            point(px(cx - rx * (1.0 - r_corner * 0.5)), px(cy + ry * r_corner * 0.5)),
-            point(px(cx), px(cy + ry)),
-            point(px(cx), px(cy + ry + thickness)),
-            point(px(cx - rx * (1.0 - r_corner * 0.5)), px(cy + ry * r_corner * 0.5 + thickness)),
-        ],
-        true,
-    );
-    if let Ok(p) = left_wall.build() {
-        window.paint_path(p, hsla(0.67, 0.10, 0.07, alpha_mul));
-    }
-    let mut right_wall = PathBuilder::fill();
-    right_wall.add_polygon(
-        &[
-            point(px(cx), px(cy + ry)),
-            point(px(cx + rx * (1.0 - r_corner * 0.5)), px(cy + ry * r_corner * 0.5)),
-            point(px(cx + rx * (1.0 - r_corner * 0.5)), px(cy + ry * r_corner * 0.5 + thickness)),
-            point(px(cx), px(cy + ry + thickness)),
-        ],
-        true,
-    );
-    if let Ok(p) = right_wall.build() {
-        window.paint_path(p, hsla(0.67, 0.10, 0.105, alpha_mul));
-    }
-
-    // 3. Top brushed-graphite squircle face (no harsh outline!)
-    if let Ok(p) = build_rounded_diamond(cx, cy, rx, ry, r_corner).build() {
-        let lum = if selected { 0.16 } else { 0.13 };
-        window.paint_path(p, hsla(0.67, 0.10, lum, alpha_mul));
-    }
-}
-
-/// Renders an interactive overlay plate with the unit figure standing on top of the 2.5D diamond
-/// platform and a compact pill label below.
 pub fn render_iso_plate(
     id: impl Into<ElementId>,
     title: impl Into<SharedString>,
@@ -601,7 +420,6 @@ pub fn render_iso_plate(
         .gap(px(5.0))
         .cursor_pointer()
         .when(dimmed, |this| this.opacity(0.30))
-        // Standing unit figure (with ground shadow; larger when pure SVG without diamond)
         .child(
             div()
                 .relative()
@@ -631,7 +449,6 @@ pub fn render_iso_plate(
                         .into_any_element(),
                 }),
         )
-        // Clean compact pill label below diamond
         .child(
             h_flex()
                 .gap(px(5.0))
@@ -646,7 +463,7 @@ pub fn render_iso_plate(
                     div()
                         .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(colors::text_primary())
+                        .text_color(rgb(0xf4f4f5))
                         .child(title.into()),
                 )
                 .child(
@@ -658,7 +475,6 @@ pub fn render_iso_plate(
         )
 }
 
-/// Isometric diamond terrain grid painted across the Orchestrator island.
 #[derive(IntoElement)]
 pub struct IsoGridCanvas {
     pub cam_x: f32,
@@ -688,7 +504,6 @@ impl RenderOnce for IsoGridCanvas {
                 let line_col = hsla(0.0, 0.0, 1.0, 0.036);
                 let mut pb = PathBuilder::stroke(px(1.0));
 
-                // Isometric diagonal lines (top-left -> bottom-right and top-right -> bottom-left)
                 let cols = (w / tile_w).ceil() as i32 + 4;
                 let rows = (h / tile_h).ceil() as i32 + 4;
                 let span = cols + rows;
@@ -717,33 +532,30 @@ impl RenderOnce for IsoGridCanvas {
     }
 }
 
-/// Renders the tactical Minimap in the bottom-left corner of the Orchestrator canvas.
 pub fn render_minimap(orch: &OrchestratorState) -> impl IntoElement {
     let map_w = 178.0_f32;
     let map_h = 112.0_f32;
-    let world_w = WORLD_W;
-    let world_h = WORLD_H;
 
-    let dict_x = (orch.root_x / world_w).clamp(0.05, 0.95) * map_w;
-    let dict_y = (orch.root_y / world_h).clamp(0.08, 0.92) * map_h;
+    let dict_x = (orch.root_x / WORLD_W).clamp(0.05, 0.95) * map_w;
+    let dict_y = (orch.root_y / WORLD_H).clamp(0.08, 0.92) * map_h;
 
     let vis_w_world = orch.canvas_w / orch.cam_scale;
     let vis_h_world = orch.canvas_h / orch.cam_scale;
     let vis_x_world = -orch.cam_x / orch.cam_scale;
     let vis_y_world = -orch.cam_y / orch.cam_scale;
 
-    let vp_x = ((vis_x_world / world_w) * map_w).clamp(2.0, (map_w - 18.0).max(2.0));
-    let vp_y = ((vis_y_world / world_h) * map_h).clamp(2.0, (map_h - 16.0).max(2.0));
-    let vp_w = ((vis_w_world / world_w) * map_w).clamp(16.0, (map_w - vp_x - 2.0).max(16.0));
-    let vp_h = ((vis_h_world / world_h) * map_h).clamp(14.0, (map_h - vp_y - 2.0).max(14.0));
+    let vp_x = ((vis_x_world / WORLD_W) * map_w).clamp(2.0, (map_w - 18.0).max(2.0));
+    let vp_y = ((vis_y_world / WORLD_H) * map_h).clamp(2.0, (map_h - 16.0).max(2.0));
+    let vp_w = ((vis_w_world / WORLD_W) * map_w).clamp(16.0, (map_w - vp_x - 2.0).max(16.0));
+    let vp_h = ((vis_h_world / WORLD_H) * map_h).clamp(14.0, (map_h - vp_y - 2.0).max(14.0));
 
     let cluster_dots: Vec<(f32, f32, Rgba)> = orch
         .clusters
         .iter()
         .map(|c| {
             (
-                (c.x / world_w).clamp(0.05, 0.95) * map_w,
-                (c.y / world_h).clamp(0.08, 0.92) * map_h,
+                (c.x / WORLD_W).clamp(0.05, 0.95) * map_w,
+                (c.y / WORLD_H).clamp(0.08, 0.92) * map_h,
                 c.accent,
             )
         })
@@ -775,7 +587,7 @@ pub fn render_minimap(orch: &OrchestratorState) -> impl IntoElement {
                 .w(px(8.0))
                 .h(px(8.0))
                 .rounded_full()
-                .bg(colors::signal_amber()),
+                .bg(rgb(0xfbbf24)),
         )
         .children(cluster_dots.into_iter().map(|(dx, dy, col)| {
             div()

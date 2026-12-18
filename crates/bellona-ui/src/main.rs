@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use bellona_ui::assets::BellonaAssets;
 use bellona_ui::router::{Route, Router, SettingRoutes};
 use bellona_ui::settings::SettingsStore;
-use bellona_ui::{app::App, theme};
+use bellona_ui::{app::{App, ToggleSidebar}, theme};
 use gpui_kit::base::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::{
@@ -40,6 +40,7 @@ fn main() {
         theme::init(cx);
 
         cx.bind_keys([
+            KeyBinding::new("cmd-b", ToggleSidebar, None),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("ctrl-cmd-f", ToggleFullscreen, None),
@@ -75,6 +76,7 @@ fn main() {
             Menu {
                 name: "View".into(),
                 items: vec![
+                    MenuItem::action("Toggle Sidebar", ToggleSidebar),
                     MenuItem::action("Toggle Full Screen", ToggleFullscreen),
                 ],
                 disabled: false,

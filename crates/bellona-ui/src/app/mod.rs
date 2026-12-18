@@ -11,8 +11,11 @@ use std::time::{Duration, Instant};
 
 use browser_ui::{BrowserWindow, PanelOptions as BrowserPanelOptions};
 use chat_ui::ChatView;
-use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window};
+use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window, actions};
+
+actions!(bellona_app, [ToggleSidebar]);
 use ide_ui::IdeWorkspace;
+use orchestrator_ui::OrchestratorView;
 use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalView};
 
 use crate::router::Router;
@@ -60,6 +63,8 @@ pub struct App {
     pub chat: Option<Entity<ChatView>>,
     /// The code editor (the IDE route), created on first use.
     pub ide: Option<Entity<IdeWorkspace>>,
+    /// The 2.5D Command Map (the Orchestrator route), created on first use.
+    pub orchestrator: Option<Entity<OrchestratorView>>,
     /// The project folder the chat, IDE and terminal were opened on.
     pane_cwd: Option<PathBuf>,
     /// Other projects' IDE and terminal, kept while another project is picked so their
@@ -144,6 +149,7 @@ impl App {
             browser_full_width: false,
             chat: None,
             ide: None,
+            orchestrator: None,
             pane_cwd: None,
             parked: Default::default(),
             agent_commands: Default::default(),
@@ -152,6 +158,11 @@ impl App {
             chat_picks: Default::default(),
             chat_agent: None,
         }
+    }
+
+    pub fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        cx.notify();
     }
 
     fn active_cwd(&self, cx: &GpuiApp) -> PathBuf {

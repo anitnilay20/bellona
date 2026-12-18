@@ -1,0 +1,9 @@
+[package]
+name = "orchestrator-core"
+description = "UI-free orchestration domain model, radial layout, and project snapshot loader for Bellona's Command Map."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bellona-core = { path = "../bellona-core" }
+serde = { workspace = true }

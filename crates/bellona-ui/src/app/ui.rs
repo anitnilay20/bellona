@@ -8,11 +8,11 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight, IntoElement,
-    ParentElement, Render, Styled, Window, deferred, div, px,
+    AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Window, deferred, div, px,
 };
 
-use crate::app::App;
+use crate::app::{App, ToggleSidebar};
 use crate::app::agents;
 use crate::assets::BellonaIcon;
 use crate::components::{IconButton, Sidebar, SidebarRow, radius};
@@ -31,8 +31,8 @@ impl Render for App {
         let active = cx.global::<Router>().active_route();
         let border_color = cx.theme().border;
 
-        // The chat and the IDE fill the island edge to edge.
-        let full_bleed = matches!(active, Route::Chats | Route::Ide);
+        // The chat, IDE, and 2.5D Command Map fill the island edge to edge.
+        let full_bleed = matches!(active, Route::Chats | Route::Ide | Route::Orchestrator);
         let main_pane = self.render_main_pane(active, window, cx);
         let main_island = div()
             .flex_1()
@@ -167,6 +167,9 @@ impl Render for App {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.toggle_sidebar(cx);
+            }))
             .child(
                 TopBar::new(active.title())
                     .project(self.render_project_picker(cx))
@@ -290,7 +293,6 @@ impl App {
                 }
             }
             Route::Orchestrator => {
-                // The project is picked in the top bar.
                 if settings.projects.is_empty() {
                     sb = sb.child(section_label("Projects", cx)).child(
                         SidebarRow::new("sb-orch-empty", IconName::Plus, "Onboard Project")
@@ -300,6 +302,43 @@ impl App {
                                 });
                             }),
                     );
+                } else if let Some(orch) = self.orchestrator.clone() {
+                    let view = orch.read(cx);
+                    let expanded = view.orch.expanded_cluster;
+                    let clusters: Vec<(usize, String, String)> = view
+                        .orch
+                        .clusters
+                        .iter()
+                        .enumerate()
+                        .map(|(ix, c)| (ix, c.name.to_string(), c.count_badge.to_string()))
+                        .collect();
+                    if !clusters.is_empty() {
+                        sb = sb.child(section_label("Coordinators", cx)).children(
+                            clusters.into_iter().map(|(ix, name, badge)| {
+                                let orch = orch.clone();
+                                SidebarRow::new(("sb-orch-dom", ix), IconName::Bot, name)
+                                    .active(expanded == Some(ix))
+                                    .trailing(badge)
+                                    .on_click(move |_, _, cx| {
+                                        orch.update(cx, |o, cx| o.focus_cluster(ix, cx));
+                                    })
+                            }),
+                        );
+                    }
+                    sb = sb
+                        .child(section_label("Views", cx))
+                        .child(
+                            SidebarRow::new("sb-orch-chats", IconName::MessageSquare, "Chat & Threads")
+                                .on_click(|_, _, cx| {
+                                    cx.update_global::<Router, _>(|r, _| r.push(Route::Chats));
+                                }),
+                        )
+                        .child(
+                            SidebarRow::new("sb-orch-ide", IconName::Code, "Workspace IDE")
+                                .on_click(|_, _, cx| {
+                                    cx.update_global::<Router, _>(|r, _| r.push(Route::Ide));
+                                }),
+                        );
                 }
             }
             Route::Ide => {
@@ -524,7 +563,7 @@ impl App {
                     .into_any_element()
             }
             Route::Ide => self.ensure_ide(window, cx).into_any_element(),
-            Route::Orchestrator => div().child(active.title()).into_any_element(),
+            Route::Orchestrator => self.ensure_orchestrator(window, cx).into_any_element(),
             Route::Settings(_) => self.settings_view.clone().into_any_element(),
         }
     }

@@ -41,11 +41,13 @@ impl Render for ChatView {
         let context = self.key_context(cx);
         let root = v_flex()
             .id("chat")
+            .relative()
             .key_context(context.as_str())
             .track_focus(&self.focus_handle(cx))
             .size_full()
             .bg(theme.background)
-            .text_color(theme.foreground);
+            .text_color(theme.foreground)
+            .child(bellona_components::DotGridCanvas);
         let root = self.register_actions(root, cx);
         let root = self.register_format_actions(root, cx);
         root.when(self.title_bar, |el| {

@@ -11,6 +11,10 @@ use super::agent::tools::Edit;
 /// once with `replace_all`). A file with CRLF line ends accepts edits written with LF.
 pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
     let crlf = text.contains("\r\n");
+    let mixed_endings = crlf
+        && text
+            .split_inclusive('\n')
+            .any(|line| line.ends_with('\n') && !line.ends_with("\r\n"));
     let mut text = text.to_string();
     for (ix, edit) in edits.iter().enumerate() {
         let label = if edits.len() > 1 {
@@ -18,13 +22,19 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
         } else {
             String::new()
         };
-        let (old, new) = if crlf && !edit.old_text.contains("\r\n") {
-            (
-                edit.old_text.replace('\n', "\r\n"),
-                edit.new_text.replace('\n', "\r\n"),
-            )
+        let exact_multiline =
+            mixed_endings && edit.old_text.contains('\n') && text.contains(&edit.old_text);
+        let adapt_match = crlf && !edit.old_text.contains("\r\n") && !exact_multiline;
+        let old = if adapt_match {
+            edit.old_text.replace('\n', "\r\n")
         } else {
-            (edit.old_text.clone(), edit.new_text.clone())
+            edit.old_text.clone()
+        };
+        // In mixed files, a match with explicit line endings requests a verbatim edit.
+        let new = if adapt_match || (crlf && !mixed_endings) {
+            edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            edit.new_text.clone()
         };
         let count = text.matches(old.as_str()).count();
         match count {
@@ -261,6 +271,48 @@ mod tests {
         assert_eq!(
             apply_edits(text, &[edit("a\nb", "a\nB", false)]).unwrap(),
             "a\r\nB\r\nc\r\n"
+        );
+    }
+
+    #[test]
+    fn preserves_crlf_replacements_for_single_line_matches() {
+        assert_eq!(
+            apply_edits("a\r\nb\r\n", &[edit("b", "B\r\nC", false)]).unwrap(),
+            "a\r\nB\r\nC\r\n"
+        );
+    }
+
+    #[test]
+    fn accepts_lf_replacements_for_explicit_crlf_matches() {
+        assert_eq!(
+            apply_edits("a\r\nb\r\n", &[edit("a\r\nb", "A\nB\r\nC", false)]).unwrap(),
+            "A\r\nB\r\nC\r\n"
+        );
+    }
+
+    #[test]
+    fn keeps_explicit_edits_verbatim_in_a_mixed_ending_file() {
+        let original = "unix\nwindows\r\nmore\r\n";
+        let edited = apply_edits(original, &[edit("windows\r\nmore", "first\nsecond", false)]);
+        assert_eq!(edited.unwrap(), "unix\nfirst\nsecond\r\n");
+    }
+
+    #[test]
+    fn mixed_endings_prefer_exact_multiline_matches_before_adapting() {
+        let mixed = "a\nb\nseparator\r\na\r\nb";
+        assert_eq!(
+            apply_edits(mixed, &[edit("a\nb", "x\ny", false)]).unwrap(),
+            "x\ny\nseparator\r\na\r\nb"
+        );
+        let repeated = "a\nb\na\nb\na\r\nb";
+        assert!(apply_edits(repeated, &[edit("a\nb", "x", false)]).is_err());
+        assert_eq!(
+            apply_edits(repeated, &[edit("a\nb", "x", true)]).unwrap(),
+            "x\nx\na\r\nb"
+        );
+        assert_eq!(
+            apply_edits("prefix\nx\r\ny", &[edit("x\ny", "p\nq", false)]).unwrap(),
+            "prefix\np\r\nq"
         );
     }
 

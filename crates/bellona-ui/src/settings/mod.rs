@@ -2,10 +2,12 @@ pub mod agent_onboarding;
 pub mod chat_settings;
 pub mod project_onboarding;
 pub mod store;
+mod sub_pages;
 pub mod terminal_settings;
 pub mod ui;
 
 pub use store::SettingsStore;
+pub(crate) use sub_pages::without_sidebar;
 
 use std::rc::Rc;
 
@@ -105,10 +107,16 @@ impl Settings {
         )
         .detach();
 
+        // The pages of each integration are listed in Bellona's settings sidebar.
         let browser_settings = browser_ui::SettingsPage::new(window, cx);
+        browser_settings.update(cx, |page, cx| page.set_embedded(true, cx));
         let terminal_settings = TerminalSettingsPage::new(window, cx);
         let chat_settings = ChatSettingsPage::new(window, cx);
-        let ide_settings = cx.new(|cx| ide_ui::SettingsView::new(window, cx));
+        let ide_settings = cx.new(|cx| {
+            let mut view = ide_ui::SettingsView::new(window, cx);
+            view.set_section(Some(ide_ui::SettingsSection::LanguageServers), cx);
+            view
+        });
         cx.subscribe(&ide_settings, |_, _, event: &ide_ui::SettingsEvent, cx| {
             cx.emit(event.clone())
         })

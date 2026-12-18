@@ -30,6 +30,13 @@ impl ChatSettingsPage {
     }
 }
 
+impl ChatSettingsPage {
+    /// Which page is on display; Bellona's settings sidebar lists and picks the pages.
+    pub fn state(&self) -> &Entity<SettingsState> {
+        &self.state
+    }
+}
+
 impl Focusable for ChatSettingsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -38,9 +45,11 @@ impl Focusable for ChatSettingsPage {
 
 impl Render for ChatSettingsPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        SettingsView::new("chat-settings")
-            .state(&self.state)
-            .pages([new_chats_page(), notifications_page()])
+        super::without_sidebar(
+            SettingsView::new("chat-settings")
+                .state(&self.state)
+                .pages([new_chats_page(), notifications_page()]),
+        )
     }
 }
 

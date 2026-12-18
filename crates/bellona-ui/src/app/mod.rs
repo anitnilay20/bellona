@@ -1,6 +1,8 @@
 mod agents;
 mod mcp;
 mod panes;
+mod project_picker;
+mod settings_sidebar;
 mod ui;
 
 use std::path::PathBuf;
@@ -58,8 +60,11 @@ pub struct App {
     pub chat: Option<Entity<ChatView>>,
     /// The code editor (the IDE route), created on first use.
     pub ide: Option<Entity<IdeWorkspace>>,
-    /// The project folder the chat and IDE were opened on.
+    /// The project folder the chat, IDE and terminal were opened on.
     pane_cwd: Option<PathBuf>,
+    /// Other projects' IDE and terminal, kept while another project is picked so their
+    /// open files and shells are still there on the way back.
+    parked: std::collections::HashMap<PathBuf, panes::ParkedPanes>,
     /// Claude's shell commands whose start is in the Agent Output tab.
     agent_commands: std::collections::HashSet<String>,
     /// The unified MCP server's socket for the active project (`app/mcp.rs`).
@@ -140,6 +145,7 @@ impl App {
             chat: None,
             ide: None,
             pane_cwd: None,
+            parked: Default::default(),
             agent_commands: Default::default(),
             mcp_socket: None,
             mcp_root: None,
@@ -187,6 +193,7 @@ impl App {
             return panel.clone();
         }
         let cwd = self.active_cwd(cx);
+        self.pane_cwd.get_or_insert(cwd.clone());
         let panel = terminal_ui::panel(TerminalPanelOptions::new(cwd).worktrees(false), window, cx);
         cx.subscribe(
             &panel,

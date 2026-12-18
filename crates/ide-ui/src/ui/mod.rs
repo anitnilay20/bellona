@@ -12,5 +12,5 @@ pub mod workspace;
 pub use approvals::{Approvals, Decision};
 pub use document::{Content, Document, DocumentEvent};
 pub use lsp_store::{InstanceInfo, LspEvent, LspStore, ServerStatus};
-pub use settings_view::{SettingsEvent, SettingsView};
+pub use settings_view::{SettingsEvent, SettingsSection, SettingsView};
 pub use workspace::{IdeEvent, IdeMode, IdeWorkspace, PanelOptions};

@@ -31,9 +31,30 @@ struct ServerFields {
     args: Entity<InputState>,
 }
 
+/// A part of the settings, for an app that lists them in its own sidebar and shows one at
+/// a time (see [`SettingsView::set_section`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsSection {
+    LanguageServers,
+    Agents,
+}
+
+impl SettingsSection {
+    pub const ALL: [SettingsSection; 2] = [Self::LanguageServers, Self::Agents];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::LanguageServers => "Language servers",
+            Self::Agents => "AI agents",
+        }
+    }
+}
+
 pub struct SettingsView {
     focus_handle: FocusHandle,
     fields: Vec<ServerFields>,
+    /// Shows only this part when set; all of them otherwise.
+    section: Option<SettingsSection>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,7 +115,21 @@ impl SettingsView {
         Self {
             focus_handle: cx.focus_handle(),
             fields,
+            section: None,
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// The part on display, `None` when all of them are.
+    pub fn section(&self) -> Option<SettingsSection> {
+        self.section
+    }
+
+    /// Show only `section`, or every part with `None`.
+    pub fn set_section(&mut self, section: Option<SettingsSection>, cx: &mut Context<Self>) {
+        if self.section != section {
+            self.section = section;
+            cx.notify();
         }
     }
 
@@ -491,6 +526,9 @@ impl Focusable for SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_servers = self.section != Some(SettingsSection::Agents);
+        let show_agents = self.section != Some(SettingsSection::LanguageServers);
+        let agents = show_agents.then(|| self.render_agent(cx).into_any_element());
         let store = LspStore::global(cx).read(cx);
         let checking = store.is_checking();
         let config_path = store.config_path().to_path_buf();
@@ -508,7 +546,7 @@ impl Render for SettingsView {
                 .mx_auto()
                 .p_6()
                 .gap_4()
-                .child(
+                .when(show_servers, |this| this.child(
                     h_flex()
                         .gap_2()
                         .items_center()
@@ -545,9 +583,17 @@ impl Render for SettingsView {
                      on this computer, found on your shell's PATH. One runs per project, started when a file needs it.",
                 ))
                 .children(config_error.map(|err| div().text_sm().text_color(theme.danger).child(err)))
-                .children(cards)
-                .child(div().pt_4().text_xl().font_weight(FontWeight::SEMIBOLD).child("AI agents"))
-                .child(self.render_agent(cx)),
+                .children(cards))
+                .when_some(agents, |this, agents| {
+                    this.child(
+                        div()
+                            .when(show_servers, |d| d.pt_4())
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("AI agents"),
+                    )
+                    .child(agents)
+                }),
         )
     }
 }

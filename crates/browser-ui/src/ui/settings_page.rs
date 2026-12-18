@@ -14,8 +14,8 @@ use gpui_kit::component::{
     h_flex,
     notification::Notification,
     setting::{
-        NumberFieldOptions, SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsView,
-        SettingsState,
+        NumberFieldOptions, SelectIndex, SettingField, SettingGroup, SettingItem, SettingPage,
+        Settings as SettingsView, SettingsState,
     },
     v_flex,
 };
@@ -31,15 +31,73 @@ use crate::{
 pub struct SettingsPage {
     focus_handle: FocusHandle,
     state: Entity<SettingsState>,
+    embedded: bool,
 }
+
+/// The pages, in the order [`SettingsPage`] shows them, for an app that lists them in its
+/// own sidebar (see [`SettingsPage::set_embedded`]).
+pub const SETTINGS_PAGES: [&str; 8] = [
+    "General",
+    "Appearance",
+    "Privacy & Security",
+    "Passkeys",
+    "Downloads",
+    "AI Agents",
+    "Import",
+    "About",
+];
 
 impl SettingsPage {
     pub fn new(window: &mut Window, cx: &mut App) -> Entity<Self> {
         cx.new(|cx| Self {
             focus_handle: cx.focus_handle(),
             state: cx.new(|cx| SettingsState::new(window, cx)),
+            embedded: false,
         })
     }
+
+    /// Show one page at a time, without the page list and search, for an app that lists
+    /// [`SETTINGS_PAGES`] in its own sidebar and picks one with [`Self::select_page`].
+    pub fn set_embedded(&mut self, embedded: bool, cx: &mut Context<Self>) {
+        self.embedded = embedded;
+        cx.notify();
+    }
+
+    /// The index in [`SETTINGS_PAGES`] of the page on display.
+    pub fn selected_page(&self, cx: &App) -> usize {
+        self.state.read(cx).selected_index().page_ix
+    }
+
+    pub fn select_page(&mut self, page_ix: usize, cx: &mut Context<Self>) {
+        self.state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix,
+                    group_ix: None,
+                },
+                cx,
+            )
+        });
+    }
+}
+
+/// `view` without its sidebar: no width, nothing drawn, no search.
+fn without_sidebar(view: SettingsView) -> AnyElement {
+    let hidden = StyleRefinement {
+        display: Some(Display::None),
+        ..Default::default()
+    };
+    let view = view
+        .searchable(false)
+        .sidebar_width(px(0.))
+        .sidebar_size_range(px(0.)..px(0.))
+        .sidebar_style(&hidden);
+    // The sidebar's resize handle still draws a hairline at the page's left edge.
+    div()
+        .size_full()
+        .overflow_hidden()
+        .child(div().size_full().ml(px(-2.)).child(view))
+        .into_any_element()
 }
 
 impl Focusable for SettingsPage {
@@ -50,18 +108,22 @@ impl Focusable for SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        SettingsView::new("browser-settings")
-            .state(&self.state)
-            .pages([
-                general_page(),
-                appearance_page(),
-                privacy_page(),
-                passkeys_page(),
-                downloads_page(),
-                agents_page(),
-                super::import_page::import_page(),
-                about_page(),
-            ])
+        let id = if self.embedded { "browser-settings-embedded" } else { "browser-settings" };
+        let view = SettingsView::new(id).state(&self.state).pages([
+            general_page(),
+            appearance_page(),
+            privacy_page(),
+            passkeys_page(),
+            downloads_page(),
+            agents_page(),
+            super::import_page::import_page(),
+            about_page(),
+        ]);
+        if self.embedded {
+            without_sidebar(view)
+        } else {
+            view.into_any_element()
+        }
     }
 }
 

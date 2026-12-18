@@ -19,6 +19,13 @@ impl TerminalSettingsPage {
     }
 }
 
+impl TerminalSettingsPage {
+    /// Which page is on display; Bellona's settings sidebar lists and picks the pages.
+    pub fn state(&self) -> &Entity<SettingsState> {
+        &self.state
+    }
+}
+
 impl Focusable for TerminalSettingsPage {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -27,9 +34,11 @@ impl Focusable for TerminalSettingsPage {
 
 impl Render for TerminalSettingsPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        SettingsView::new("terminal-settings")
-            .state(&self.state)
-            .pages([appearance_page(), shell_page(), agent_page()])
+        super::without_sidebar(
+            SettingsView::new("terminal-settings")
+                .state(&self.state)
+                .pages([appearance_page(), shell_page(), agent_page()]),
+        )
     }
 }
 

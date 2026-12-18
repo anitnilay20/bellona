@@ -127,6 +127,9 @@ pub struct ChatOptions {
     /// The chat draws its own conversations list (and its toggle, ⌘\\). Off for a host
     /// that lists them itself from [`ChatView::sessions`].
     pub conversations: bool,
+    /// The folder picker below the message box. Off for a host that picks the project
+    /// itself.
+    pub project_picker: bool,
 }
 
 impl ChatOptions {
@@ -142,6 +145,7 @@ impl ChatOptions {
             notifications: true,
             file_links: false,
             conversations: true,
+            project_picker: true,
         }
     }
 }
@@ -190,6 +194,8 @@ pub struct ChatView {
     pub(crate) scroller: Entity<MessageScrollerState>,
     /// The message box; markdown in it is highlighted as it's typed.
     pub(crate) composer: Entity<TextareaState>,
+    /// Rows the message box was dragged to (`None`: it grows with what's typed).
+    pub(crate) composer_rows: Option<usize>,
     pub(crate) attachments: Vec<Attachment>,
     /// Cards opened or closed against their default.
     pub(crate) toggled: HashSet<String>,
@@ -197,6 +203,8 @@ pub struct ChatView {
     pub(crate) show_sidebar: bool,
     /// Draws its own conversations list ([`ChatOptions::conversations`]).
     pub(crate) conversations: bool,
+    /// Draws the folder picker ([`ChatOptions::project_picker`]).
+    pub(crate) project_picker: bool,
     pub(crate) title_bar: bool,
     /// Why Claude Code couldn't start.
     pub(crate) startup_error: Option<String>,
@@ -296,7 +304,7 @@ impl ChatView {
     pub fn new(options: ChatOptions, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .auto_grow(1, 12)
+                .auto_grow(1, super::markdown_entry::AUTO_ROWS)
                 .submit_on_enter(true)
                 .placeholder("Ask for a fix, a feature or an explanation…  (/ for commands)")
         });
@@ -309,7 +317,18 @@ impl ChatView {
                 InputEvent::PressEnter {
                     shift: false,
                     secondary: false,
-                } => this.send(window, cx),
+                } => {
+                    if this.composer_enter_adds_line(cx) {
+                        this.insert_line_break(window, cx);
+                    } else {
+                        this.send(window, cx);
+                    }
+                }
+                // ⇧Enter in a list or quote carries it on to the new line.
+                InputEvent::PressEnter {
+                    shift: true,
+                    secondary: false,
+                } => this.composer_new_line(window, cx),
                 InputEvent::Change => {
                     this.command_ix = 0;
                     this.mention_ix = 0;
@@ -374,11 +393,13 @@ impl ChatView {
             mode,
             scroller,
             composer,
+            composer_rows: None,
             attachments: Vec::new(),
             toggled: HashSet::new(),
             sessions: Vec::new(),
             show_sidebar: options.show_sidebar && options.conversations,
             conversations: options.conversations,
+            project_picker: options.project_picker,
             title_bar: options.title_bar,
             startup_error: None,
             answers: HashMap::new(),

@@ -53,7 +53,7 @@ use state::AppState;
 
 pub use browser_core::Settings;
 pub use ui::{BrowserEvent, BrowserMode, BrowserWindow, PanelOptions};
-pub use ui::settings_page::SettingsPage;
+pub use ui::settings_page::{SETTINGS_PAGES, SettingsPage};
 
 /// Set-up for [`init`].
 #[derive(Clone, Debug)]

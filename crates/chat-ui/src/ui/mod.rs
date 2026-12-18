@@ -7,6 +7,7 @@ mod context;
 mod entries;
 mod find;
 pub mod host;
+mod markdown_entry;
 mod mentions;
 mod render;
 mod rewind;

@@ -49,6 +49,13 @@ actions!(
         CloseFind,
         /// Summarizes the conversation so far to free up context (`/compact`).
         Compact,
+        /// Markdown in the message box: bold (⌘B), italic (⌘I), code (⌘E),
+        /// strikethrough (⌘⇧X) and link (⌘K).
+        FormatBold,
+        FormatItalic,
+        FormatCode,
+        FormatStrike,
+        FormatLink,
     ]
 );
 
@@ -62,6 +69,8 @@ pub const COMMANDS_CONTEXT: &str = "chat_commands";
 pub const FIND_CONTEXT: &str = "chat_find";
 /// Added while the agent works on a turn.
 pub const BUSY_CONTEXT: &str = "chat_busy";
+/// Around the message box.
+pub const COMPOSER_CONTEXT: &str = "chat_composer";
 
 /// `cmd-` on macOS, `ctrl-` elsewhere.
 macro_rules! key {
@@ -83,6 +92,8 @@ pub fn bind_keys(cx: &mut App) {
     let commands = Some("chat_commands > Input");
     let busy = Some("chat_busy");
     let busy_input = Some("chat_busy > Input");
+    // Only the message box, not the other inputs in a chat.
+    let composer = Some("chat_composer > Input");
     cx.bind_keys([
         KeyBinding::new(key!("q"), Quit, None),
         KeyBinding::new(key!("n"), NewChat, chat),
@@ -115,6 +126,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-enter", FindPrevious, Some("chat_find > Input")),
         KeyBinding::new("escape", CloseFind, Some("chat_find")),
         KeyBinding::new("escape", CloseFind, Some("chat_find > Input")),
+        KeyBinding::new(key!("b"), FormatBold, composer),
+        KeyBinding::new(key!("i"), FormatItalic, composer),
+        KeyBinding::new(key!("e"), FormatCode, composer),
+        KeyBinding::new(key!("shift-x"), FormatStrike, composer),
+        KeyBinding::new(key!("k"), FormatLink, composer),
     ]);
 }
 

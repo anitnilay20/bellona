@@ -53,7 +53,7 @@ use gpui_kit::*;
 
 pub use ui::{
     Document, DocumentEvent, IdeEvent, IdeMode, IdeWorkspace, LspStore, PanelOptions,
-    SettingsEvent, SettingsView,
+    SettingsEvent, SettingsSection, SettingsView,
 };
 
 /// IDE settings (a GPUI global).

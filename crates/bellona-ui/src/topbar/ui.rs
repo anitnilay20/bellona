@@ -46,6 +46,15 @@ impl RenderOnce for TopBar {
                         })
                         .when(!collapsed, |row| row.child(div().w(px(220.0))))
                         .child(div().w(px(1.0)).h_full().bg(cx.theme().border))
+                        .when_some(self.project, |row, picker| {
+                            row.child(picker).child(
+                                div()
+                                    .ml(px(-6.0))
+                                    .text_size(px(13.0))
+                                    .text_color(cx.theme().muted_foreground.opacity(0.5))
+                                    .child("/"),
+                            )
+                        })
                         .child(
                             div()
                                 .text_size(px(14.0))

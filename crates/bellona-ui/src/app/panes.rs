@@ -13,6 +13,7 @@ use std::time::Duration;
 use chat_ui::{ChatEvent, ChatOptions, ChatView};
 use gpui_kit::{BorrowAppContext, Context, Entity, Window};
 use ide_ui::{IdeEvent, IdeWorkspace, PanelOptions as IdePanelOptions};
+use terminal_ui::{TerminalPanel, TerminalView};
 
 use bellona_core::settings::AgentConnection;
 use chat_ui::chat_core::Environment;
@@ -20,6 +21,14 @@ use uuid::Uuid;
 
 use crate::app::App;
 use crate::app::agents::{self, ProjectAgent};
+
+/// A project's IDE and terminal while another project is picked.
+#[derive(Default)]
+pub(crate) struct ParkedPanes {
+    ide: Option<Entity<IdeWorkspace>>,
+    terminal: Option<Entity<TerminalPanel>>,
+    log_tab: Option<Entity<TerminalView>>,
+}
 use crate::router::{Route, Router};
 use crate::settings::SettingsStore;
 
@@ -55,6 +64,8 @@ impl App {
         options.file_links = true;
         // The app's context sidebar lists the conversations.
         options.conversations = false;
+        // The project is picked in the app's top bar.
+        options.project_picker = false;
         // Claude gets the app's IDE, terminal and browser tools (the socket first).
         self.sync_mcp(cx);
         options.agent.mcp_config = self.chat_mcp_config();
@@ -175,12 +186,37 @@ impl App {
     pub(crate) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cwd = self.active_cwd(cx);
         let moved = self.pane_cwd.as_ref().is_some_and(|c| *c != cwd);
-        if moved {
-            self.pane_cwd = Some(cwd);
-            self.ide = None;
+        if moved && let Some(old) = self.pane_cwd.replace(cwd.clone()) {
+            self.switch_panes(old, cwd, window, cx);
         }
         self.sync_chat_agent(moved, window, cx);
         cx.notify();
+    }
+
+    /// Parks the IDE and terminal of the project left behind and brings back the new
+    /// project's, if it had any. An open terminal stays open, in the new project.
+    fn switch_panes(
+        &mut self,
+        old: PathBuf,
+        new: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let leaving = ParkedPanes {
+            ide: self.ide.take(),
+            terminal: self.terminal_panel.take(),
+            log_tab: self.log_tab.take(),
+        };
+        if leaving.ide.is_some() || leaving.terminal.is_some() {
+            self.parked.insert(old, leaving);
+        }
+        let back = self.parked.remove(&new).unwrap_or_default();
+        self.ide = back.ide;
+        self.terminal_panel = back.terminal;
+        self.log_tab = back.log_tab;
+        if self.terminal_open {
+            self.ensure_terminal_panel(window, cx);
+        }
     }
 
     fn on_chat_event(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {

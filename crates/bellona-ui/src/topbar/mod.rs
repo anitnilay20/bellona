@@ -2,11 +2,13 @@ mod ui;
 
 use std::rc::Rc;
 
-use gpui_kit::{App as GpuiApp, ClickEvent, IntoElement, SharedString, Window};
+use gpui_kit::{AnyElement, App as GpuiApp, ClickEvent, IntoElement, SharedString, Window};
 
 #[derive(IntoElement)]
 pub struct TopBar {
     pub title: SharedString,
+    /// Shown before the title: the project picker.
+    pub project: Option<AnyElement>,
     pub fps: Option<u32>,
     pub sidebar_collapsed: bool,
     pub browser_open: bool,
@@ -24,6 +26,7 @@ impl TopBar {
     pub fn new(title: impl Into<SharedString>) -> Self {
         Self {
             title: title.into(),
+            project: None,
             fps: None,
             sidebar_collapsed: false,
             browser_open: false,
@@ -36,6 +39,11 @@ impl TopBar {
             on_quit: None,
             on_browser_full_width: None,
         }
+    }
+
+    pub fn project(mut self, picker: impl IntoElement) -> Self {
+        self.project = Some(picker.into_any_element());
+        self
     }
 
     pub fn fps(mut self, fps: u32) -> Self {

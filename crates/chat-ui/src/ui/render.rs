@@ -18,7 +18,10 @@ use serde_json::Value;
 
 use super::chat_view::{ChatView, MODES, mode_label};
 use super::entries::{format_cost, format_duration, markdown, render_todos};
-use crate::actions::{AddFolder, AttachImage, ContinueInCloud, Dictate, NewChat, OpenFolder};
+use super::markdown_entry::ComposerResize;
+use crate::actions::{
+    AddFolder, AttachImage, COMPOSER_CONTEXT, ContinueInCloud, Dictate, NewChat, OpenFolder,
+};
 use crate::chat_core::env;
 use crate::chat_core::environment::Environment;
 use crate::chat_core::tools;
@@ -44,6 +47,7 @@ impl Render for ChatView {
             .bg(theme.background)
             .text_color(theme.foreground);
         let root = self.register_actions(root, cx);
+        let root = self.register_format_actions(root, cx);
         root.when(self.title_bar, |el| {
             el.child(TitleBar::new().child(self.render_title(cx)))
         })
@@ -1452,9 +1456,48 @@ impl ChatView {
         };
 
         let paste_weak = weak.clone();
+        // On the top border: drag to make the box taller, double-click to go back to
+        // growing with what's typed.
+        let resize_handle = div()
+            .id("composer-resize")
+            .test_support()
+            .absolute()
+            .top(px(-4.))
+            .left_0()
+            .right_0()
+            .h(px(8.))
+            .flex()
+            .justify_center()
+            .cursor(CursorStyle::ResizeUpDown)
+            .group("composer-resize")
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Drag to resize · double-click to reset")
+                    .build(window, cx)
+            })
+            .on_drag(ComposerResize, |drag, _, _, cx| cx.new(|_| drag.clone()))
+            .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
+                if e.click_count() == 2 {
+                    this.set_composer_rows(None, cx);
+                }
+            }))
+            .child(
+                div()
+                    .mt(px(2.))
+                    .w(px(36.))
+                    .h(px(4.))
+                    .rounded_full()
+                    .bg(theme.border)
+                    .opacity(if self.composer_rows.is_some() {
+                        0.6
+                    } else {
+                        0.
+                    })
+                    .group_hover("composer-resize", |s| s.opacity(1.)),
+            );
         v_flex()
             .id("composer")
             .test_support()
+            .relative()
             .w_full()
             .p_2()
             .gap_1()
@@ -1471,31 +1514,41 @@ impl ChatView {
                 !self.attachments.is_empty() || !self.add_dirs.is_empty(),
                 |el| el.child(attachments),
             )
-            .child(Textarea::new(&self.composer).appearance(false).on_paste(
-                move |item: &ClipboardItem, _, cx| {
-                    let images: Vec<Image> = item
-                        .entries()
-                        .iter()
-                        .filter_map(|e| match e {
-                            ClipboardEntry::Image(image) => Some(image.clone()),
-                            _ => None,
-                        })
-                        .collect();
-                    if images.is_empty() {
-                        return false;
-                    }
-                    let _ = paste_weak.update(cx, |this, cx| {
-                        for (i, image) in images.into_iter().enumerate() {
-                            this.attach_image(
-                                format!("Pasted image {}", this.attachments.len() + i + 1),
-                                image,
-                                cx,
-                            );
-                        }
-                    });
-                    true
-                },
-            ))
+            .child(resize_handle)
+            .child(
+                div()
+                    .key_context(COMPOSER_CONTEXT)
+                    .on_drag_move(cx.listener(
+                        |this, e: &DragMoveEvent<ComposerResize>, window, cx| {
+                            this.drag_composer(e.bounds, e.event.position.y, window, cx)
+                        },
+                    ))
+                    .child(Textarea::new(&self.composer).appearance(false).on_paste(
+                        move |item: &ClipboardItem, _, cx| {
+                            let images: Vec<Image> = item
+                                .entries()
+                                .iter()
+                                .filter_map(|e| match e {
+                                    ClipboardEntry::Image(image) => Some(image.clone()),
+                                    _ => None,
+                                })
+                                .collect();
+                            if images.is_empty() {
+                                return false;
+                            }
+                            let _ = paste_weak.update(cx, |this, cx| {
+                                for (i, image) in images.into_iter().enumerate() {
+                                    this.attach_image(
+                                        format!("Pasted image {}", this.attachments.len() + i + 1),
+                                        image,
+                                        cx,
+                                    );
+                                }
+                            });
+                            true
+                        },
+                    )),
+            )
             .child(
                 h_flex()
                     .gap_1()
@@ -1792,7 +1845,9 @@ impl ChatView {
                             .environments
                             .then(|| self.render_environment_picker(cx)),
                     )
-                    .child(self.render_project_picker(cx)),
+                    .when(self.project_picker, |el| {
+                        el.child(self.render_project_picker(cx))
+                    }),
             )
             .child(left)
             .child(div().flex_1())

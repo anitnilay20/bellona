@@ -169,6 +169,7 @@ impl Render for App {
             .text_color(cx.theme().foreground)
             .child(
                 TopBar::new(active.title())
+                    .project(self.render_project_picker(cx))
                     .sidebar_collapsed(!self.sidebar_open)
                     .browser_open(self.browser_open)
                     .terminal_open(self.terminal_open)
@@ -270,9 +271,9 @@ impl App {
 
         match active {
             Route::Chats => {
-                sb = sb.child(section_label("Projects", cx));
+                // The project is picked in the top bar.
                 if settings.projects.is_empty() {
-                    sb = sb.child(
+                    sb = sb.child(section_label("Projects", cx)).child(
                         SidebarRow::new("sb-no-proj", IconName::Folder, "Onboard a project")
                             .on_click(|_, _, cx| {
                                 cx.update_global::<Router, _>(|r, _| {
@@ -280,25 +281,6 @@ impl App {
                                 });
                             }),
                     );
-                } else {
-                    for (idx, proj) in settings.projects.iter().enumerate() {
-                        let proj_id = proj.id;
-                        let is_active = settings.active_project == Some(proj_id);
-                        sb = sb.child(
-                            SidebarRow::new(
-                                ("sb-chat-proj", idx),
-                                IconName::Folder,
-                                proj.name.clone(),
-                            )
-                            .active(is_active)
-                            .trailing(format!("{} agents", proj.available_agents.len()))
-                            .on_click(move |_, _, cx| {
-                                cx.update_global::<SettingsStore, _>(|store, _| {
-                                    store.update(|s| s.active_project = Some(proj_id));
-                                });
-                            }),
-                        );
-                    }
                 }
                 if let Some((rows, _)) = agent_rows.filter(|_| !settings.projects.is_empty()) {
                     sb = sb.child(section_label("Agents", cx)).children(rows);
@@ -308,9 +290,9 @@ impl App {
                 }
             }
             Route::Orchestrator => {
-                sb = sb.child(section_label("Projects", cx));
+                // The project is picked in the top bar.
                 if settings.projects.is_empty() {
-                    sb = sb.child(
+                    sb = sb.child(section_label("Projects", cx)).child(
                         SidebarRow::new("sb-orch-empty", IconName::Plus, "Onboard Project")
                             .on_click(|_, _, cx| {
                                 cx.update_global::<Router, _>(|r, _| {
@@ -318,24 +300,6 @@ impl App {
                                 });
                             }),
                     );
-                } else {
-                    for (idx, proj) in settings.projects.iter().enumerate() {
-                        let proj_id = proj.id;
-                        let is_active = settings.active_project == Some(proj_id);
-                        sb = sb.child(
-                            SidebarRow::new(
-                                ("sb-orch-proj", idx),
-                                IconName::Globe,
-                                proj.name.clone(),
-                            )
-                            .active(is_active)
-                            .on_click(move |_, _, cx| {
-                                cx.update_global::<SettingsStore, _>(|store, _| {
-                                    store.update(|s| s.active_project = Some(proj_id));
-                                });
-                            }),
-                        );
-                    }
                 }
             }
             Route::Ide => {
@@ -376,46 +340,38 @@ impl App {
                             }),
                     )
                     .child(section_label("Integrations", cx))
-                    .child(
-                        SidebarRow::new("sb-set-browser", IconName::Globe, "Browser")
-                            .active(tab == SettingRoutes::Browser)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Browser));
-                                });
-                            }),
-                    )
-                    .child(
-                        SidebarRow::new(
-                            "sb-set-terminal",
-                            Icon::new(BellonaIcon::Terminal),
-                            "Terminal",
-                        )
-                        .active(tab == SettingRoutes::Terminal)
-                        .on_click(|_, _, cx| {
-                            cx.update_global::<Router, _>(|r, _| {
-                                r.push(Route::Settings(SettingRoutes::Terminal));
-                            });
-                        }),
-                    )
-                    .child(
-                        SidebarRow::new("sb-set-chat", Icon::new(BellonaIcon::Chat), "Chat")
-                            .active(tab == SettingRoutes::Chat)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Chat));
-                                });
-                            }),
-                    )
-                    .child(
-                        SidebarRow::new("sb-set-ide", IconName::Code, "IDE")
-                            .active(tab == SettingRoutes::Ide)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Ide));
-                                });
-                            }),
-                    );
+                    .child(self.settings_integration(
+                        "sb-set-browser",
+                        Icon::new(IconName::Globe),
+                        "Browser",
+                        SettingRoutes::Browser,
+                        tab,
+                        cx,
+                    ))
+                    .child(self.settings_integration(
+                        "sb-set-terminal",
+                        Icon::new(BellonaIcon::Terminal),
+                        "Terminal",
+                        SettingRoutes::Terminal,
+                        tab,
+                        cx,
+                    ))
+                    .child(self.settings_integration(
+                        "sb-set-chat",
+                        Icon::new(BellonaIcon::Chat),
+                        "Chat",
+                        SettingRoutes::Chat,
+                        tab,
+                        cx,
+                    ))
+                    .child(self.settings_integration(
+                        "sb-set-ide",
+                        Icon::new(IconName::Code),
+                        "IDE",
+                        SettingRoutes::Ide,
+                        tab,
+                        cx,
+                    ));
             }
         }
 

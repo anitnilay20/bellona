@@ -857,27 +857,21 @@ fn mcp_servers(config: Option<&str>) -> Value {
 
 /// The option an answer picks.
 fn pick_option(options: &[Value], answer: &PermissionAnswer) -> Option<Value> {
-    let by_kind = |kind: &str| {
-        options
-            .iter()
-            .find(|o| o.get("kind").and_then(Value::as_str) == Some(kind))
-            .or_else(|| {
-                let prefix = kind.split('_').next().unwrap_or(kind);
-                options.iter().find(|o| {
-                    o.get("kind")
-                        .and_then(Value::as_str)
-                        .is_some_and(|k| k.starts_with(prefix))
-                })
-            })
-            .and_then(|o| o.get("optionId").cloned())
+    let (kind, requested_id) = match answer {
+        PermissionAnswer::Allow { remember, .. } if !remember.is_empty() => {
+            let id = remember
+                .iter()
+                .find_map(|r| r.get("acp_option")?.as_str())?;
+            ("allow_always", Some(id))
+        }
+        PermissionAnswer::Allow { .. } => ("allow_once", None),
+        PermissionAnswer::Deny { .. } => ("reject_once", None),
     };
-    match answer {
-        PermissionAnswer::Allow { remember, .. } => remember
-            .iter()
-            .find_map(|r| r.get("acp_option").cloned())
-            .or_else(|| by_kind("allow_once")),
-        PermissionAnswer::Deny { .. } => by_kind("reject_once"),
-    }
+    options.iter().find_map(|option| {
+        let id = option.get("optionId")?.as_str()?;
+        (option.get("kind")?.as_str()? == kind && requested_id.is_none_or(|wanted| wanted == id))
+            .then(|| Value::from(id))
+    })
 }
 
 impl Agent for Acp {
@@ -1043,6 +1037,23 @@ mod tests {
             interrupt: false,
         };
         assert_eq!(pick_option(&options, &deny), Some(json!("r1")));
+
+        let persistent_only = vec![
+            json!({"optionId": "a2", "kind": "allow_always"}),
+            json!({"optionId": "r2", "kind": "reject_always"}),
+        ];
+        assert_eq!(pick_option(&persistent_only, &allow), None);
+        assert_eq!(pick_option(&persistent_only, &deny), None);
+        assert_eq!(pick_option(&persistent_only, &always), Some(json!("a2")));
+
+        // A remembered ID must still be an offered persistent approval.
+        for id in ["missing", "a1", "r1"] {
+            let stale = PermissionAnswer::Allow {
+                input: Value::Null,
+                remember: vec![json!({"acp_option": id})],
+            };
+            assert_eq!(pick_option(&options, &stale), None);
+        }
     }
 
     #[test]

@@ -151,6 +151,17 @@ pub struct DetectedCli {
 
 /// Scans `PATH` for common local coding-agent CLIs.
 pub fn detect_local_clis() -> Vec<DetectedCli> {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let mut search = format!("{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin");
+    if !path.is_empty() {
+        search.push(':');
+        search.push_str(&path);
+    }
+    detect_clis_in(&search)
+}
+
+fn detect_clis_in(search: &str) -> Vec<DetectedCli> {
     const CANDIDATES: [(&str, &str, &str, &str); 4] = [
         ("claude", "Claude Code", "claude", "-p"),
         ("codex", "Codex CLI", "codex", "exec"),
@@ -163,16 +174,10 @@ pub fn detect_local_clis() -> Vec<DetectedCli> {
         ),
     ];
 
-    let home = std::env::var("HOME").unwrap_or_default();
-    let extra = format!("{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin");
-    let path_var = match std::env::var("PATH") {
-        Ok(p) if !p.is_empty() => format!("{extra}:{p}"),
-        _ => extra,
-    };
-    CANDIDATES
+    let mut clis: Vec<_> = CANDIDATES
         .iter()
         .map(|&(id, name, binary, default_args)| {
-            let path = std::env::split_paths(&path_var)
+            let path = std::env::split_paths(search)
                 .map(|dir| dir.join(binary))
                 .find(|candidate| candidate.is_file());
             DetectedCli {
@@ -183,7 +188,34 @@ pub fn detect_local_clis() -> Vec<DetectedCli> {
                 path,
             }
         })
-        .collect()
+        .collect();
+
+    // Keep the full executable path: the desktop process may have a minimal PATH.
+    let rovo = std::env::split_paths(search)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("rovo"))
+        .find(|path| path.to_str().is_some() && is_executable(path));
+    if let Some(path) = rovo {
+        clis.push(DetectedCli {
+            id: "rovo",
+            name: "Rovo",
+            binary: "rovo",
+            default_args: "acp",
+            path: Some(path),
+        });
+    }
+    clis
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    path.is_file()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -498,6 +530,29 @@ impl BellonaSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rovo_preset_requires_an_executable_and_keeps_the_discovered_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("local tools");
+        std::fs::create_dir(&bin).unwrap();
+        let find = || {
+            detect_clis_in(bin.to_str().unwrap())
+                .into_iter()
+                .find(|c| c.id == "rovo")
+        };
+        assert!(find().is_none());
+        let program = bin.join("rovo");
+        std::fs::write(&program, "").unwrap();
+        assert!(find().is_none());
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let preset = find().unwrap();
+        assert_eq!(preset.path, Some(program));
+        assert_eq!(preset.default_args, "acp");
+    }
 
     #[test]
     fn settings_json_roundtrip() {

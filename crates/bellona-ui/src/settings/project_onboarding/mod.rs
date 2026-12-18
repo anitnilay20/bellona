@@ -5,7 +5,7 @@ use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 
 use bellona_core::settings::{
-    AgentConnection, AgentConnectionType, ApiDialect, ProjectSettings, RpcTransport,
+    AgentConnection, AgentConnectionType, ApiDialect, BellonaSettings, ProjectSettings, RpcTransport,
     project_icons_dir,
 };
 use bellona_core::{
@@ -234,6 +234,19 @@ pub struct OnboardingView {
 
 impl EventEmitter<OnboardingCompletedEvent> for OnboardingView {}
 
+// A settings refresh may reorder the agent map when another preset is saved.
+fn onboarding_agents(settings: &BellonaSettings, selected: Option<Uuid>) -> Vec<&AgentConnection> {
+    let preferred = selected
+        .filter(|id| settings.agents.contains_key(id))
+        .or_else(|| {
+            let id = settings.active_project?;
+            settings.projects.iter().find(|p| p.id == id)?.default_agent
+        });
+    let mut agents: Vec<_> = settings.agents.values().collect();
+    agents.sort_by_key(|agent| (Some(agent.id) != preferred, &agent.name, agent.id));
+    agents
+}
+
 impl OnboardingView {
     pub fn new(repo_root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scan_root = repo_root.clone();
@@ -415,13 +428,10 @@ impl OnboardingView {
     }
 
     pub fn sync_agents_from_store(&mut self, cx: &App) {
-        let agents: Vec<AgentConnection> = cx
-            .global::<SettingsStore>()
-            .settings
-            .agents
-            .values()
-            .cloned()
-            .collect();
+        let agents = onboarding_agents(
+            &cx.global::<SettingsStore>().settings,
+            self.selected_agent_ids.first().copied(),
+        );
         self.selected_agent_ids = agents.iter().map(|a| a.id).collect();
         let mut connected = Vec::new();
         for a in &agents {
@@ -967,6 +977,25 @@ mod tests {
     }
 
     #[test]
+    fn adding_rovo_preserves_the_project_default_and_current_choice() {
+        let mut original = local("codex");
+        original.name = "Work".into();
+        let rovo = local("/opt/tools/rovo");
+        let project = Uuid::new_v4();
+        let mut settings: super::BellonaSettings = serde_json::from_value(serde_json::json!({
+            "active_project": project,
+            "projects": [{"id": project, "name": "Example", "default_agent": original.id}]
+        }))
+        .unwrap();
+        settings.agents.insert(original.id, original.clone());
+        settings.agents.insert(rovo.id, rovo.clone());
+        let agents = super::onboarding_agents(&settings, None);
+        assert_eq!(agents, [&original, &rovo]);
+        assert_eq!(super::onboarding_agents(&settings, Some(rovo.id))[0], &rovo);
+        assert_eq!(settings.projects[0].default_agent, Some(original.id));
+    }
+
+    #[test]
     fn stdio_rovo_preserves_a_quoted_program_path() {
         let mut agent = local("codex");
         agent.agent_type = AgentConnectionType::Protocol {
@@ -999,8 +1028,16 @@ echo "$0" > invoked
 echo '{"domains":[{"id":"weather","name":"Weather","glob_scope":"tools/weather/**","evidence":"tools/weather/Cargo.toml"}]}' > "$3"
 "#).unwrap();
         fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let agent = local(binary.to_str().unwrap());
+        let preset = bellona_core::settings::DetectedCli {
+            id: "rovo",
+            name: "Rovo",
+            binary: "rovo",
+            default_args: "acp",
+            path: Some(binary.clone()),
+        };
+        let agent = local(crate::settings::agent_onboarding::preset_binary(&preset));
         let scan = RovoScan::for_agent(&agent).unwrap();
+        assert_eq!(scan.binary, binary.to_str().unwrap());
         let (domains, source) = scan.run(root, "Map the weather CLI", |_| {});
         assert_eq!(source, "ai:rovo");
         assert_eq!(domains[0].glob_scope, "tools/weather/**");

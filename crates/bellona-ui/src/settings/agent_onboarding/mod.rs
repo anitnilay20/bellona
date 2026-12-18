@@ -68,6 +68,17 @@ pub struct AgentOnboarding {
     pub on_continue: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
+pub(super) fn preset_binary(cli: &DetectedCli) -> &str {
+    if cli.id == "rovo" {
+        return cli
+            .path
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .unwrap_or(cli.binary);
+    }
+    cli.binary
+}
+
 impl AgentOnboarding {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let make_input =
@@ -153,11 +164,25 @@ impl AgentOnboarding {
         let Some(cli) = self.detected_clis.get(idx).cloned() else {
             return;
         };
+        let binary = preset_binary(&cli).to_owned();
+        if cli.id == "rovo" {
+            // A new preset must not inherit another connection's ID or custom options.
+            self.editing = None;
+            for input in [
+                &self.env_input,
+                &self.command_template_input,
+                &self.skill_dirs_input,
+            ] {
+                input.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            self.commands_input
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.active_type = AgentConnectionType::default_variants()[0].clone();
         self.name_input
             .update(cx, |s, cx| s.set_value(cli.name, window, cx));
         self.binary_input
-            .update(cx, |s, cx| s.set_value(cli.binary, window, cx));
+            .update(cx, |s, cx| s.set_value(binary, window, cx));
         self.args_input
             .update(cx, |s, cx| s.set_value(cli.default_args, window, cx));
         self.test_status = None;

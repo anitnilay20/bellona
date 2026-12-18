@@ -7,7 +7,7 @@
 //!   Agent.
 //! - ACP agents: a Protocol agent on stdio (its endpoint is the command), a local CLI
 //!   started with `--acp` / `--experimental-acp` (or named `*-acp`), and Antigravity
-//!   (`agy`, run as `agy acp`).
+//!   (`agy`, run as `agy acp`), and Rovo configured with the `acp` subcommand.
 //! - Any other local CLI: run once per message, its output shown as text.
 //!
 //! HTTP API agents, other protocol transports and other cloud providers are listed with
@@ -84,6 +84,7 @@ pub(crate) fn chat_options(agent: &AgentConnection) -> Result<AgentOptions, &'st
             options.env = env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let name = program_name(binary);
             let acp = name.ends_with("-acp")
+                || (name == "rovo" && args.first().is_some_and(|arg| arg == "acp"))
                 || args
                     .iter()
                     .any(|a| a == "--acp" || a == "--experimental-acp");
@@ -378,6 +379,26 @@ mod tests {
         assert_eq!(options.commands[0].name, "fix");
         assert_eq!(options.commands[0].prompt, "Fix $ARGUMENTS");
         assert_eq!(options.skill_dirs, [".agents/skills"]);
+    }
+
+    #[test]
+    fn local_rovo_uses_acp_only_for_the_acp_subcommand() {
+        let args = ["acp", "--config-file", "/project config/rovo.yml"];
+        let options = chat_options(&local("/opt/bin/rovo", &args)).unwrap();
+        assert_eq!(options.kind, AgentKind::Acp);
+        assert_eq!(options.program, Some(PathBuf::from("/opt/bin/rovo")));
+        assert_eq!(options.extra_args, args);
+        assert_eq!(options.env, [("K".to_string(), "v".to_string())]);
+
+        for (binary, args) in [
+            ("rovo", vec![]),
+            ("rovo", vec!["run", "acp"]),
+            ("my-rovo", vec!["acp"]),
+        ] {
+            let options = chat_options(&local(binary, &args)).unwrap();
+            assert_eq!(options.kind, AgentKind::Cli);
+            assert_eq!(options.extra_args, args);
+        }
     }
 
     #[test]

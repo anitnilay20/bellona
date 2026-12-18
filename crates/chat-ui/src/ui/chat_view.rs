@@ -562,6 +562,7 @@ impl ChatView {
         self.template.skill_dirs = skill_dirs;
         let mut options = self.template.clone();
         options.cwd = self.cwd.clone();
+        options.environment = self.environment.clone();
         self.extra = ExtraCommands::load(&options);
         cx.notify();
     }

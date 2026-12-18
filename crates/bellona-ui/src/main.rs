@@ -127,6 +127,9 @@ fn main() {
         );
 
         let store = SettingsStore::load_or_default();
+        if let Some(saved_theme) = store.settings.theme_name.as_deref() {
+            theme::apply_theme_by_name(saved_theme, cx);
+        }
         let initial_route = if store.settings.agents.is_empty() {
             Route::Settings(SettingRoutes::AgentOnboarding)
         } else if store.settings.projects.is_empty() {

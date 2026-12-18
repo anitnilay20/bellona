@@ -399,6 +399,8 @@ pub struct BellonaSettings {
     pub agents: HashMap<Uuid, AgentConnection>,
     #[serde(default)]
     pub last_active_tab: String,
+    #[serde(default)]
+    pub theme_name: Option<String>,
 }
 
 impl BellonaSettings {
@@ -475,6 +477,7 @@ mod tests {
             }],
             agents,
             last_active_tab: "Chat".to_owned(),
+            theme_name: Some("Tokyo Night".to_owned()),
         };
 
         let tmp = std::env::temp_dir().join(format!("bellona-settings-{}.json", Uuid::new_v4()));

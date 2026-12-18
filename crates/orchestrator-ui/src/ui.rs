@@ -1,17 +1,18 @@
 use bellona_components::{IconButton, SquircleCard, radius};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use crate::artifacts::render_artifacts_drawer;
 use crate::state::{
     DragMode, HoveredUnit, IsoGridCanvas, render_iso_plate, render_minimap,
 };
 use crate::{OrchestratorEvent, OrchestratorView};
 
 impl Render for OrchestratorView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
 
         if self.snapshot.project_cwd.is_none() {
@@ -94,11 +95,12 @@ impl Render for OrchestratorView {
             .and_then(|idx| self.orch.clusters.get(idx).cloned().map(|c| (idx, c)));
 
         let this_entity = cx.entity().clone();
-
-        div()
+        let canvas_pane = div()
             .id("orchestrator-canvas")
             .relative()
-            .size_full()
+            .flex_1()
+            .min_w_0()
+            .h_full()
             .bg(theme.background)
             .overflow_hidden()
             .on_mouse_down(
@@ -483,6 +485,22 @@ impl Render for OrchestratorView {
                             this.run_camera_anim(anim_id, cx);
                             cx.notify();
                         })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "orch-artifacts-toggle",
+                            IconName::FileText,
+                            "Toggle Artifacts & Generative UI",
+                        )
+                        .selected(self.show_artifacts)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.show_artifacts = !this.show_artifacts;
+                            if this.show_artifacts {
+                                this.refresh_artifacts(cx);
+                            } else {
+                                cx.notify();
+                            }
+                        })),
                     ),
             )
             .child(
@@ -578,10 +596,31 @@ impl Render for OrchestratorView {
                                                 .on_click(cx.listener(|_, _, _, cx| {
                                                     cx.emit(OrchestratorEvent::OpenIde);
                                                 })),
+                                        )
+                                        .child(
+                                            IconButton::new(
+                                                "orch-card-artifacts",
+                                                IconName::FileText,
+                                                "Open Artifacts Viewer",
+                                            )
+                                            .selected(self.show_artifacts)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.show_artifacts = true;
+                                                this.refresh_artifacts(cx);
+                                            })),
                                         ),
                                 ),
                         ),
                 )
+            });
+
+        h_flex()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(canvas_pane)
+            .when(self.show_artifacts, |row| {
+                row.child(render_artifacts_drawer(self, window, cx))
             })
             .into_any_element()
     }

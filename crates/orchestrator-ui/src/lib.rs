@@ -1,5 +1,6 @@
 //! 2.5D Isometric Command Map UI (`OrchestratorView`).
 
+mod artifacts;
 mod state;
 mod ui;
 
@@ -7,7 +8,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter};
-use orchestrator_core::ProjectSnapshot;
+use orchestrator_core::{ArtifactItem, ProjectSnapshot, discover_project_artifacts};
 
 pub use orchestrator_core;
 pub use state::{
@@ -19,6 +20,7 @@ pub enum OrchestratorEvent {
     OpenDomainChat { domain_name: String },
     OpenIde,
     OpenProjectOnboarding,
+    OpenArtifactInBrowser(PathBuf),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -44,6 +46,9 @@ pub fn panel(options: PanelOptions, cx: &mut App) -> Entity<OrchestratorView> {
 pub struct OrchestratorView {
     pub orch: OrchestratorState,
     pub snapshot: ProjectSnapshot,
+    pub artifacts: Vec<ArtifactItem>,
+    pub show_artifacts: bool,
+    pub selected_artifact: usize,
 }
 
 impl EventEmitter<OrchestratorEvent> for OrchestratorView {}
@@ -74,10 +79,32 @@ impl OrchestratorView {
         })
         .detach();
 
+        let artifacts = snapshot
+            .project_cwd
+            .as_deref()
+            .map(discover_project_artifacts)
+            .unwrap_or_default();
+
         Self {
             orch: OrchestratorState::from_snapshot(&snapshot),
             snapshot,
+            artifacts,
+            show_artifacts: false,
+            selected_artifact: 0,
         }
+    }
+
+    pub fn refresh_artifacts(&mut self, cx: &mut Context<Self>) {
+        self.artifacts = self
+            .snapshot
+            .project_cwd
+            .as_deref()
+            .map(discover_project_artifacts)
+            .unwrap_or_default();
+        if self.selected_artifact >= self.artifacts.len() {
+            self.selected_artifact = 0;
+        }
+        cx.notify();
     }
 
     pub fn set_project(
@@ -88,7 +115,7 @@ impl OrchestratorView {
     ) {
         self.snapshot = ProjectSnapshot::load(project_name, project_cwd);
         self.orch = OrchestratorState::from_snapshot(&self.snapshot);
-        cx.notify();
+        self.refresh_artifacts(cx);
     }
 
     pub fn focus_cluster(&mut self, idx: usize, cx: &mut Context<Self>) {

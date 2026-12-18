@@ -1,0 +1,50 @@
+{
+  "name": "Material Dark",
+  "themes": [
+    {
+      "is_default": false,
+      "name": "Material Dark",
+      "mode": "dark",
+      "colors": {
+        "background": "#121212",
+        "foreground": "#eeffff",
+        "border": "#2a2a2a",
+        "input.border": "#383838",
+        "muted.background": "#1b1b1b",
+        "muted.foreground": "#8f93a2",
+        "popover.background": "#242424",
+        "popover.foreground": "#eeffff",
+        "primary.background": "#82aaff",
+        "primary.foreground": "#0d1117",
+        "primary.hover.background": "#9cc0ff",
+        "secondary.background": "#242424",
+        "secondary.foreground": "#eeffff",
+        "secondary.hover.background": "#303030",
+        "accent.background": "#242424",
+        "accent.foreground": "#eeffff",
+        "sidebar.background": "#181818",
+        "sidebar.foreground": "#b2ccd6",
+        "sidebar.border": "#2a2a2a",
+        "list.background": "#181818",
+        "list.active.background": "#262626",
+        "list.active.border": "#383838",
+        "list.hover.background": "#202020",
+        "success.background": "#182e20",
+        "success.foreground": "#c3e88d",
+        "warning.background": "#2f2614",
+        "warning.foreground": "#ffcb6b",
+        "danger.background": "#34181e",
+        "danger.foreground": "#f07178",
+        "info.background": "#172642",
+        "info.foreground": "#82aaff",
+        "base.green": "#c3e88d",
+        "base.red": "#f07178",
+        "base.yellow": "#ffcb6b",
+        "base.blue": "#82aaff",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#ffffff24",
+        "scrollbar.thumb.hover.background": "#ffffff55"
+      }
+    }
+  ]
+}

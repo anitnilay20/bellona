@@ -53,7 +53,9 @@ impl Settings {
                 .iter()
                 .map(|s| s.title())
                 .collect(),
-            SettingRoutes::AgentOnboarding | SettingRoutes::ProjectOnboarding => Vec::new(),
+            SettingRoutes::AgentOnboarding
+            | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Appearance => Vec::new(),
         }
     }
 
@@ -71,7 +73,9 @@ impl Settings {
                     .position(|s| Some(*s) == section)
                     .unwrap_or_default()
             }
-            SettingRoutes::AgentOnboarding | SettingRoutes::ProjectOnboarding => 0,
+            SettingRoutes::AgentOnboarding
+            | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Appearance => 0,
         }
     }
 
@@ -95,7 +99,9 @@ impl Settings {
                 self.ide_settings
                     .update(cx, |view, cx| view.set_section(section, cx));
             }
-            SettingRoutes::AgentOnboarding | SettingRoutes::ProjectOnboarding => {}
+            SettingRoutes::AgentOnboarding
+            | SettingRoutes::ProjectOnboarding
+            | SettingRoutes::Appearance => {}
         }
     }
 }

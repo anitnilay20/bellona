@@ -1,0 +1,50 @@
+{
+  "name": "Catppuccin Latte",
+  "themes": [
+    {
+      "is_default": false,
+      "name": "Catppuccin Latte",
+      "mode": "light",
+      "colors": {
+        "background": "#eff1f5",
+        "foreground": "#4c4f69",
+        "border": "#ccd0da",
+        "input.border": "#bcc0cc",
+        "muted.background": "#e6e9ef",
+        "muted.foreground": "#6c6f85",
+        "popover.background": "#ffffff",
+        "popover.foreground": "#4c4f69",
+        "primary.background": "#8839ef",
+        "primary.foreground": "#ffffff",
+        "primary.hover.background": "#7287fd",
+        "secondary.background": "#dce0e8",
+        "secondary.foreground": "#4c4f69",
+        "secondary.hover.background": "#ccd0da",
+        "accent.background": "#dce0e8",
+        "accent.foreground": "#4c4f69",
+        "sidebar.background": "#e6e9ef",
+        "sidebar.foreground": "#5c5f77",
+        "sidebar.border": "#ccd0da",
+        "list.background": "#e6e9ef",
+        "list.active.background": "#dce0e8",
+        "list.active.border": "#bcc0cc",
+        "list.hover.background": "#dfe3ec",
+        "success.background": "#dff2e2",
+        "success.foreground": "#40a02b",
+        "warning.background": "#f6ecd4",
+        "warning.foreground": "#df8e1d",
+        "danger.background": "#f7dde3",
+        "danger.foreground": "#d20f39",
+        "info.background": "#dde8f9",
+        "info.foreground": "#1e66f5",
+        "base.green": "#40a02b",
+        "base.red": "#d20f39",
+        "base.yellow": "#df8e1d",
+        "base.blue": "#1e66f5",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#4c4f6928",
+        "scrollbar.thumb.hover.background": "#4c4f6958"
+      }
+    }
+  ]
+}

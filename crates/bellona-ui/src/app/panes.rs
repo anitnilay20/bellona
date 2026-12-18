@@ -341,6 +341,10 @@ impl App {
                 });
                 cx.notify();
             }
+            OrchestratorEvent::OpenArtifactInBrowser(path) => {
+                let url = format!("file://{}", path.display());
+                self.open_in_browser(&url, window, cx);
+            }
         }
     }
 

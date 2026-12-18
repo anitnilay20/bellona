@@ -378,6 +378,16 @@ impl App {
                                 });
                             }),
                     )
+                    .child(section_label("Preferences", cx))
+                    .child(
+                        SidebarRow::new("sb-set-appearance", IconName::Palette, "Appearance")
+                            .active(tab == SettingRoutes::Appearance)
+                            .on_click(|_, _, cx| {
+                                cx.update_global::<Router, _>(|r, _| {
+                                    r.push(Route::Settings(SettingRoutes::Appearance));
+                                });
+                            }),
+                    )
                     .child(section_label("Integrations", cx))
                     .child(self.settings_integration(
                         "sb-set-browser",

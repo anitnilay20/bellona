@@ -1,4 +1,5 @@
 pub mod agent_onboarding;
+pub mod appearance_settings;
 pub mod chat_settings;
 pub mod project_onboarding;
 pub mod store;
@@ -16,6 +17,7 @@ use gpui_kit::{AppContext, BorrowAppContext, Context, Entity, EventEmitter, Wind
 
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::agent_onboarding::AgentOnboarding;
+use crate::settings::appearance_settings::AppearanceSettingsPage;
 use crate::settings::chat_settings::ChatSettingsPage;
 use crate::settings::project_onboarding::{OnboardingCompletedEvent, OnboardingView};
 use crate::settings::terminal_settings::TerminalSettingsPage;
@@ -24,6 +26,7 @@ pub struct Settings {
     pub active: SettingRoutes,
     pub agent_onboarding: Entity<AgentOnboarding>,
     pub project_onboarding: Entity<OnboardingView>,
+    pub appearance_settings: Entity<AppearanceSettingsPage>,
     pub browser_settings: Entity<browser_ui::SettingsPage>,
     pub terminal_settings: Entity<TerminalSettingsPage>,
     pub chat_settings: Entity<ChatSettingsPage>,
@@ -108,6 +111,7 @@ impl Settings {
         .detach();
 
         // The pages of each integration are listed in Bellona's settings sidebar.
+        let appearance_settings = AppearanceSettingsPage::new(cx);
         let browser_settings = browser_ui::SettingsPage::new(window, cx);
         browser_settings.update(cx, |page, cx| page.set_embedded(true, cx));
         let terminal_settings = TerminalSettingsPage::new(window, cx);
@@ -126,6 +130,7 @@ impl Settings {
             active,
             agent_onboarding,
             project_onboarding,
+            appearance_settings,
             browser_settings,
             terminal_settings,
             chat_settings,

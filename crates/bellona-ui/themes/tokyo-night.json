@@ -1,0 +1,50 @@
+{
+  "name": "Tokyo Night",
+  "themes": [
+    {
+      "is_default": false,
+      "name": "Tokyo Night",
+      "mode": "dark",
+      "colors": {
+        "background": "#1a1b26",
+        "foreground": "#c0caf5",
+        "border": "#292e42",
+        "input.border": "#3b4261",
+        "muted.background": "#16161e",
+        "muted.foreground": "#737aa2",
+        "popover.background": "#24283b",
+        "popover.foreground": "#c0caf5",
+        "primary.background": "#7aa2f7",
+        "primary.foreground": "#15161e",
+        "primary.hover.background": "#89b4fa",
+        "secondary.background": "#24283b",
+        "secondary.foreground": "#c0caf5",
+        "secondary.hover.background": "#2f3549",
+        "accent.background": "#24283b",
+        "accent.foreground": "#c0caf5",
+        "sidebar.background": "#16161e",
+        "sidebar.foreground": "#a9b1d6",
+        "sidebar.border": "#292e42",
+        "list.background": "#16161e",
+        "list.active.background": "#292e42",
+        "list.active.border": "#3b4261",
+        "list.hover.background": "#1f2335",
+        "success.background": "#192d26",
+        "success.foreground": "#9ece6a",
+        "warning.background": "#2f2618",
+        "warning.foreground": "#e0af68",
+        "danger.background": "#341b24",
+        "danger.foreground": "#f7768e",
+        "info.background": "#1b2744",
+        "info.foreground": "#7aa2f7",
+        "base.green": "#9ece6a",
+        "base.red": "#f7768e",
+        "base.yellow": "#e0af68",
+        "base.blue": "#7aa2f7",
+        "scrollbar.background": "#00000000",
+        "scrollbar.thumb.background": "#c0caf524",
+        "scrollbar.thumb.hover.background": "#c0caf555"
+      }
+    }
+  ]
+}

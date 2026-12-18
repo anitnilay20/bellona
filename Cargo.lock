@@ -979,6 +979,7 @@ dependencies = [
  "serde",
  "serde_json",
  "similar",
+ "tempfile",
  "terminal-core",
  "thiserror 2.0.21",
  "tokio",

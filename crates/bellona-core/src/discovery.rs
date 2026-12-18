@@ -168,10 +168,7 @@ pub fn ai_discover_workspace_domains_sync(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
-    let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!(
-        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
-    );
+    let full_prompt = scan_prompt(root, provider, base_prompt);
     if let Ok(parsed) = invoke_provider_scan(root, provider, &full_prompt)
         && !parsed.is_empty()
     {
@@ -211,10 +208,7 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
         .filter(|s| !s.is_empty())
         .unwrap_or(AI_DOMAIN_SCAN_PROMPT);
     on_line(&format!("Building repository snapshot for {}...", root.display()));
-    let snapshot = build_repo_snapshot(root);
-    let full_prompt = format!(
-        "{base_prompt}{OUTPUT_SCHEMA_INSTRUCTION}\n\nRepository Snapshot:\n{snapshot}"
-    );
+    let full_prompt = scan_prompt(root, provider, base_prompt);
     let agent_label = binary_override
         .map(str::trim)
         .filter(|b| !b.is_empty())
@@ -239,6 +233,84 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
     (fallback, "manifest-fallback".into())
 }
 
+fn scan_prompt(root: &Path, provider: &str, base: &str) -> String {
+    let output = if provider == "rovo" {
+        "\n\nReturn the discovered domains in the domains field of the output schema."
+    } else {
+        OUTPUT_SCHEMA_INSTRUCTION
+    };
+    format!(
+        "{base}{output}\n\nRepository Snapshot:\n{}",
+        build_repo_snapshot(root)
+    )
+}
+
+#[derive(Deserialize)]
+struct RawDomain {
+    id: String,
+    name: String,
+    glob_scope: String,
+}
+
+impl RawDomain {
+    fn discovered(self, provider: &str) -> DiscoveredDomain {
+        DiscoveredDomain {
+            id: self.id,
+            name: self.name,
+            glob_scope: self.glob_scope,
+            source: format!("ai:{provider}"),
+        }
+    }
+}
+
+fn run_rovo_scan(root: &Path, binary: Option<&str>, prompt: &str) -> Result<Vec<DiscoveredDomain>> {
+    #[derive(Deserialize)]
+    struct Scan {
+        domains: Vec<RawDomain>,
+    }
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": { "domains": { "type": "array", "items": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"}, "name": {"type": "string"},
+                "glob_scope": {"type": "string"}, "evidence": {"type": "string"}
+            },
+            "required": ["id", "name", "glob_scope", "evidence"]
+        }}},
+        "required": ["domains"]
+    })
+    .to_string();
+    let dir = tempfile::tempdir()?;
+    let output = dir.path().join("domains.json");
+    let path = output
+        .to_str()
+        .ok_or_else(|| anyhow!("Rovo output path must be valid UTF-8"))?;
+    let bin = binary
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or("rovo");
+    run_cli_prompt(
+        root,
+        bin,
+        &[
+            "run",
+            "--output-file",
+            path,
+            "--output-schema",
+            &schema,
+            "--",
+            prompt,
+        ],
+    )?;
+    let scan: Scan = serde_json::from_reader(std::fs::File::open(output)?)?;
+    Ok(scan
+        .domains
+        .into_iter()
+        .map(|d| d.discovered("rovo"))
+        .collect())
+}
+
 fn invoke_provider_scan_streaming(
     repo_root: &Path,
     provider: &str,
@@ -246,6 +318,9 @@ fn invoke_provider_scan_streaming(
     prompt: &str,
     on_line: &mut impl FnMut(&str),
 ) -> Result<Vec<DiscoveredDomain>> {
+    if provider == "rovo" {
+        return run_rovo_scan(repo_root, binary_override, prompt);
+    }
     let raw_output = crate::project_config::run_provider_cli_in_dir_streaming_with_binary(
         Some(repo_root),
         provider,
@@ -262,6 +337,7 @@ fn invoke_provider_scan(
     prompt: &str,
 ) -> Result<Vec<DiscoveredDomain>> {
     let raw_output = match provider {
+        "rovo" => return run_rovo_scan(repo_root, None, prompt),
         "anthropic" => run_cli_prompt(
             repo_root,
             "claude",
@@ -352,23 +428,8 @@ fn parse_domains_json(raw: &str, provider: &str) -> Result<Vec<DiscoveredDomain>
     let end = raw.rfind(']').ok_or_else(|| anyhow!("Unclosed JSON array in AI output"))?;
     let slice = &raw[start..=end];
 
-    #[derive(Deserialize)]
-    struct RawDom {
-        id: String,
-        name: String,
-        glob_scope: String,
-    }
-
-    let items: Vec<RawDom> = serde_json::from_str(slice)?;
-    Ok(items
-        .into_iter()
-        .map(|d| DiscoveredDomain {
-            id: d.id,
-            name: d.name,
-            glob_scope: d.glob_scope,
-            source: format!("ai:{provider}"),
-        })
-        .collect())
+    let items: Vec<RawDomain> = serde_json::from_str(slice)?;
+    Ok(items.into_iter().map(|d| d.discovered(provider)).collect())
 }
 
 fn build_repo_snapshot(root: &Path) -> String {
@@ -504,6 +565,52 @@ mod tests {
         assert!(ids.contains(&"bellona-core"), "missing bellona-core in {ids:?}");
         assert!(ids.contains(&"bellona-ui"), "missing bellona-ui in {ids:?}");
         assert!(ids.contains(&"verify"), "missing verify in {ids:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rovo_scan_uses_the_final_answer_in_the_selected_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let project = tempfile::tempdir().unwrap();
+        let cli = project.path().join("test rovo");
+        std::fs::write(&cli, r#"#!/bin/sh
+set -eu
+test "$#" -eq 7 && test "$1" = run && test "$2" = --output-file && test "$4" = --output-schema && test "$6" = -- || exit 2
+test -f 'test rovo' || exit 3
+case "$7" in *"Domain scan fixture"*) ;; *) exit 4 ;; esac
+printf '%s' "$3" > output-path
+echo '[progress] scanning workspace'
+if test -f fail; then echo 'test scan failed' >&2; exit 5; fi
+if test -f missing; then exit 0; fi
+if test -f malformed; then echo junk > "$3"; exit 0; fi
+if test -f empty; then echo '{"domains":[]}' > "$3"; exit 0; fi
+printf '%s' '{"domains":[{"id":"web","name":"Web","glob_scope":"web/**","evidence":"web/Cargo.toml"}]}' > "$3"
+"#).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let scan = || {
+            ai_discover_workspace_domains_streaming_with_binary(
+                project.path(),
+                "rovo",
+                cli.to_str(),
+                Some("Domain scan fixture"),
+                |_| {},
+            )
+        };
+        let (domains, source) = scan();
+        assert_eq!(source, "ai:rovo");
+        assert_eq!(domains.len(), 1);
+        assert_eq!(domains[0].id, "web");
+        assert_eq!(domains[0].source, "ai:rovo");
+        let output = std::fs::read_to_string(project.path().join("output-path")).unwrap();
+        assert!(!Path::new(&output).exists());
+        for flag in ["missing", "malformed", "empty", "fail"] {
+            std::fs::write(project.path().join(flag), "").unwrap();
+            assert_eq!(scan().1, "manifest-fallback");
+            std::fs::remove_file(project.path().join(flag)).unwrap();
+            let output = std::fs::read_to_string(project.path().join("output-path")).unwrap();
+            assert!(!Path::new(&output).exists());
+        }
     }
 
     #[test]

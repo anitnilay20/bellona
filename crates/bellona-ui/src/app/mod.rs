@@ -1,3 +1,6 @@
+mod agents;
+mod mcp;
+mod panes;
 mod ui;
 
 use std::path::PathBuf;
@@ -5,7 +8,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use browser_ui::{BrowserWindow, PanelOptions as BrowserPanelOptions};
+use chat_ui::ChatView;
 use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window};
+use ide_ui::IdeWorkspace;
 use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalView};
 
 use crate::router::Router;
@@ -48,13 +53,45 @@ pub struct App {
     pub terminal_panel: Option<Entity<TerminalPanel>>,
     pub log_tab: Option<Entity<TerminalView>>,
     pub settings_view: Entity<Settings>,
+    browser_full_width: bool,
+    /// Claude Code's chat (the Chats route), created on first use.
+    pub chat: Option<Entity<ChatView>>,
+    /// The code editor (the IDE route), created on first use.
+    pub ide: Option<Entity<IdeWorkspace>>,
+    /// The project folder the chat and IDE were opened on.
+    pane_cwd: Option<PathBuf>,
+    /// Claude's shell commands whose start is in the Agent Output tab.
+    agent_commands: std::collections::HashSet<String>,
+    /// The unified MCP server's socket for the active project (`app/mcp.rs`).
+    mcp_socket: Option<bellona_core::McpSocketHandle>,
+    mcp_root: Option<PathBuf>,
+    /// The agent picked in the Chats sidebar, per project.
+    chat_picks: std::collections::HashMap<uuid::Uuid, uuid::Uuid>,
+    /// The onboarded agent the chat runs (`None`: stopped).
+    chat_agent: Option<bellona_core::settings::AgentConnection>,
 }
 
 impl App {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<Router>(|_, cx| cx.notify()).detach();
-        cx.observe_global::<SettingsStore>(|_, cx| cx.notify())
-            .detach();
+        cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
+            // The socket first: the chat restarts with its address.
+            this.sync_mcp(cx);
+            this.sync_project(window, cx);
+            cx.notify();
+        })
+        .detach();
+
+        // Settings → IDE: "Edit JSON" and install buttons go to the app's IDE.
+        let settings_view = cx.new(|cx| Settings::new(window, cx));
+        cx.subscribe_in(
+            &settings_view,
+            window,
+            |this, _, event: &ide_ui::SettingsEvent, window, cx| {
+                this.on_ide_settings_event(event, window, cx)
+            },
+        )
+        .detach();
 
         let win_handle = window.window_handle();
         let app_entity = cx.entity().clone();
@@ -69,8 +106,21 @@ impl App {
 
         let app_entity_task = cx.entity().clone();
         cx.set_global(TerminalTaskSink(Rc::new(move |cwd, window, cx| {
-            Some(app_entity_task.update(cx, |this, cx| this.open_terminal_task_tab(cwd, window, cx)))
+            Some(
+                app_entity_task.update(cx, |this, cx| this.open_terminal_task_tab(cwd, window, cx)),
+            )
         })));
+
+        // The socket's listener may not get to clean up before the process ends.
+        cx.on_app_quit(|this, _| {
+            this.stop_mcp();
+            async {}
+        })
+        .detach();
+        let app = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = app.update(cx, |this, cx| this.sync_mcp(cx));
+        });
 
         Self {
             sidebar_open: true,
@@ -85,7 +135,16 @@ impl App {
             terminal_reset_on_close: false,
             terminal_panel: None,
             log_tab: None,
-            settings_view: cx.new(|cx| Settings::new(window, cx)),
+            settings_view,
+            browser_full_width: false,
+            chat: None,
+            ide: None,
+            pane_cwd: None,
+            agent_commands: Default::default(),
+            mcp_socket: None,
+            mcp_root: None,
+            chat_picks: Default::default(),
+            chat_agent: None,
         }
     }
 
@@ -128,19 +187,18 @@ impl App {
             return panel.clone();
         }
         let cwd = self.active_cwd(cx);
-        let panel = terminal_ui::panel(
-            TerminalPanelOptions::new(cwd).worktrees(false),
-            window,
-            cx,
-        );
-        cx.subscribe(&panel, |this, _, event: &terminal_ui::TerminalPanelEvent, cx| {
-            if matches!(event, terminal_ui::TerminalPanelEvent::LastTabClosed) {
-                this.terminal_open = false;
-                this.terminal_reset_on_close = true;
-                this.animate_panel(PanelKind::Terminal, false, cx);
-                cx.notify();
-            }
-        })
+        let panel = terminal_ui::panel(TerminalPanelOptions::new(cwd).worktrees(false), window, cx);
+        cx.subscribe(
+            &panel,
+            |this, _, event: &terminal_ui::TerminalPanelEvent, cx| {
+                if matches!(event, terminal_ui::TerminalPanelEvent::LastTabClosed) {
+                    this.terminal_open = false;
+                    this.terminal_reset_on_close = true;
+                    this.animate_panel(PanelKind::Terminal, false, cx);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         self.terminal_panel = Some(panel.clone());
         panel
@@ -211,6 +269,12 @@ impl App {
             panel.update(cx, |b, cx| b.set_visible(true, cx));
         }
         self.animate_panel(PanelKind::Browser, self.browser_open, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_browser_full_width(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.browser_full_width = !self.browser_full_width;
+        self.animate_panel(PanelKind::Browser, true, cx);
         cx.notify();
     }
 

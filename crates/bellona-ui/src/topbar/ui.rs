@@ -23,6 +23,7 @@ impl RenderOnce for TopBar {
         let on_toggle = self.on_toggle_sidebar;
         let on_toggle_browser = self.on_toggle_browser;
         let on_toggle_terminal = self.on_toggle_terminal;
+        let on_browser_full_width = self.on_browser_full_width;
 
         TitleBar::new().h(px(44.0)).bg(bg).border_b_0().child(
             h_flex()
@@ -94,6 +95,19 @@ impl RenderOnce for TopBar {
                                 btn.on_click(move |ev, win, cx| cb(ev, win, cx))
                             }),
                         )
+                        .when(self.browser_open, |this| {
+                            this.child(
+                                IconButton::new(
+                                    "browser-full-wdith",
+                                    IconName::Maximize,
+                                    "Expand Browser Window",
+                                )
+                                .when(browser_open, |btn| btn.color(fg))
+                                .when_some(on_browser_full_width, |btn, cb| {
+                                    btn.on_click(move |ev, win, cx| cb(ev, win, cx))
+                                }),
+                            )
+                        })
                         .child(
                             IconButton::new(
                                 "browser-sb",

@@ -9,6 +9,8 @@ bellona-components = { path = "../bellona-components" }
 bellona-core = { path = "../bellona-core" }
 browser-core = { path = "../browser-core" }
 browser-ui = { path = "../browser-ui" }
+chat-ui = { path = "../chat-ui" }
+ide-ui = { path = "../ide-ui" }
 terminal-core = { path = "../terminal-core" }
 terminal-ui = { path = "../terminal-ui" }
 tokio = { workspace = true }

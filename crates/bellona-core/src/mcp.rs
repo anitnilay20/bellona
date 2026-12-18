@@ -35,6 +35,7 @@ pub struct McpServer {
     engine: Arc<CoreEngine>,
     browser_dispatch: Option<browser_core::agent::Dispatch>,
     terminal_dispatch: Option<terminal_core::agent::Dispatch>,
+    ide_dispatch: Option<ide_core::agent::Dispatch>,
 }
 
 impl McpServer {
@@ -43,6 +44,7 @@ impl McpServer {
             engine,
             browser_dispatch: None,
             terminal_dispatch: None,
+            ide_dispatch: None,
         }
     }
 
@@ -53,6 +55,14 @@ impl McpServer {
 
     pub fn with_terminal_dispatch(mut self, dispatch: terminal_core::agent::Dispatch) -> Self {
         self.terminal_dispatch = Some(dispatch);
+        self
+    }
+
+    /// The IDE's tools (`list_projects`, `read_file`, `search`, `get_diagnostics`, `hover`,
+    /// `find_definition`, `open_file`, `edit_file`, `write_file`, `save_file`). The IDE
+    /// applies its own permission setting: edits can wait for the user to allow them.
+    pub fn with_ide_dispatch(mut self, dispatch: ide_core::agent::Dispatch) -> Self {
+        self.ide_dispatch = Some(dispatch);
         self
     }
 
@@ -151,12 +161,14 @@ impl McpServer {
                         }
                     }),
                 ];
-                if let Some(browser_tools) = browser_core::agent::tools::list().as_array() {
-                    tools.extend(browser_tools.iter().cloned());
-                }
-                if let Some(terminal_tools) = terminal_core::agent::tools::list().as_array() {
-                    tools.extend(terminal_tools.iter().cloned());
-                }
+                // Each crate lists its tools as `{ "tools": [...] }`.
+                tools.extend(listed(browser_core::agent::tools::list()));
+                tools.extend(listed(ide_core::agent::tools::list()));
+                tools.extend(listed(terminal_core::agent::tools::list()));
+                // `wait_for` is both the browser's and the terminal's: list it once (a call
+                // with a `terminal` argument goes to the terminal).
+                let mut seen = std::collections::HashSet::new();
+                tools.retain(|t| seen.insert(t["name"].as_str().unwrap_or_default().to_string()));
                 JsonRpcResponse {
                     jsonrpc: "2.0",
                     id,
@@ -252,6 +264,22 @@ impl McpServer {
                     });
                 }
                 ok_tool_result(id, format!("Evidence recorded for {task_id} (passed={passed})"))
+            }
+            other if is_ide_tool(other) => {
+                use ide_core::agent::ToolOutput;
+                let out = match (ide_core::agent::tools::parse(other, &args), &self.ide_dispatch) {
+                    (Err(err), _) => ToolOutput::error(err),
+                    (Ok(_), None) => ToolOutput::error("The IDE is not attached in this session."),
+                    (Ok(cmd), Some(dispatch)) => dispatch(cmd)
+                        .recv()
+                        .unwrap_or_else(|_| ToolOutput::error("The IDE closed before answering.")),
+                };
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(out.to_json()),
+                    error: None,
+                }
             }
             other => {
                 let prefer_terminal = args.get("terminal").is_some();
@@ -474,6 +502,24 @@ pub async fn bridge_stdio_to_unix(socket_path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// One of the IDE's tools (their names are distinct from the browser's and terminal's).
+fn is_ide_tool(name: &str) -> bool {
+    listed(ide_core::agent::tools::list())
+        .iter()
+        .any(|t| t["name"] == name)
+}
+
+/// The tools in a crate's `tools::list()` (`{ "tools": [...] }`).
+fn listed(list: Value) -> Vec<Value> {
+    match list {
+        Value::Object(mut map) => match map.remove("tools") {
+            Some(Value::Array(tools)) => tools,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
 fn ok_tool_result(id: Value, text: String) -> JsonRpcResponse {
     JsonRpcResponse {
         jsonrpc: "2.0",
@@ -503,8 +549,14 @@ mod tests {
             params: None,
         };
         let list_resp = mcp.handle_request(&list_req);
-        let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().len();
-        assert_eq!(tools, 4);
+        let tools = list_resp.result.unwrap()["tools"].as_array().unwrap().clone();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        // Bellona's four, then the browser's, the IDE's and the terminal's.
+        assert!(names.contains(&"bellona_heartbeat"));
+        assert!(names.contains(&"navigate"));
+        assert!(names.contains(&"get_diagnostics"));
+        assert!(names.contains(&"run_command"));
+        assert_eq!(names.iter().filter(|n| **n == "wait_for").count(), 1);
 
         let call_req = JsonRpcRequest {
             jsonrpc: "2.0".into(),
@@ -529,6 +581,42 @@ mod tests {
     // Keep StateStore import referenced cleanly in test module
     #[allow(dead_code)]
     fn _unused(_: &StateStore) {}
+
+    #[test]
+    fn mcp_routes_ide_tools_to_the_ide() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let call = |mcp: &McpServer, name: &str, args: Value| {
+            let req = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(7)),
+                method: "tools/call".into(),
+                params: Some(json!({ "name": name, "arguments": args })),
+            };
+            mcp.handle_request(&req).result.unwrap()
+        };
+
+        // No IDE attached: a tool error, not "Unknown tool".
+        let detached = McpServer::new(engine.clone());
+        let out = call(&detached, "read_file", json!({ "path": "/tmp/a.rs" }));
+        assert_eq!(out["isError"], true);
+        assert!(out.to_string().contains("not attached"));
+
+        let dispatch: ide_core::agent::Dispatch = Arc::new(|command| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let text = match command {
+                ide_core::agent::Command::ReadFile { path, .. } => format!("read {path}"),
+                _ => "other".to_string(),
+            };
+            tx.send(ide_core::agent::ToolOutput::text(text)).unwrap();
+            rx
+        });
+        let attached = McpServer::new(engine).with_ide_dispatch(dispatch);
+        let out = call(&attached, "read_file", json!({ "path": "/tmp/a.rs" }));
+        assert!(out.to_string().contains("read /tmp/a.rs"), "{out}");
+        // Bad arguments come back as the IDE's own message.
+        let out = call(&attached, "read_file", json!({}));
+        assert_eq!(out["isError"], true);
+    }
 
     #[tokio::test]
     async fn mcp_unix_socket_serves_initialize_and_lease_calls() {

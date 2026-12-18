@@ -131,6 +131,20 @@ pub fn sync_with_settings(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// A [`Dispatch`] that hands agent commands to the browser, for another MCP server
+/// (such as Bellona's unified one) to serve the browser's tools. Works whether or not
+/// the browser's own HTTP server is on. `None` before [`crate::init`].
+pub fn dispatch(cx: &App) -> Option<Dispatch> {
+    let queue = cx.try_global::<Agent>()?.queue.clone();
+    Some(std::sync::Arc::new(move |command| {
+        let (reply, answer) = mpsc::channel();
+        if let Err(err) = queue.unbounded_send(Job { command, reply }) {
+            let _ = err.into_inner().reply.send(ToolOutput::error("The browser is shutting down"));
+        }
+        answer
+    }))
+}
+
 /// Makes a new token; agents set up with the old one must be set up again.
 pub fn reset_token(cx: &mut App) {
     match agent::new_token() {

@@ -13,6 +13,27 @@ use gpui_kit::{
 actions!(bellona, [Quit, CloseWindow, ToggleFullscreen]);
 
 fn main() {
+    // `bellona-ui --mcp-bridge <socket>`: what the chat's Claude Code runs to reach the
+    // unified MCP server (stdio to the app's socket). Nothing else may write to stdout.
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--mcp-bridge") {
+        let Some(socket) = args.next() else {
+            eprintln!("usage: bellona-ui --mcp-bridge <socket>");
+            std::process::exit(2);
+        };
+        let result = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(runtime) => runtime
+                .block_on(bellona_core::bridge_stdio_to_unix(std::path::Path::new(&socket)))
+                .map_err(|err| err.to_string()),
+            Err(err) => Err(err.to_string()),
+        };
+        if let Err(err) = result {
+            eprintln!("bellona MCP bridge: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let _log_guard = bellona_core::logging::init("info,bellona_core=debug,bellona_ui=debug");
     application().with_assets(BellonaAssets).run(|cx| {
         init(cx);
@@ -82,6 +103,24 @@ fn main() {
         );
         terminal_ui::init(
             terminal_ui::Options::new("Bellona").menus(false),
+            cx,
+        );
+        let chat_dir = bellona_core::config_dir::config_root()
+            .unwrap_or_else(|| PathBuf::from(".bellona"))
+            .join("chat");
+        chat_ui::init(
+            chat_ui::Options::new("Bellona")
+                .data_dir(chat_dir)
+                .menus(false),
+            cx,
+        );
+        let ide_dir = bellona_core::config_dir::config_root()
+            .unwrap_or_else(|| PathBuf::from(".bellona"))
+            .join("ide");
+        ide_ui::init(
+            ide_ui::Options::new("Bellona")
+                .settings(ide_ui::IdeSettings { data_dir: ide_dir })
+                .menus(false),
             cx,
         );
 

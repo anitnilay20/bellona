@@ -4,6 +4,8 @@ pub enum SettingRoutes {
     ProjectOnboarding,
     Browser,
     Terminal,
+    Chat,
+    Ide,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -25,6 +27,8 @@ impl Route {
             Self::Settings(SettingRoutes::ProjectOnboarding) => "Project Onboarding",
             Self::Settings(SettingRoutes::Browser) => "Browser Settings",
             Self::Settings(SettingRoutes::Terminal) => "Terminal Settings",
+            Self::Settings(SettingRoutes::Chat) => "Chat Settings",
+            Self::Settings(SettingRoutes::Ide) => "IDE Settings",
         }
     }
 
@@ -37,6 +41,8 @@ impl Route {
             Self::Settings(SettingRoutes::ProjectOnboarding) => "settings/project-onboarding",
             Self::Settings(SettingRoutes::Browser) => "settings/browser",
             Self::Settings(SettingRoutes::Terminal) => "settings/terminal",
+            Self::Settings(SettingRoutes::Chat) => "settings/chat",
+            Self::Settings(SettingRoutes::Ide) => "settings/ide",
         }
     }
 
@@ -48,6 +54,8 @@ impl Route {
             "settings/project-onboarding" => Self::Settings(SettingRoutes::ProjectOnboarding),
             "settings/browser" => Self::Settings(SettingRoutes::Browser),
             "settings/terminal" => Self::Settings(SettingRoutes::Terminal),
+            "settings/chat" => Self::Settings(SettingRoutes::Chat),
+            "settings/ide" => Self::Settings(SettingRoutes::Ide),
             _ => Self::Chats,
         }
     }
@@ -166,6 +174,8 @@ mod tests {
             Route::Settings(SettingRoutes::ProjectOnboarding),
             Route::Settings(SettingRoutes::Browser),
             Route::Settings(SettingRoutes::Terminal),
+            Route::Settings(SettingRoutes::Chat),
+            Route::Settings(SettingRoutes::Ide),
         ] {
             assert_eq!(Route::from_path(route.to_path()), route);
         }

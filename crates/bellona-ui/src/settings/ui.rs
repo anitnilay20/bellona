@@ -20,6 +20,8 @@ impl Settings {
             SettingRoutes::ProjectOnboarding => self.project_onboarding.clone().into_any_element(),
             SettingRoutes::Browser => self.browser_settings.clone().into_any_element(),
             SettingRoutes::Terminal => self.terminal_settings.clone().into_any_element(),
+            SettingRoutes::Chat => self.chat_settings.clone().into_any_element(),
+            SettingRoutes::Ide => self.ide_settings.clone().into_any_element(),
         }
     }
 }

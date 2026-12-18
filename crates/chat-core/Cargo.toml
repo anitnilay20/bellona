@@ -1,0 +1,19 @@
+[package]
+name = "chat-core"
+description = "The UI-free half of Bellona's chat: drives coding agents (Claude Code, ACP agents, Codex, CodeRabbit, any CLI) behind one interface, and keeps the transcript, saved sessions and file changes."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+serde_json = { workspace = true }
+futures = "0.3"
+parking_lot = "0.12"
+# Diffs for file edits in tool cards.
+similar = "2"
+
+# The Dock badge.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }

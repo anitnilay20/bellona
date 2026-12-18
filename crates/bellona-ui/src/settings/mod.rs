@@ -1,4 +1,5 @@
 pub mod agent_onboarding;
+pub mod chat_settings;
 pub mod project_onboarding;
 pub mod store;
 pub mod terminal_settings;
@@ -9,10 +10,11 @@ pub use store::SettingsStore;
 use std::rc::Rc;
 
 use bellona_core::settings::save_project_domains;
-use gpui_kit::{AppContext, BorrowAppContext, Context, Entity, Window};
+use gpui_kit::{AppContext, BorrowAppContext, Context, Entity, EventEmitter, Window};
 
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::agent_onboarding::AgentOnboarding;
+use crate::settings::chat_settings::ChatSettingsPage;
 use crate::settings::project_onboarding::{OnboardingCompletedEvent, OnboardingView};
 use crate::settings::terminal_settings::TerminalSettingsPage;
 
@@ -22,7 +24,13 @@ pub struct Settings {
     pub project_onboarding: Entity<OnboardingView>,
     pub browser_settings: Entity<browser_ui::SettingsPage>,
     pub terminal_settings: Entity<TerminalSettingsPage>,
+    pub chat_settings: Entity<ChatSettingsPage>,
+    /// The IDE's own settings (language servers, its agent server). Its "Edit JSON" and
+    /// install buttons are passed on as [`ide_ui::SettingsEvent`]s for the app's IDE.
+    pub ide_settings: Entity<ide_ui::SettingsView>,
 }
+
+impl EventEmitter<ide_ui::SettingsEvent> for Settings {}
 
 impl Settings {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -99,6 +107,12 @@ impl Settings {
 
         let browser_settings = browser_ui::SettingsPage::new(window, cx);
         let terminal_settings = TerminalSettingsPage::new(window, cx);
+        let chat_settings = ChatSettingsPage::new(window, cx);
+        let ide_settings = cx.new(|cx| ide_ui::SettingsView::new(window, cx));
+        cx.subscribe(&ide_settings, |_, _, event: &ide_ui::SettingsEvent, cx| {
+            cx.emit(event.clone())
+        })
+        .detach();
 
         Self {
             active,
@@ -106,6 +120,8 @@ impl Settings {
             project_onboarding,
             browser_settings,
             terminal_settings,
+            chat_settings,
+            ide_settings,
         }
     }
 

@@ -1,0 +1,19 @@
+[package]
+name = "ide-core"
+description = "The UI-free half of Bellona's IDE: languages and language servers, the LSP client, settings, project files and the agent's edit protocol."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+futures = "0.3"
+ignore = "0.4"
+# The same version as GPUI Kit's editor, so LSP types pass straight through.
+lsp-types = { version = "0.97", features = ["proposed"] }
+parking_lot = "0.12"
+# The agent server's access token.
+rand_core = { version = "0.6", features = ["getrandom"] }
+# Line diffs for agent edits.
+similar = "2"

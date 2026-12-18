@@ -6,6 +6,10 @@ members = [
     "crates/bellona-ui",
     "crates/browser-core",
     "crates/browser-ui",
+    "crates/chat-core",
+    "crates/chat-ui",
+    "crates/ide-core",
+    "crates/ide-ui",
     "crates/terminal-core",
     "crates/terminal-ui",
 ]

@@ -15,6 +15,7 @@ pub struct Sidebar {
     header_action: Option<AnyElement>,
     footer: Option<AnyElement>,
     on_close: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    fill: bool,
     children: Vec<AnyElement>,
 }
 
@@ -26,6 +27,7 @@ impl Sidebar {
             header_action: None,
             footer: None,
             on_close: None,
+            fill: false,
             children: Vec::new(),
         }
     }
@@ -42,6 +44,13 @@ impl Sidebar {
 
     pub fn footer(mut self, footer: impl IntoElement) -> Self {
         self.footer = Some(footer.into_any_element());
+        self
+    }
+
+    /// The body is one child that fills it and scrolls itself (a file tree, a virtual
+    /// list), with no padding, instead of a padded, scrolling column of rows.
+    pub fn fill(mut self, fill: bool) -> Self {
+        self.fill = fill;
         self
     }
 
@@ -107,16 +116,28 @@ impl RenderOnce for Sidebar {
                             ),
                     ),
             )
-            .child(
-                v_flex()
-                    .id("context-sidebar-body")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .p(px(10.0))
-                    .gap(px(6.0))
-                    .children(self.children),
-            )
+            .map(|col| {
+                if self.fill {
+                    col.child(
+                        v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .children(self.children),
+                    )
+                } else {
+                    col.child(
+                        v_flex()
+                            .id("context-sidebar-body")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .p(px(10.0))
+                            .gap(px(6.0))
+                            .children(self.children),
+                    )
+                }
+            })
             .when_some(self.footer, |col, footer| {
                 col.child(
                     div()

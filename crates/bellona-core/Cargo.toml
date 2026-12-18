@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 browser-core = { path = "../browser-core" }
 terminal-core = { path = "../terminal-core" }
+ide-core = { path = "../ide-core" }
 tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

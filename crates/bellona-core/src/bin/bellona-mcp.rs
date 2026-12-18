@@ -25,7 +25,8 @@ async fn main() -> Result<()> {
 
     if !standalone {
         let sock = socket_path.unwrap_or_else(|| PathBuf::from(".bellona/mcp.sock"));
-        if sock.exists() {
+        // A socket left by an app that quit without cleaning up doesn't answer.
+        if sock.exists() && std::os::unix::net::UnixStream::connect(&sock).is_ok() {
             return bridge_stdio_to_unix(&sock).await;
         }
     }

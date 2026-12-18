@@ -5,7 +5,7 @@ use bellona_core::settings::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -37,6 +37,7 @@ impl Render for AgentOnboarding {
                     .child(self.render_left_column(&entity, cx))
                     .child(OnboardedAgentsCard {
                         agents: self.onboarded_agents.clone(),
+                        editing: self.editing,
                         entity,
                         on_continue,
                     }),
@@ -55,10 +56,21 @@ impl AgentOnboarding {
         let entity_tab = entity.clone();
         let entity_test = entity.clone();
         let entity_save = entity.clone();
+        let entity_cancel = entity.clone();
+        let editing = self.editing.and_then(|id| {
+            self.onboarded_agents
+                .iter()
+                .find(|a| a.id == id)
+                .map(|a| a.name.clone())
+        });
 
         v_flex()
+            .id("agent-onboarding-form")
             .flex_1()
             .min_w(px(420.0))
+            .h_full()
+            .min_h_0()
+            .overflow_y_scroll()
             .gap(px(16.0))
             .child(DetectedClisCard {
                 clis: self.detected_clis.clone(),
@@ -92,7 +104,10 @@ impl AgentOnboarding {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(cx.theme().foreground)
-                                        .child("Agent Connection"),
+                                        .child(match &editing {
+                                            Some(name) => format!("Editing \"{name}\""),
+                                            None => "Agent Connection".to_string(),
+                                        }),
                                 )
                                 .child(
                                     div()
@@ -115,6 +130,7 @@ impl AgentOnboarding {
                             cx.theme().muted_foreground,
                         ))
                         .child(self.render_variant_fields(entity, cx))
+                        .child(self.render_command_fields(cx))
                         .when_some(self.test_status.clone(), |col, status| {
                             col.child(TestResultBanner { status })
                         })
@@ -140,21 +156,71 @@ impl AgentOnboarding {
                                         }),
                                 )
                                 .child(
-                                    Button::new("agent-save-conn")
-                                        .primary()
-                                        .with_size(Size::Medium)
-                                        .rounded(ButtonRounded::Size(radius::CONTROL))
-                                        .cursor_pointer()
-                                        .label("Save Agent")
-                                        .on_click(move |_, window, cx| {
-                                            entity_save.update(cx, |this, cx| {
-                                                this.save_agent(window, cx);
-                                            });
-                                        }),
+                                    h_flex()
+                                        .gap(px(8.0))
+                                        .when(editing.is_some(), |row| {
+                                            row.child(
+                                                Button::new("agent-cancel-edit")
+                                                    .ghost()
+                                                    .with_size(Size::Medium)
+                                                    .rounded(ButtonRounded::Size(radius::CONTROL))
+                                                    .cursor_pointer()
+                                                    .label("Cancel")
+                                                    .on_click(move |_, _, cx| {
+                                                        entity_cancel.update(cx, |this, cx| {
+                                                            this.cancel_edit(cx);
+                                                        });
+                                                    }),
+                                            )
+                                        })
+                                        .child(
+                                            Button::new("agent-save-conn")
+                                                .primary()
+                                                .with_size(Size::Medium)
+                                                .rounded(ButtonRounded::Size(radius::CONTROL))
+                                                .cursor_pointer()
+                                                .label(if editing.is_some() {
+                                                    "Save Changes"
+                                                } else {
+                                                    "Save Agent"
+                                                })
+                                                .on_click(move |_, window, cx| {
+                                                    entity_save.update(cx, |this, cx| {
+                                                        this.save_agent(window, cx);
+                                                    });
+                                                }),
+                                        ),
                                 ),
                         ),
                 ),
             )
+    }
+
+    /// The chat's slash commands for the agent, on top of its own: any connection type.
+    fn render_command_fields(&self, cx: &mut Context<Self>) -> AnyElement {
+        let label_color = cx.theme().muted_foreground;
+        v_flex()
+            .w_full()
+            .gap(px(10.0))
+            .child(
+                v_flex()
+                    .w_full()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(label_color)
+                            .child("Chat Slash Commands"),
+                    )
+                    .child(Textarea::new(&self.commands_input)),
+            )
+            .child(labeled_input(
+                "Skill Folders",
+                &self.skill_dirs_input,
+                label_color,
+            ))
+            .into_any_element()
     }
 
     fn render_variant_fields(&self, entity: &Entity<Self>, cx: &mut Context<Self>) -> AnyElement {
@@ -587,6 +653,7 @@ impl RenderOnce for TestResultBanner {
 #[derive(IntoElement)]
 struct OnboardedAgentsCard {
     agents: Vec<AgentConnection>,
+    editing: Option<Uuid>,
     entity: Entity<AgentOnboarding>,
     on_continue: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -654,10 +721,17 @@ impl RenderOnce for OnboardedAgentsCard {
                         col.child(v_flex().w_full().gap(px(8.0)).children(
                             self.agents.into_iter().map(|agent| {
                                 let entity = self.entity.clone();
+                                let entity_edit = self.entity.clone();
                                 AgentSummaryRow {
                                     id: agent.id,
                                     name: agent.name,
                                     kind: agent.agent_type.label(),
+                                    editing: self.editing == Some(agent.id),
+                                    on_edit: Rc::new(move |id, window, cx| {
+                                        entity_edit.update(cx, |this, cx| {
+                                            this.edit_agent(id, window, cx);
+                                        });
+                                    }),
                                     on_remove: Rc::new(move |id, window, cx| {
                                         entity.update(cx, |this, cx| {
                                             this.remove_agent(id, window, cx);
@@ -693,6 +767,9 @@ struct AgentSummaryRow {
     id: Uuid,
     name: String,
     kind: &'static str,
+    /// The form is editing this agent.
+    editing: bool,
+    on_edit: Rc<dyn Fn(Uuid, &mut Window, &mut App)>,
     on_remove: Rc<dyn Fn(Uuid, &mut Window, &mut App)>,
 }
 
@@ -701,6 +778,7 @@ impl RenderOnce for AgentSummaryRow {
         let t = cx.theme();
         let id = self.id;
         let on_remove = self.on_remove;
+        let on_edit = self.on_edit;
 
         h_flex()
             .w_full()
@@ -711,7 +789,7 @@ impl RenderOnce for AgentSummaryRow {
             .rounded(radius::CONTROL)
             .bg(t.background)
             .border_1()
-            .border_color(t.border)
+            .border_color(if self.editing { t.ring } else { t.border })
             .child(
                 v_flex()
                     .gap(px(2.0))
@@ -730,12 +808,24 @@ impl RenderOnce for AgentSummaryRow {
                     ),
             )
             .child(
-                IconButton::new(
-                    ("remove-agent", id.as_u128() as usize),
-                    Icon::new(IconName::Close),
-                    "Remove agent",
-                )
-                .on_click(move |_, window, cx| on_remove(id, window, cx)),
+                h_flex()
+                    .gap(px(4.0))
+                    .child(
+                        IconButton::new(
+                            ("edit-agent", id.as_u128() as usize),
+                            Icon::new(IconName::Pencil),
+                            "Edit agent",
+                        )
+                        .on_click(move |_, window, cx| on_edit(id, window, cx)),
+                    )
+                    .child(
+                        IconButton::new(
+                            ("remove-agent", id.as_u128() as usize),
+                            Icon::new(IconName::Close),
+                            "Remove agent",
+                        )
+                        .on_click(move |_, window, cx| on_remove(id, window, cx)),
+                    ),
             )
     }
 }

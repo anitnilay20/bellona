@@ -11,9 +11,11 @@ pub struct TopBar {
     pub sidebar_collapsed: bool,
     pub browser_open: bool,
     pub terminal_open: bool,
+    pub browser_full_width: bool,
     pub on_toggle_sidebar: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
     pub on_toggle_browser: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
     pub on_toggle_terminal: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
+    pub on_browser_full_width: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
     pub on_setup: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
     pub on_quit: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut GpuiApp)>>,
 }
@@ -26,11 +28,13 @@ impl TopBar {
             sidebar_collapsed: false,
             browser_open: false,
             terminal_open: false,
+            browser_full_width: false,
             on_toggle_sidebar: None,
             on_toggle_browser: None,
             on_toggle_terminal: None,
             on_setup: None,
             on_quit: None,
+            on_browser_full_width: None,
         }
     }
 
@@ -51,6 +55,11 @@ impl TopBar {
 
     pub fn terminal_open(mut self, open: bool) -> Self {
         self.terminal_open = open;
+        self
+    }
+
+    pub fn browser_full_wdith(mut self, full_width: bool) -> Self {
+        self.browser_full_width = full_width;
         self
     }
 
@@ -91,6 +100,14 @@ impl TopBar {
         handler: impl Fn(&ClickEvent, &mut Window, &mut GpuiApp) + 'static,
     ) -> Self {
         self.on_quit = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_browser_full_width(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut GpuiApp) + 'static,
+    ) -> Self {
+        self.on_browser_full_width = Some(Rc::new(handler));
         self
     }
 }

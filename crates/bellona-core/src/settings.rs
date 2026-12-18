@@ -182,6 +182,58 @@ pub struct AgentConnection {
     pub id: Uuid,
     pub name: String,
     pub agent_type: AgentConnectionType,
+    /// Slash commands the chat offers for this agent, on top of the agent's own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<AgentCommand>,
+    /// Folders of skills (`<folder>/<skill>/SKILL.md`) offered as slash commands; a
+    /// relative folder is in the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skill_dirs: Vec<String>,
+}
+
+/// A slash command configured for an agent (`/name arguments` in the chat).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    /// Without the slash.
+    pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// What's sent in place of the command: `$ARGUMENTS` becomes what follows the
+    /// command (added at the end when it isn't there). Empty: the command goes as typed,
+    /// for agents that know it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
+}
+
+impl AgentCommand {
+    /// Commands from lines of `name: prompt` (a leading `/` is dropped; no prompt: the
+    /// command goes as typed). Blank lines are skipped.
+    pub fn parse_lines(text: &str) -> Vec<AgentCommand> {
+        text.lines()
+            .filter_map(|line| {
+                let line = line.trim();
+                let (name, prompt) = line.split_once(':').unwrap_or((line, ""));
+                let name = name.trim().trim_start_matches('/');
+                (!name.is_empty() && !name.contains(char::is_whitespace)).then(|| AgentCommand {
+                    name: name.to_string(),
+                    description: String::new(),
+                    prompt: prompt.trim().to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// The commands as `name: prompt` lines (see [`Self::parse_lines`]).
+    pub fn to_lines(commands: &[AgentCommand]) -> String {
+        commands
+            .iter()
+            .map(|c| match c.prompt.as_str() {
+                "" => c.name.clone(),
+                prompt => format!("{}: {prompt}", c.name),
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 
 impl AgentConnection {
@@ -395,6 +447,12 @@ mod tests {
                     args: vec!["-p".into()],
                     env: HashMap::new(),
                 },
+                commands: vec![AgentCommand {
+                    name: "fix".into(),
+                    description: String::new(),
+                    prompt: "Fix $ARGUMENTS".into(),
+                }],
+                skill_dirs: vec![".agents/skills".into()],
             },
         );
         let settings = BellonaSettings {
@@ -424,5 +482,26 @@ mod tests {
         let loaded = BellonaSettings::load(&tmp).expect("load settings");
         let _ = std::fs::remove_file(&tmp);
         assert_eq!(settings, loaded);
+    }
+
+    #[test]
+    fn agent_commands_are_optional_and_read_from_lines() {
+        // Settings saved before commands existed still load.
+        let old = r#"{"id":"11111111-1111-4111-8111-111111111111","name":"Codex",
+            "agent_type":{"type":"local_cli","binary":"codex","args":[],"env":{}}}"#;
+        let agent: AgentConnection = serde_json::from_str(old).unwrap();
+        assert!(agent.commands.is_empty() && agent.skill_dirs.is_empty());
+        assert!(!serde_json::to_string(&agent).unwrap().contains("commands"));
+
+        let commands = AgentCommand::parse_lines("/fix: Fix $ARGUMENTS\n\n  review  \nbad name: x");
+        let names: Vec<_> = commands
+            .iter()
+            .map(|c| (c.name.as_str(), c.prompt.as_str()))
+            .collect();
+        assert_eq!(names, [("fix", "Fix $ARGUMENTS"), ("review", "")]);
+        assert_eq!(
+            AgentCommand::to_lines(&commands),
+            "fix: Fix $ARGUMENTS\nreview"
+        );
     }
 }

@@ -171,6 +171,21 @@ pub(crate) fn sync(cx: &mut App) {
 
 // ------------------------------------------------------------------- public API
 
+/// A [`Dispatch`] that hands agent commands to the terminal panels, for another MCP
+/// server (such as Bellona's unified one) to serve the terminal's tools. Works whether or
+/// not the terminal's own HTTP server is on; its permission setting still applies.
+/// `None` before [`crate::init`].
+pub fn dispatch(cx: &App) -> Option<Dispatch> {
+    let queue = cx.try_global::<Agent>()?.queue.clone();
+    Some(std::sync::Arc::new(move |command| {
+        let (reply, answer) = mpsc::channel();
+        if let Err(err) = queue.unbounded_send(Job { command, reply }) {
+            let _ = err.into_inner().reply.send(ToolOutput::error("The terminal is shutting down"));
+        }
+        answer
+    }))
+}
+
 /// Turns the MCP server on or off.
 pub fn set_enabled(enabled: bool, cx: &mut App) {
     crate::update_settings(cx, |s| s.agent.enabled = enabled);

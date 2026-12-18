@@ -1,0 +1,31 @@
+[package]
+name = "chat-ui"
+description = "Bellona's coding-agent chat: Claude Code's output as a transcript with tool cards, diffs, permission prompts, model and mode pickers, and past sessions."
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+bellona-components = { path = "../bellona-components" }
+chat-core = { path = "../chat-core" }
+gpui-kit = { workspace = true, features = [
+    # Highlighting for code blocks in replies.
+    "tree-sitter-rust",
+    "tree-sitter-typescript",
+    "tree-sitter-tsx",
+    "tree-sitter-javascript",
+    "tree-sitter-python",
+    "tree-sitter-go",
+    "tree-sitter-c",
+    "tree-sitter-cpp",
+    "tree-sitter-toml",
+    "tree-sitter-yaml",
+    "tree-sitter-markdown",
+    "tree-sitter-html",
+    "tree-sitter-css",
+    "tree-sitter-bash",
+] }
+anyhow = { workspace = true }
+base64 = "0.22"
+futures = "0.3"
+serde = { workspace = true }
+serde_json = { workspace = true }

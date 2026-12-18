@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bellona_core::settings::{
-    AgentConnection, AgentConnectionType, ApiDialect, DetectedCli, RpcTransport, detect_local_clis,
+    AgentCommand, AgentConnection, AgentConnectionType, ApiDialect, DetectedCli, RpcTransport,
+    detect_local_clis,
 };
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputState, TextareaState};
 use gpui_kit::{App, AppContext, Context, Entity, Window};
 use uuid::Uuid;
 
@@ -48,8 +49,16 @@ pub struct AgentOnboarding {
     pub transport: RpcTransport,
     pub endpoint_input: Entity<InputState>,
 
+    // Chat commands (any connection type)
+    /// `name: prompt` lines.
+    pub commands_input: Entity<TextareaState>,
+    /// Comma-separated skill folders.
+    pub skill_dirs_input: Entity<InputState>,
+
     pub test_status: Option<TestBannerState>,
     pub onboarded_agents: Vec<AgentConnection>,
+    /// The onboarded agent the form is editing (saving replaces it).
+    pub editing: Option<Uuid>,
 
     pub on_save_agent: Option<Rc<dyn Fn(&AgentConnection, &mut Window, &mut App)>>,
     pub on_remove_agent: Option<Rc<dyn Fn(Uuid, &mut Window, &mut App)>>,
@@ -99,8 +108,20 @@ impl AgentOnboarding {
             access_mode_input: make_input(window, cx, "oauth", "oauth"),
             transport: RpcTransport::Stdio,
             endpoint_input: make_input(window, cx, "bellona-mcp", "bellona-mcp"),
+            commands_input: cx.new(|cx| {
+                TextareaState::new(window, cx)
+                    .auto_grow(2, 6)
+                    .placeholder("One per line: name: prompt ($ARGUMENTS = what follows)")
+            }),
+            skill_dirs_input: make_input(
+                window,
+                cx,
+                ".agents/skills, ~/.agents/skills (comma-separated)",
+                "",
+            ),
             test_status: None,
             onboarded_agents: Vec::new(),
+            editing: None,
             on_save_agent: None,
             on_remove_agent: None,
             on_continue: None,
@@ -203,10 +224,21 @@ impl AgentOnboarding {
             },
         };
 
+        let skill_dirs = self
+            .skill_dirs_input
+            .read(cx)
+            .value()
+            .split(',')
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
         AgentConnection {
-            id: Uuid::new_v4(),
+            // An edited agent keeps its id: saving replaces it.
+            id: self.editing.unwrap_or_else(Uuid::new_v4),
             name,
             agent_type,
+            commands: AgentCommand::parse_lines(&self.commands_input.read(cx).value()),
+            skill_dirs,
         }
     }
 
@@ -229,6 +261,9 @@ impl AgentOnboarding {
 
     pub fn is_duplicate_agent(&self, candidate: &AgentConnection) -> Option<&'static str> {
         for existing in &self.onboarded_agents {
+            if existing.id == candidate.id {
+                continue;
+            }
             if existing.name.eq_ignore_ascii_case(&candidate.name) {
                 return Some("An agent with this name is already onboarded.");
             }
@@ -250,11 +285,24 @@ impl AgentOnboarding {
             cx.notify();
             return;
         }
-        self.onboarded_agents.push(agent.clone());
-        self.test_status = Some(TestBannerState {
-            ok: true,
-            title: format!("Saved \"{}\"", agent.name),
-            detail: "Agent added. You can add another or continue to Project Onboarding.".into(),
+        let edited = self.editing.take().is_some();
+        match self.onboarded_agents.iter_mut().find(|a| a.id == agent.id) {
+            Some(existing) => *existing = agent.clone(),
+            None => self.onboarded_agents.push(agent.clone()),
+        }
+        self.test_status = Some(if edited {
+            TestBannerState {
+                ok: true,
+                title: format!("Updated \"{}\"", agent.name),
+                detail: "Your changes are saved.".into(),
+            }
+        } else {
+            TestBannerState {
+                ok: true,
+                title: format!("Saved \"{}\"", agent.name),
+                detail: "Agent added. You can add another or continue to Project Onboarding."
+                    .into(),
+            }
         });
         if let Some(cb) = self.on_save_agent.clone() {
             cb(&agent, window, cx);
@@ -262,7 +310,91 @@ impl AgentOnboarding {
         cx.notify();
     }
 
+    /// Fills the form with an onboarded agent; saving then updates it.
+    pub fn edit_agent(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(agent) = self.onboarded_agents.iter().find(|a| a.id == id).cloned() else {
+            return;
+        };
+        let set = |input: &Entity<InputState>,
+                   value: String,
+                   window: &mut Window,
+                   cx: &mut Context<Self>| {
+            input.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        set(&self.name_input, agent.name.clone(), window, cx);
+        match &agent.agent_type {
+            AgentConnectionType::LocalCli { binary, args, env } => {
+                set(&self.binary_input, binary.clone(), window, cx);
+                set(&self.args_input, args.join(" "), window, cx);
+                let mut pairs: Vec<String> = env.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                pairs.sort();
+                set(&self.env_input, pairs.join(", "), window, cx);
+            }
+            AgentConnectionType::HttpApi {
+                dialect,
+                base_url,
+                model,
+                secret_key_ref,
+            } => {
+                self.dialect = *dialect;
+                set(&self.base_url_input, base_url.clone(), window, cx);
+                set(&self.model_input, model.clone(), window, cx);
+                set(&self.secret_ref_input, secret_key_ref.clone(), window, cx);
+            }
+            AgentConnectionType::SshRemote {
+                host,
+                user,
+                port,
+                remote_binary,
+            } => {
+                set(&self.host_input, host.clone(), window, cx);
+                set(&self.user_input, user.clone(), window, cx);
+                set(&self.port_input, port.to_string(), window, cx);
+                set(&self.remote_binary_input, remote_binary.clone(), window, cx);
+            }
+            AgentConnectionType::CloudAgent {
+                provider,
+                org,
+                access_mode,
+            } => {
+                set(&self.provider_input, provider.clone(), window, cx);
+                set(&self.org_input, org.clone().unwrap_or_default(), window, cx);
+                set(&self.access_mode_input, access_mode.clone(), window, cx);
+            }
+            AgentConnectionType::Protocol {
+                transport,
+                endpoint,
+            } => {
+                self.transport = *transport;
+                set(&self.endpoint_input, endpoint.clone(), window, cx);
+            }
+        }
+        let commands = AgentCommand::to_lines(&agent.commands);
+        self.commands_input
+            .update(cx, |s, cx| s.set_value(commands, window, cx));
+        set(
+            &self.skill_dirs_input,
+            agent.skill_dirs.join(", "),
+            window,
+            cx,
+        );
+        self.active_type = agent.agent_type;
+        self.editing = Some(id);
+        self.test_status = None;
+        cx.notify();
+    }
+
+    /// Stops editing: the next save adds a new agent.
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.test_status = None;
+        cx.notify();
+    }
+
     pub fn remove_agent(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing == Some(id) {
+            self.editing = None;
+        }
         self.onboarded_agents.retain(|a| a.id != id);
         if let Some(cb) = self.on_remove_agent.clone() {
             cb(id, window, cx);

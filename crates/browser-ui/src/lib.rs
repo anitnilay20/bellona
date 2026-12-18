@@ -34,6 +34,8 @@
 
 pub mod actions;
 mod agent;
+/// The browser's agent tools, for another MCP server to serve (see [`agent::dispatch`]).
+pub use agent::dispatch as agent_dispatch;
 mod blocker;
 pub use browser_core;
 mod engine;

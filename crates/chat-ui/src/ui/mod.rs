@@ -1,0 +1,20 @@
+//! The chat screen: [`ChatView`] holds the state and the Claude Code process,
+//! `entries` draws transcript rows and tool cards, `render` draws the rest.
+
+mod changes_panel;
+mod chat_view;
+mod context;
+mod entries;
+mod find;
+pub mod host;
+mod mentions;
+mod render;
+mod rewind;
+mod sessions;
+
+pub use chat_view::{
+    Attachment, ChatEvent, ChatOptions, ChatView, CommandInfo, CommandKind, MODES, ModelChoice,
+    mode_label,
+};
+pub use context::ContextUsage;
+pub use rewind::FilesPreview;

@@ -11,6 +11,10 @@ use super::agent::tools::Edit;
 /// once with `replace_all`). A file with CRLF line ends accepts edits written with LF.
 pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
     let crlf = text.contains("\r\n");
+    let mixed_endings = crlf
+        && text
+            .split_inclusive('\n')
+            .any(|line| line.ends_with('\n') && !line.ends_with("\r\n"));
     let mut text = text.to_string();
     for (ix, edit) in edits.iter().enumerate() {
         let label = if edits.len() > 1 {
@@ -18,12 +22,14 @@ pub fn apply_edits(text: &str, edits: &[Edit]) -> Result<String, String> {
         } else {
             String::new()
         };
-        let old = if crlf && !edit.old_text.contains("\r\n") {
+        let adapt_match = crlf && !edit.old_text.contains("\r\n");
+        let old = if adapt_match {
             edit.old_text.replace('\n', "\r\n")
         } else {
             edit.old_text.clone()
         };
-        let new = if crlf {
+        // In mixed files, a match with explicit line endings requests a verbatim edit.
+        let new = if adapt_match || (crlf && !mixed_endings) {
             edit.new_text.replace("\r\n", "\n").replace('\n', "\r\n")
         } else {
             edit.new_text.clone()
@@ -280,6 +286,13 @@ mod tests {
             apply_edits("a\r\nb\r\n", &[edit("a\r\nb", "A\nB\r\nC", false)]).unwrap(),
             "A\r\nB\r\nC\r\n"
         );
+    }
+
+    #[test]
+    fn keeps_explicit_edits_verbatim_in_a_mixed_ending_file() {
+        let original = "unix\nwindows\r\nmore\r\n";
+        let edited = apply_edits(original, &[edit("windows\r\nmore", "first\nsecond", false)]);
+        assert_eq!(edited.unwrap(), "unix\nfirst\nsecond\r\n");
     }
 
     #[test]

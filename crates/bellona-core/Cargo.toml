@@ -26,6 +26,7 @@ similar = "2"
 globset = "0.4"
 dirs = "5.0"
 tempfile = "3"
+toml = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", features = ["signal"] }

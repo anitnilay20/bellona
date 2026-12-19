@@ -83,24 +83,15 @@ pub fn discover_workspace_domains(repo_root: impl AsRef<Path>) -> Vec<Discovered
 
     // 1. Scan Cargo.toml workspace members
     let cargo_toml = root.join("Cargo.toml");
-    if let Ok(content) = std::fs::read_to_string(&cargo_toml) {
-        let mut in_members = false;
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.starts_with("members") && trimmed.contains('[') {
-                in_members = true;
-                continue;
-            }
-            if in_members {
-                if trimmed.starts_with(']') {
-                    break;
-                }
-                let member = trimmed
-                    .trim_matches(|c: char| c == '"' || c == '\'' || c == ',' || c.is_whitespace());
-                if !member.is_empty() {
-                    push_glob_pattern(root, member, "Cargo.toml", &mut domains);
-                }
-            }
+    if let Ok(content) = std::fs::read_to_string(&cargo_toml)
+        && let Ok(manifest) = content.parse::<toml::Table>()
+        && let Some(members) = manifest
+            .get("workspace")
+            .and_then(|workspace| workspace.get("members"))
+            .and_then(toml::Value::as_array)
+    {
+        for member in members.iter().filter_map(toml::Value::as_str) {
+            push_glob_pattern(root, member, "Cargo.toml", &mut domains);
         }
     }
 
@@ -236,7 +227,7 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
         &mut on_line,
     ) {
         Ok(parsed) if !parsed.is_empty() => {
-            on_line(&format!("AI scan parsed {} domains ✓", parsed.len()));
+            on_line(&format!("AI scan parsed {} ✓", domain_count(parsed.len())));
             return (parsed, format!("ai:{provider}"));
         }
         Ok(_) => {
@@ -251,10 +242,14 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
 
     let fallback = discover_workspace_domains(root);
     on_line(&format!(
-        "Manifest scan discovered {} domains ✓",
-        fallback.len()
+        "Manifest scan discovered {} ✓",
+        domain_count(fallback.len())
     ));
     (fallback, "manifest-fallback".into())
+}
+
+fn domain_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "domain" } else { "domains" })
 }
 
 fn scan_prompt(root: &Path, provider: &str, base: &str) -> String {
@@ -353,7 +348,8 @@ fn run_rovo_scan(
         );
     }
     let scan: Scan = serde_json::from_reader(std::fs::File::open(output)?)?;
-    scan.domains
+    let mut domains = scan
+        .domains
         .into_iter()
         .map(|item| {
             let domain = item.domain;
@@ -368,7 +364,17 @@ fn run_rovo_scan(
             globset::Glob::new(&domain.glob_scope)?;
             Ok(domain.discovered("rovo"))
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    // Rovo can inspect the working directory beyond the supplied snapshot.
+    // Bellona's own state directory is not a project.
+    domains.retain(|domain| {
+        let scope = Path::new(&domain.glob_scope);
+        !scope
+            .strip_prefix(".")
+            .unwrap_or(scope)
+            .starts_with(".bellona")
+    });
+    Ok(domains)
 }
 
 fn run_rovo_command(
@@ -664,6 +670,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manifest_fallback_reads_inline_and_multiline_cargo_members() {
+        let root = tempfile::tempdir().unwrap();
+        for members in [
+            "['tools/weather', 'tools/other']",
+            "[\n 'tools/weather', # CLI\n 'tools/other',\n]",
+        ] {
+            std::fs::write(
+                root.path().join("Cargo.toml"),
+                format!(
+                    "[workspace]\nmembers = {members}\n[workspace.metadata]\nmembers = ['ignored']"
+                ),
+            )
+            .unwrap();
+            let domains = discover_workspace_domains(root.path());
+            let ids: Vec<_> = domains.iter().map(|d| d.id.as_str()).collect();
+            assert_eq!(ids, ["weather", "other", "verify"]);
+        }
+    }
+
+    #[test]
     fn discovers_bellona_cargo_workspace_domains() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let domains = discover_workspace_domains(root);
@@ -717,6 +743,23 @@ printf '%s' '{"domains":[{"id":"web","name":"Web","glob_scope":"web/**","evidenc
         let valid = serde_json::json!({
             "id": "web", "name": "Web", "glob_scope": "web/**", "evidence": "web/Cargo.toml"
         });
+        let state = serde_json::json!({
+            "id": "state", "name": "Local state", "glob_scope": ".bellona/**", "evidence": ".bellona/"
+        });
+        let mut relative_state = state.clone();
+        relative_state["glob_scope"] = "./.bellona/**".into();
+        for (result, expected) in [
+            (serde_json::json!({"domains": [state, valid]}), "ai:rovo"),
+            (
+                serde_json::json!({"domains": [relative_state]}),
+                "manifest-fallback",
+            ),
+        ] {
+            std::fs::write(project.path().join("result"), result.to_string()).unwrap();
+            let (domains, source) = scan();
+            assert_eq!(source, expected);
+            assert!(domains.iter().all(|d| d.id != "state"));
+        }
         for key in ["id", "name", "glob_scope", "evidence"] {
             for value in ["", "  "] {
                 let mut invalid = valid.clone();

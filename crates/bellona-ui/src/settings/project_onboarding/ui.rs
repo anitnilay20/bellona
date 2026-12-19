@@ -7,11 +7,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Size, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, Size, h_flex, v_flex,
+};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{OnboardingStep, OnboardingView, agent_provider_key, provider_accent, provider_short};
+use super::{
+    OnboardingStep, OnboardingView, ScanState, agent_provider_key, provider_accent, provider_short,
+};
 use crate::components::{DotGridCanvas, IconButton, SquircleCard, radius};
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::SettingsStore;
@@ -65,6 +69,12 @@ impl OnboardingView {
 
     fn render_step_2(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let scan_label = self.scan_agent_label(cx);
+        let scanning = self.scan_state == ScanState::Running;
+        let status_color = match self.scan_state {
+            ScanState::InvalidFolder => cx.theme().danger_foreground,
+            ScanState::Ready(_) => cx.theme().success_foreground,
+            _ => cx.theme().muted_foreground,
+        };
         let mut agents: Vec<_> = cx
             .global::<SettingsStore>()
             .settings
@@ -110,7 +120,8 @@ impl OnboardingView {
                                     .child(
                                         Button::new("scan-project-btn")
                                             .primary()
-                                            .label("Scan Project")
+                                            .label(if scanning { "Scanning..." } else { "Scan Project" })
+                                            .disabled(scanning)
                                             .rounded(ButtonRounded::None)
                                             .rounded_l(radius::CONTROL)
                                             .cursor_pointer()
@@ -192,7 +203,8 @@ impl OnboardingView {
                             } else {
                                 Button::new("scan-project-btn")
                                     .primary()
-                                    .label("Scan Project")
+                                    .label(if scanning { "Scanning..." } else { "Scan Project" })
+                                    .disabled(scanning)
                                     .rounded(ButtonRounded::Size(radius::CONTROL))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -209,7 +221,7 @@ impl OnboardingView {
                             .justify_between()
                             .items_center()
                             .gap(px(8.0))
-                            .child(div().text_xs().text_color(cx.theme().success_foreground).child(self.scan_status.clone()))
+                            .child(div().text_xs().text_color(status_color).child(self.scan_status.clone()))
                             .child(
                                 h_flex()
                                     .gap(px(6.0))
@@ -1062,28 +1074,62 @@ impl OnboardingView {
 
     fn render_step_6(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let path_str = self.project_path_input.read(cx).value().to_string();
-        SquircleCard::new()
-            .padding(px(18.0))
-            .child(
-                v_flex()
-                    .gap(px(14.0))
-                    .child(
-                        v_flex()
-                            .gap(px(4.0))
-                            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Review & Launch Project"))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child("Preview your full command topology on the right before saving to ~/.bellona/settings.json.")),
-                    )
-                    .child(
-                        div()
-                            .grid()
-                            .grid_cols(2)
-                            .gap(px(10.0))
-                            .child(self.summary_box("Workspace", path_str, cx.theme()))
-                            .child(self.summary_box("Connected Providers", self.connected.iter().map(|p| provider_short(p)).collect::<Vec<_>>().join(" · "), cx.theme()))
-                            .child(self.summary_box("Command Hierarchy", format!("{} → {} → {}", self.role_orch_name, self.role_coord_name, self.role_worker_name), cx.theme()))
-                            .child(self.summary_box("Domains & Rules", format!("{} domains · {} routing rules", self.domains.len(), self.routing_rules.len()), cx.theme())),
-                    ),
-            )
+        SquircleCard::new().padding(px(18.0)).child(
+            v_flex()
+                .gap(px(14.0))
+                .child(
+                    v_flex()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(cx.theme().foreground)
+                                .child("Review & Launch Project"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(self.scan_status.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .grid()
+                        .grid_cols(2)
+                        .gap(px(10.0))
+                        .child(self.summary_box("Workspace", path_str, cx.theme()))
+                        .child(
+                            self.summary_box(
+                                "Connected Providers",
+                                self.connected
+                                    .iter()
+                                    .map(|p| provider_short(p))
+                                    .collect::<Vec<_>>()
+                                    .join(" · "),
+                                cx.theme(),
+                            ),
+                        )
+                        .child(self.summary_box(
+                            "Command Hierarchy",
+                            format!(
+                                "{} → {} → {}",
+                                self.role_orch_name, self.role_coord_name, self.role_worker_name
+                            ),
+                            cx.theme(),
+                        ))
+                        .child(self.summary_box(
+                            "Domains & Rules",
+                            format!(
+                                "{} · {}",
+                                super::counted_label(self.domains.len(), "domain"),
+                                super::counted_label(self.routing_rules.len(), "routing rule")
+                            ),
+                            cx.theme(),
+                        )),
+                ),
+        )
     }
 
     fn summary_box(
@@ -1188,13 +1234,7 @@ impl OnboardingView {
         let has_orch_svg = orch_svg.is_some();
         let has_coord_svg = coord_svg.is_some();
         let has_worker_svg = worker_svg.is_some();
-        let pluralize = |s: &str| -> String {
-            if s.ends_with('s') || s.ends_with('S') {
-                s.to_string()
-            } else {
-                format!("{s}s")
-            }
-        };
+        let worker_count = if show_workers { total_workers } else { 0 };
 
         v_flex()
             .flex_1()
@@ -1230,12 +1270,10 @@ impl OnboardingView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().foreground)
                                     .child(format!(
-                                        "Live Preview · {} ({} {} · {} {})",
+                                        "Live Preview · {} ({} · {})",
                                         self.role_orch_name,
-                                        coord_count,
-                                        pluralize(&self.role_coord_name),
-                                        if show_workers { total_workers } else { 0 },
-                                        pluralize(&self.role_worker_name)
+                                        super::counted_label(coord_count, &self.role_coord_name),
+                                        super::counted_label(worker_count, &self.role_worker_name)
                                     )),
                             ),
                     )
@@ -1516,6 +1554,7 @@ impl Render for OnboardingView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let idx = self.step.index();
         let is_last = idx == OnboardingStep::all().len() - 1;
+        let blocked = is_last && !self.scan_state.can_launch(&self.project_path(cx));
 
         v_flex()
             .relative()
@@ -1635,7 +1674,12 @@ impl Render for OnboardingView {
                                     .child(
                                         div()
                                             .id("ob-next")
-                                            .cursor_pointer()
+                                            .when(!blocked, |button| {
+                                                button
+                                                    .cursor_pointer()
+                                                    .hover(|style| style.opacity(0.85))
+                                            })
+                                            .when(blocked, |button| button.opacity(0.6))
                                             .px(px(16.0))
                                             .py(px(8.0))
                                             .rounded(radius::CONTROL)
@@ -1643,12 +1687,21 @@ impl Render for OnboardingView {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(cx.theme().sidebar)
-                                            .child(if is_last {
+                                            .child(if blocked {
+                                                if self.scan_state == ScanState::InvalidFolder {
+                                                    "Choose a project folder"
+                                                } else {
+                                                    "Waiting for scan..."
+                                                }
+                                            } else if is_last {
                                                 "Launch Project"
                                             } else {
                                                 "Continue"
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                if blocked {
+                                                    return;
+                                                }
                                                 if is_last {
                                                     this.finish_and_launch(cx);
                                                 } else {

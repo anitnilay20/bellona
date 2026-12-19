@@ -221,8 +221,7 @@ impl App {
         if let Some(orch) = &self.orchestrator {
             return orch.clone();
         }
-        let (name, cwd) = self.active_project_meta(cx);
-        let orch = orchestrator_ui::panel(OrchestratorPanelOptions::new(name, cwd), cx);
+        let orch = orchestrator_ui::panel(self.orchestrator_options(cx), cx);
         cx.subscribe_in(
             &orch,
             window,
@@ -236,18 +235,24 @@ impl App {
         orch
     }
 
-    fn active_project_meta(&self, cx: &gpui_kit::App) -> (String, Option<PathBuf>) {
+    fn orchestrator_options(&self, cx: &gpui_kit::App) -> OrchestratorPanelOptions {
         let s = &cx.global::<SettingsStore>().settings;
         if let Some(project) = s
             .active_project
             .and_then(|id| s.projects.iter().find(|p| p.id == id))
         {
-            return (
-                project.name.clone(),
+            let mut options = OrchestratorPanelOptions::new(
+                &project.name,
                 project.project_locations.first().cloned(),
             );
+            options.saved_domains = bellona_core::settings::load_project_domains(project.id)
+                .unwrap_or_else(|err| {
+                    tracing::warn!(project_id = %project.id, %err, "Could not load saved domains");
+                    Vec::new()
+                });
+            return options;
         }
-        ("No Project".into(), None)
+        OrchestratorPanelOptions::default()
     }
 
     /// The settings changed: when the active project's folder did, the chat starts over
@@ -260,8 +265,8 @@ impl App {
             self.switch_panes(old, cwd, window, cx);
         }
         if let Some(orch) = &self.orchestrator {
-            let (name, proj_cwd) = self.active_project_meta(cx);
-            orch.update(cx, |o, cx| o.set_project(name, proj_cwd.as_deref(), cx));
+            let options = self.orchestrator_options(cx);
+            orch.update(cx, |o, cx| o.set_project_options(options, cx));
         }
         self.sync_chat_agent(moved, window, cx);
         cx.notify();

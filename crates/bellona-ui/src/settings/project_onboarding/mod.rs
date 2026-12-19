@@ -217,6 +217,20 @@ fn provider_accent(id: &str, t: &gpui_kit::component::Theme) -> Rgba {
     }
 }
 
+#[derive(PartialEq)]
+enum ScanState {
+    Pending,
+    Running,
+    Ready(PathBuf),
+    InvalidFolder,
+}
+
+impl ScanState {
+    fn can_launch(&self, path: &Path) -> bool {
+        matches!(self, Self::Ready(root) if root == path)
+    }
+}
+
 pub struct OnboardingView {
     project_id: Uuid,
     step: OnboardingStep,
@@ -231,7 +245,8 @@ pub struct OnboardingView {
     show_prompt_editor: bool,
     domains: Vec<DiscoveredDomain>,
     scan_status: SharedString,
-    scanning: bool,
+    scan_state: ScanState,
+    manifest_task: Option<Task<()>>,
 
     routing_rules: Vec<RoutingRule>,
     suggested_rules: Vec<RoutingRule>,
@@ -278,7 +293,6 @@ fn onboarding_agents(settings: &BellonaSettings, selected: Option<Uuid>) -> Vec<
 
 impl OnboardingView {
     pub fn new(repo_root: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let scan_root = repo_root.clone();
         let project_path_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder("/path/to/your/project");
             st.set_value(repo_root.display().to_string(), window, cx);
@@ -372,24 +386,20 @@ impl OnboardingView {
         })
         .detach();
 
-        // Discover workspace domains off the UI thread so startup stays instant.
-        let bg_scan = cx
-            .background_executor()
-            .spawn(async move { discover_workspace_domains(&scan_root) });
-        cx.spawn(async move |this, cx| {
-            let discovered = bg_scan.await;
-            let _ = this.update(cx, |view, cx| {
-                if view.domains.is_empty() && !view.scanning {
-                    view.scan_status =
-                        format!("Discovered {} domains in workspace", discovered.len()).into();
-                    view.domains = discovered;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-
-        let scan_status: SharedString = "Scanning workspace...".into();
+        let sub_path = cx.subscribe(&project_path_input, |this, _, event: &InputEvent, cx| {
+            if !matches!(event, InputEvent::Change) {
+                return;
+            }
+            if this.scan_state == ScanState::Running {
+                this.domains.clear();
+                this.scan_status =
+                    "Folder changed. Checking the new folder when the current scan finishes."
+                        .into();
+                cx.notify();
+            } else {
+                this.refresh_manifests(cx);
+            }
+        });
 
         cx.observe_global::<SettingsStore>(|this, cx| {
             this.sync_agents_from_store(cx);
@@ -409,8 +419,9 @@ impl OnboardingView {
             scan_prompt_input,
             show_prompt_editor: false,
             domains: Vec::new(),
-            scan_status,
-            scanning: false,
+            scan_status: SharedString::default(),
+            scan_state: ScanState::Pending,
+            manifest_task: None,
             routing_rules: Vec::new(),
             suggested_rules: vec![
                 RoutingRule {
@@ -451,9 +462,10 @@ impl OnboardingView {
             svg_restyle_note: None,
             pulse_phase: 0.0,
             last_tick: Instant::now(),
-            _subscriptions: vec![sub_orch, sub_coord, sub_worker],
+            _subscriptions: vec![sub_path, sub_orch, sub_coord, sub_worker],
         };
         view.sync_agents_from_store(cx);
+        view.refresh_manifests(cx);
         view
     }
 
@@ -620,19 +632,78 @@ impl OnboardingView {
         }
     }
 
-    fn scan_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scanning {
+    fn project_path(&self, cx: &App) -> PathBuf {
+        PathBuf::from(self.project_path_input.read(cx).value().trim())
+    }
+
+    // Replacing the task cancels a pending refresh when typing or starting an AI scan.
+    fn refresh_manifests(&mut self, cx: &mut Context<Self>) {
+        self.domains.clear();
+        self.scan_state = ScanState::Pending;
+        self.scan_status = "Checking project folder...".into();
+        let path = self.project_path(cx);
+        self.manifest_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+            let (path, domains) = cx
+                .background_executor()
+                .spawn(async move {
+                    let domains = path.is_dir().then(|| discover_workspace_domains(&path));
+                    (path, domains)
+                })
+                .await;
+            let _ = this.update(cx, |view, cx| {
+                if let Some(domains) = domains {
+                    view.complete_scan(path, domains, "Manifest scan", cx);
+                } else {
+                    view.scan_state = ScanState::InvalidFolder;
+                    view.scan_status = "Choose an existing project folder.".into();
+                    cx.notify();
+                }
+            });
+        }));
+        cx.notify();
+    }
+
+    fn complete_scan(
+        &mut self,
+        path: PathBuf,
+        domains: Vec<DiscoveredDomain>,
+        via: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project_path(cx) != path {
+            self.refresh_manifests(cx);
             return;
         }
-        let path_str = self.project_path_input.read(cx).value().to_string();
+        self.scan_state = ScanState::Ready(path);
+        self.scan_status = format!(
+            "Scan complete ({via}) · {} domains discovered",
+            domains.len()
+        )
+        .into();
+        self.domains = domains;
+        cx.notify();
+    }
+
+    fn scan_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.scan_state == ScanState::Running {
+            return;
+        }
+        let path = self.project_path(cx);
+        if !path.is_dir() {
+            self.refresh_manifests(cx);
+            return;
+        }
         let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
-        let path = PathBuf::from(path_str.trim());
         let label = self.scan_agent_label(cx);
         if let Some(scan) = self
             .selected_agent(self.scan_agent_id, cx)
             .and_then(RovoScan::for_agent)
         {
-            self.scanning = true;
+            self.manifest_task = None;
+            self.scan_state = ScanState::Running;
             self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
             self.push_terminal_line(format!("Scanning with {}", scan.binary), cx);
             cx.notify();
@@ -648,25 +719,12 @@ impl OnboardingView {
                     for line in lines {
                         view.push_terminal_line(line, cx);
                     }
-                    view.scanning = false;
-                    if Path::new(view.project_path_input.read(cx).value().trim()) != path {
-                        view.scan_status =
-                            "Project folder changed. Scan again to update domains.".into();
-                        view.domains.clear();
+                    let via = if source == "ai:rovo" {
+                        &label
                     } else {
-                        let via = if source == "ai:rovo" {
-                            &label
-                        } else {
-                            "Manifest fallback"
-                        };
-                        view.scan_status = format!(
-                            "Scan complete ({via}) · {} domains discovered",
-                            domains.len()
-                        )
-                        .into();
-                        view.domains = domains;
-                    }
-                    cx.notify();
+                        "Manifest fallback"
+                    };
+                    view.complete_scan(path, domains, via, cx);
                 });
             })
             .detach();
@@ -688,13 +746,12 @@ impl OnboardingView {
                 cx.update_global::<TerminalTaskSink, _>(|_, cx| cb(path.clone(), window, cx))
             })
         else {
-            self.scan_status = "Terminal unavailable; running manifest scan...".into();
-            self.domains = discover_workspace_domains(&path);
-            cx.notify();
+            self.refresh_manifests(cx);
             return;
         };
 
-        self.scanning = true;
+        self.manifest_task = None;
+        self.scan_state = ScanState::Running;
         self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
 
         cx.spawn(async move |this, cx| {
@@ -740,14 +797,7 @@ impl OnboardingView {
             };
 
             let _ = this.update(cx, |view, cx| {
-                view.scanning = false;
-                view.scan_status = format!(
-                    "Scan complete ({via}) · {} domains discovered",
-                    domains.len()
-                )
-                .into();
-                view.domains = domains;
-                cx.notify();
+                view.complete_scan(path, domains, via, cx);
             });
         })
         .detach();
@@ -906,8 +956,17 @@ impl OnboardingView {
     }
 
     fn finish_and_launch(&mut self, cx: &mut Context<Self>) {
-        let path_str = self.project_path_input.read(cx).value().to_string();
-        let repo_root = PathBuf::from(path_str.trim());
+        let repo_root = self.project_path(cx);
+        if !self.scan_state.can_launch(&repo_root) {
+            return;
+        }
+        if !repo_root.is_dir() {
+            self.step = OnboardingStep::ProjectScan;
+            self.refresh_manifests(cx);
+            return;
+        }
+        // A relative entry must reopen in the same folder after an app restart.
+        let repo_root = std::path::absolute(&repo_root).unwrap_or(repo_root);
         let icons_dir = project_icons_dir(self.project_id);
         let custom_svg_paths = RoleSvgPaths {
             orchestrator: self
@@ -956,6 +1015,9 @@ impl OnboardingView {
             },
             custom_svg_paths,
         };
+        // The wizard is reused for subsequent projects. Keep their domain files separate.
+        self.project_id = Uuid::new_v4();
+        self.step = OnboardingStep::ProjectScan;
         cx.emit(OnboardingCompletedEvent {
             project,
             domains: self.domains.clone(),
@@ -999,6 +1061,18 @@ mod tests {
             "agent_type": {"type": "local_cli", "binary": binary, "args": ["acp"]}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn launch_requires_a_completed_scan_of_the_current_folder() {
+        use super::ScanState;
+        let root = std::path::Path::new("/project");
+        assert!(!ScanState::Running.can_launch(root));
+        assert!(!ScanState::Pending.can_launch(root));
+        assert!(!ScanState::InvalidFolder.can_launch(root));
+        let ready = ScanState::Ready(root.into());
+        assert!(ready.can_launch(root));
+        assert!(!ready.can_launch(std::path::Path::new("/changed")));
     }
 
     #[test]

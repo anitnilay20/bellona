@@ -7,6 +7,7 @@ mod ui;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use bellona_core::DiscoveredDomain;
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter};
 use orchestrator_core::{ArtifactItem, ProjectSnapshot, discover_project_artifacts};
 
@@ -27,6 +28,7 @@ pub enum OrchestratorEvent {
 pub struct PanelOptions {
     pub project_name: String,
     pub project_cwd: Option<PathBuf>,
+    pub saved_domains: Vec<DiscoveredDomain>,
 }
 
 impl PanelOptions {
@@ -34,7 +36,16 @@ impl PanelOptions {
         Self {
             project_name: project_name.into(),
             project_cwd,
+            saved_domains: Vec::new(),
         }
+    }
+
+    fn snapshot(&self) -> ProjectSnapshot {
+        ProjectSnapshot::load_with_domains(
+            &self.project_name,
+            self.project_cwd.as_deref(),
+            &self.saved_domains,
+        )
     }
 }
 
@@ -45,6 +56,7 @@ pub fn panel(options: PanelOptions, cx: &mut App) -> Entity<OrchestratorView> {
 /// Interactive 2.5D Orchestrator Command Map backed by the active project's real domains.
 pub struct OrchestratorView {
     pub orch: OrchestratorState,
+    options: PanelOptions,
     pub snapshot: ProjectSnapshot,
     pub artifacts: Vec<ArtifactItem>,
     pub show_artifacts: bool,
@@ -57,7 +69,7 @@ impl EventEmitter<OrchestratorEvent> for OrchestratorView {}
 
 impl OrchestratorView {
     pub fn new(options: PanelOptions, cx: &mut Context<Self>) -> Self {
-        let snapshot = ProjectSnapshot::load(options.project_name, options.project_cwd.as_deref());
+        let snapshot = options.snapshot();
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -88,6 +100,7 @@ impl OrchestratorView {
             .unwrap_or_default();
 
         Self {
+            options,
             orch: OrchestratorState::from_snapshot(&snapshot),
             snapshot,
             artifacts,
@@ -123,9 +136,7 @@ impl OrchestratorView {
     }
 
     pub fn refresh_snapshot(&mut self, cx: &mut Context<Self>) {
-        let name = self.snapshot.project_name.clone();
-        let cwd = self.snapshot.project_cwd.clone();
-        self.snapshot = ProjectSnapshot::load(name, cwd.as_deref());
+        self.snapshot = self.options.snapshot();
         cx.notify();
     }
 
@@ -148,7 +159,15 @@ impl OrchestratorView {
         project_cwd: Option<&std::path::Path>,
         cx: &mut Context<Self>,
     ) {
-        self.snapshot = ProjectSnapshot::load(project_name, project_cwd);
+        self.set_project_options(
+            PanelOptions::new(project_name, project_cwd.map(PathBuf::from)),
+            cx,
+        );
+    }
+
+    pub fn set_project_options(&mut self, options: PanelOptions, cx: &mut Context<Self>) {
+        self.options = options;
+        self.snapshot = self.options.snapshot();
         self.orch = OrchestratorState::from_snapshot(&self.snapshot);
         self.refresh_artifacts(cx);
     }

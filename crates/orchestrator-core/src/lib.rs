@@ -50,6 +50,14 @@ impl ProjectSnapshot {
     }
 
     pub fn load(project_name: impl Into<String>, project_cwd: Option<&Path>) -> Self {
+        Self::load_with_domains(project_name, project_cwd, &[])
+    }
+
+    pub fn load_with_domains(
+        project_name: impl Into<String>,
+        project_cwd: Option<&Path>,
+        saved_domains: &[DiscoveredDomain],
+    ) -> Self {
         let Some(cwd) = project_cwd else {
             return Self::empty();
         };
@@ -58,6 +66,7 @@ impl ProjectSnapshot {
             .as_ref()
             .map(|c| c.domains.clone())
             .filter(|d| !d.is_empty())
+            .or_else(|| (!saved_domains.is_empty()).then(|| saved_domains.to_vec()))
             .unwrap_or_else(|| discover_workspace_domains(cwd));
         let role_names = config.as_ref().map(|c| c.roles.clone()).unwrap_or_default();
         let custom_svg_paths = config
@@ -442,6 +451,26 @@ mod tests {
         let snap = ProjectSnapshot::empty();
         assert!(snap.project_cwd.is_none());
         assert!(snap.coordinators.is_empty());
+    }
+
+    #[test]
+    fn command_map_uses_saved_scan_before_manifest_discovery() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        let domains = [DiscoveredDomain {
+            id: "weather".into(),
+            name: "Weather CLI".into(),
+            glob_scope: "tools/weather/**".into(),
+            source: "ai:rovo".into(),
+        }];
+        let saved = ProjectSnapshot::load_with_domains("test", Some(&root), &domains);
+        let fallback = ProjectSnapshot::load("test", Some(&root));
+        std::fs::remove_dir(root.join("src")).unwrap();
+        std::fs::remove_dir(root).unwrap();
+        assert_eq!(saved.coordinators.len(), 1);
+        assert_eq!(saved.coordinators[0].name, "Weather CLI");
+        assert_eq!(saved.coordinators[0].paths, ["tools/weather/**"]);
+        assert!(fallback.coordinators.iter().any(|c| c.paths == ["src/**"]));
     }
 
     #[test]

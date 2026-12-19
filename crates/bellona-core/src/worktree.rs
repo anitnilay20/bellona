@@ -110,32 +110,40 @@ impl WorktreeManager {
     pub fn merge_tree_dry_run(&self, ref_a: &str, ref_b: &str) -> Result<MergeCheckResult> {
         let out = Command::new("git")
             .current_dir(&self.repo_root)
-            .args(["merge-tree", "--write-tree", "--name-only", ref_a, ref_b])
+            .args([
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                "-z",
+                "--",
+                ref_a,
+                ref_b,
+            ])
             .output()
             .context("Failed to execute git merge-tree --write-tree")?;
 
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let mut lines = stdout.lines().map(str::trim).filter(|l| !l.is_empty());
-        let tree_oid = lines.next().map(str::to_string);
-
-        if out.status.success() {
-            return Ok(MergeCheckResult {
-                clean: true,
-                tree_oid,
-                conflicting_files: Vec::new(),
-            });
+        // A missing ref can also exit with status 1, but produces no tree.
+        if !matches!(out.status.code(), Some(0 | 1)) || out.stdout.is_empty() {
+            bail!(
+                "git merge-tree failed for {ref_a} and {ref_b} ({}): {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
 
-        // Non-zero exit (1) indicates merge conflicts; remaining lines list conflicted paths.
-        let conflicting_files: Vec<String> = lines
-            .filter(|l| !l.starts_with("CONFLICT"))
-            .map(str::to_string)
-            .collect();
-
+        // With messages suppressed, Git emits the tree ID followed by NUL-delimited
+        // paths. Whitespace and even a leading "CONFLICT" are part of the filename.
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut fields = stdout.split_terminator('\0');
+        let tree = fields
+            .next()
+            .filter(|s| !s.is_empty())
+            .context("git merge-tree returned no tree ID")?;
         Ok(MergeCheckResult {
-            clean: false,
-            tree_oid,
-            conflicting_files,
+            clean: out.status.success(),
+            tree_oid: Some(tree.to_owned()),
+            conflicting_files: fields.map(str::to_owned).collect(),
         })
     }
 
@@ -545,6 +553,11 @@ mod tests {
         git(&tmp, &["config", "user.email", "test@bellona.dev"]);
         git(&tmp, &["config", "user.name", "Bellona Test"]);
         std::fs::write(tmp.join("shared.rs"), "pub fn val() -> i32 { 1 }\n").unwrap();
+        // These would be ambiguous in Git's human-readable conflict report.
+        let paths = [" leading space ", "CONFLICT.txt", "notes\n日本語.txt"];
+        for path in paths {
+            std::fs::write(tmp.join(path), "base\n").unwrap();
+        }
         git(&tmp, &["add", "."]);
         git(&tmp, &["commit", "-m", "init"]);
 
@@ -556,19 +569,44 @@ mod tests {
 
         // Non-conflicting vs conflicting edits
         std::fs::write(wt_a.join("shared.rs"), "pub fn val() -> i32 { 2 }\n").unwrap();
+        for path in paths {
+            std::fs::write(wt_a.join(path), "worker a\n").unwrap();
+        }
         git(&wt_a, &["commit", "-am", "worker A"]);
 
         // Before worker B touches shared.rs, merge-tree is clean
         let branch_a = format!("bellona/core/{id_a}");
         let branch_b = format!("bellona/ui/{id_b}");
-        assert!(mgr.merge_tree_dry_run(&branch_a, &branch_b).unwrap().clean);
+        let clean = mgr.merge_tree_dry_run(&branch_a, &branch_b).unwrap();
+        assert!(clean.clean);
+        assert!(clean.conflicting_files.is_empty());
+        git(
+            &tmp,
+            &["cat-file", "-e", clean.tree_oid.as_deref().unwrap()],
+        );
 
         // Once worker B modifies the same line, merge-tree catches the conflict in memory
         std::fs::write(wt_b.join("shared.rs"), "pub fn val() -> i32 { 3 }\n").unwrap();
+        for path in paths {
+            std::fs::write(wt_b.join(path), "worker b\n").unwrap();
+        }
         git(&wt_b, &["commit", "-am", "worker B"]);
         let check = mgr.merge_tree_dry_run(&branch_a, &branch_b).unwrap();
         assert!(!check.clean);
-        assert!(check.conflicting_files.iter().any(|f| f == "shared.rs"));
+        assert_eq!(
+            check.conflicting_files,
+            [
+                " leading space ",
+                "CONFLICT.txt",
+                "notes\n日本語.txt",
+                "shared.rs"
+            ]
+        );
+
+        let err = mgr
+            .merge_tree_dry_run("main", "missing-worker")
+            .unwrap_err();
+        assert!(err.to_string().contains("missing-worker"));
 
         mgr.remove_worktree("core", id_a).unwrap();
         mgr.remove_worktree("ui", id_b).unwrap();

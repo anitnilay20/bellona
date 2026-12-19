@@ -17,6 +17,16 @@ cargo check -p bellona-core
 cargo run -p bellona-ui
 ```
 
+## Skills in local chat
+
+Create `~/.bellona/skills/review/SKILL.md` to make `/review` available across projects.
+If you use `BELLONA_CONFIG_DIR` or portable mode, put the `skills` folder in that
+configuration directory instead. Start a new chat to pick up changes.
+
+When names overlap, Bellona checks the agent's configured skill folders first,
+then the project's `.bellona/skills`, then the shared folder. SSH and cloud chats
+skip automatic discovery of both local registries.
+
 ## Rovo in project chat and onboarding
 
 With a signed-in Rovo CLI that supports `rovo acp`, add a **Local CLI** agent in Agent Onboarding. Set the binary to `rovo` (or its absolute path) and the arguments to `acp`. Save it, include it in the project's available agents, and select it in chat. Bellona starts one ACP session for the conversation.

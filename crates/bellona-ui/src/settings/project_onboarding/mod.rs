@@ -217,6 +217,15 @@ fn provider_accent(id: &str, t: &gpui_kit::component::Theme) -> Rgba {
     }
 }
 
+fn counted_label(count: usize, label: &str) -> String {
+    let suffix = if count == 1 || label.ends_with(['s', 'S']) {
+        ""
+    } else {
+        "s"
+    };
+    format!("{count} {label}{suffix}")
+}
+
 #[derive(PartialEq)]
 enum ScanState {
     Pending,
@@ -679,8 +688,8 @@ impl OnboardingView {
         }
         self.scan_state = ScanState::Ready(path);
         self.scan_status = format!(
-            "Scan complete ({via}) · {} domains discovered",
-            domains.len()
+            "Scan complete ({via}) · {} discovered",
+            counted_label(domains.len(), "domain")
         )
         .into();
         self.domains = domains;

@@ -227,7 +227,7 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
         &mut on_line,
     ) {
         Ok(parsed) if !parsed.is_empty() => {
-            on_line(&format!("AI scan parsed {} domains ✓", parsed.len()));
+            on_line(&format!("AI scan parsed {} ✓", domain_count(parsed.len())));
             return (parsed, format!("ai:{provider}"));
         }
         Ok(_) => {
@@ -242,10 +242,14 @@ pub fn ai_discover_workspace_domains_streaming_with_binary(
 
     let fallback = discover_workspace_domains(root);
     on_line(&format!(
-        "Manifest scan discovered {} domains ✓",
-        fallback.len()
+        "Manifest scan discovered {} ✓",
+        domain_count(fallback.len())
     ));
     (fallback, "manifest-fallback".into())
+}
+
+fn domain_count(count: usize) -> String {
+    format!("{count} {}", if count == 1 { "domain" } else { "domains" })
 }
 
 fn scan_prompt(root: &Path, provider: &str, base: &str) -> String {

@@ -1122,9 +1122,9 @@ impl OnboardingView {
                         .child(self.summary_box(
                             "Domains & Rules",
                             format!(
-                                "{} domains · {} routing rules",
-                                self.domains.len(),
-                                self.routing_rules.len()
+                                "{} · {}",
+                                super::counted_label(self.domains.len(), "domain"),
+                                super::counted_label(self.routing_rules.len(), "routing rule")
                             ),
                             cx.theme(),
                         )),
@@ -1234,13 +1234,7 @@ impl OnboardingView {
         let has_orch_svg = orch_svg.is_some();
         let has_coord_svg = coord_svg.is_some();
         let has_worker_svg = worker_svg.is_some();
-        let pluralize = |s: &str| -> String {
-            if s.ends_with('s') || s.ends_with('S') {
-                s.to_string()
-            } else {
-                format!("{s}s")
-            }
-        };
+        let worker_count = if show_workers { total_workers } else { 0 };
 
         v_flex()
             .flex_1()
@@ -1276,12 +1270,10 @@ impl OnboardingView {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(cx.theme().foreground)
                                     .child(format!(
-                                        "Live Preview · {} ({} {} · {} {})",
+                                        "Live Preview · {} ({} · {})",
                                         self.role_orch_name,
-                                        coord_count,
-                                        pluralize(&self.role_coord_name),
-                                        if show_workers { total_workers } else { 0 },
-                                        pluralize(&self.role_worker_name)
+                                        super::counted_label(coord_count, &self.role_coord_name),
+                                        super::counted_label(worker_count, &self.role_worker_name)
                                     )),
                             ),
                     )

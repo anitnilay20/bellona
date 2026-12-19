@@ -65,6 +65,8 @@ pub struct AgentOptions {
     pub commands: Vec<crate::agent::CustomCommand>,
     /// Folders of skills offered as slash commands (`~/…`, absolute, or in `cwd`).
     pub skill_dirs: Vec<String>,
+    /// The host's shared skill folder, searched last and only for local sessions.
+    pub global_skill_dir: Option<PathBuf>,
 }
 
 impl AgentOptions {

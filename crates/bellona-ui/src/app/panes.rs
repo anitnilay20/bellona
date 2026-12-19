@@ -91,6 +91,8 @@ impl App {
         options.agent.extra_args = agent.extra_args;
         options.agent.commands = agent.commands;
         options.agent.skill_dirs = agent.skill_dirs;
+        options.agent.global_skill_dir =
+            bellona_core::config_dir::config_root().map(|root| root.join("skills"));
         options.agent.remote_program = agent.remote_program;
         options.agent.environment = chosen_env;
         options.file_links = true;

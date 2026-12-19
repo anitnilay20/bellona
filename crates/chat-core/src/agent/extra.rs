@@ -41,11 +41,15 @@ impl ExtraCommands {
                 None => Some(options.cwd.join(d)),
             })
             .collect();
-        if options.environment == crate::Environment::Local && !options.cwd.as_os_str().is_empty() {
-            // Explicit agent folders take precedence over the local project registry.
-            let project_skills = options.cwd.join(".bellona/skills");
-            if !dirs.contains(&project_skills) {
-                dirs.push(project_skills);
+        if options.environment == crate::Environment::Local {
+            // The first skill of each name wins. Search agent folders, then the
+            // current project, then the host's shared registry.
+            let project =
+                (!options.cwd.as_os_str().is_empty()).then(|| options.cwd.join(".bellona/skills"));
+            for dir in project.iter().chain(options.global_skill_dir.iter()) {
+                if !dirs.contains(dir) {
+                    dirs.push(dir.clone());
+                }
             }
         }
         Self {
@@ -133,6 +137,72 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn global_skills_are_a_local_fallback_across_projects() {
+        let root = std::env::temp_dir().join(format!("chat-global-{}", std::process::id()));
+        let global = root.join("portable/skills");
+        let mut options = AgentOptions::new(root.join("first"));
+        options.global_skill_dir = Some(global.clone());
+        assert!(ExtraCommands::load(&options).skills().is_empty());
+
+        let install = |dir: PathBuf, body: &str| {
+            let skill = dir.join("audit");
+            fs::create_dir_all(&skill).unwrap();
+            fs::write(skill.join("SKILL.md"), body).unwrap();
+        };
+        install(global.clone(), "Shared instructions");
+        let shared = ExtraCommands::load(&options);
+        assert_eq!(shared.skills().len(), 1);
+        assert!(
+            shared
+                .expand("/audit", |_| false)
+                .unwrap()
+                .contains("Shared instructions")
+        );
+        assert_eq!(shared.expand("/audit", |_| true), None);
+
+        install(options.cwd.join(".bellona/skills"), "Project instructions");
+        let project = ExtraCommands::load(&options);
+        assert_eq!(project.skills().len(), 1);
+        assert!(
+            project
+                .expand("/audit", |_| false)
+                .unwrap()
+                .contains("Project instructions")
+        );
+
+        options.skill_dirs = vec!["custom".into()];
+        install(options.cwd.join("custom"), "Agent instructions");
+        let configured = ExtraCommands::load(&options);
+        assert_eq!(configured.skills().len(), 1);
+        assert!(
+            configured
+                .expand("/audit", |_| false)
+                .unwrap()
+                .contains("Agent instructions")
+        );
+
+        options.skill_dirs.clear();
+        options.cwd = root.join("second");
+        assert_eq!(
+            ExtraCommands::load(&options).expand("/audit", |_| false),
+            shared.expand("/audit", |_| false)
+        );
+        for environment in [
+            crate::Environment::Ssh {
+                host: "build".into(),
+            },
+            crate::Environment::Cloud,
+        ] {
+            options.environment = environment;
+            assert!(ExtraCommands::load(&options).skills().is_empty());
+        }
+
+        options.environment = crate::Environment::Local;
+        fs::remove_dir_all(root).unwrap();
+        assert!(ExtraCommands::load(&options).skills().is_empty());
+    }
 
     #[test]
     fn discovers_project_skills_in_local_chat() {

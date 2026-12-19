@@ -5,6 +5,23 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 
 use crate::discovery::DiscoveredDomain;
+use crate::gates::RoleApprovalPolicy;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleCapabilityBindings {
+    #[serde(default)]
+    pub orchestrator_skills: Vec<String>,
+    #[serde(default)]
+    pub orchestrator_mcp: Vec<String>,
+    #[serde(default)]
+    pub coordinator_skills: Vec<String>,
+    #[serde(default)]
+    pub coordinator_mcp: Vec<String>,
+    #[serde(default)]
+    pub worker_skills: Vec<String>,
+    #[serde(default)]
+    pub worker_mcp: Vec<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoutingRule {
@@ -51,6 +68,10 @@ pub struct ProjectConfig {
     pub cow_worktrees_enabled: bool,
     pub roles: RoleNames,
     pub custom_svg_paths: RoleSvgPaths,
+    #[serde(default)]
+    pub approval_policy: RoleApprovalPolicy,
+    #[serde(default)]
+    pub role_capabilities: RoleCapabilityBindings,
 }
 
 impl ProjectConfig {
@@ -673,6 +694,8 @@ mod tests {
             cow_worktrees_enabled: true,
             roles: RoleNames::default(),
             custom_svg_paths: RoleSvgPaths::default(),
+            approval_policy: RoleApprovalPolicy::default(),
+            role_capabilities: RoleCapabilityBindings::default(),
         };
 
         cfg.save(&dir).unwrap();

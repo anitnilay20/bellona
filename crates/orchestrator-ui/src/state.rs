@@ -59,6 +59,7 @@ pub struct CoordinatorCluster {
     pub accent: Rgba,
     pub avatar: UnitAvatar,
     pub paths: Vec<String>,
+    pub repo_cwd: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -225,6 +226,7 @@ impl OrchestratorState {
                     accent: accents[i % accents.len()],
                     avatar: avatars[i % avatars.len()],
                     paths: c.paths.clone(),
+                    repo_cwd: c.repo_cwd.clone(),
                 }
             })
             .collect();

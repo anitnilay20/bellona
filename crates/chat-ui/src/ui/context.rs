@@ -5,8 +5,9 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
-use gpui_kit::component::{ActiveTheme as _, IconName, Sizable as _, h_flex};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::popover::Popover;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
@@ -200,50 +201,104 @@ impl ChatView {
                     .bg(color)
                     .w(relative((percent.min(100) as f32 / 100.).max(0.04))),
             );
+        let trigger = Button::new("context-meter")
+            .ghost()
+            .xsmall()
+            .cursor_pointer()
+            .child(
+                h_flex()
+                    .gap_1p5()
+                    .text_xs()
+                    .text_color(color)
+                    .when(usage.is_some(), |el| el.child(bar))
+                    .child(label),
+            )
+            .tooltip("Context window: what's in it, and Compact");
+
         Some(
-            Button::new("context-meter")
-                .ghost()
-                .xsmall()
-                .child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_xs()
-                        .text_color(color)
-                        .when(usage.is_some(), |el| el.child(bar))
-                        .child(label),
-                )
-                .tooltip("Context window: what's in it, and Compact")
-                .dropdown_menu_with_anchor(Anchor::BottomRight, move |menu, _, _| {
-                    let mut menu = menu.min_w(px(260.));
+            Popover::new("context-popover")
+                .p(px(6.0))
+                .anchor(Anchor::BottomRight)
+                .trigger(trigger)
+                .content(move |_, _window, cx| {
+                    let t = cx.theme();
+                    let pop_state = cx.entity().clone();
+                    let w = weak.clone();
+                    let mut col = v_flex().min_w(px(260.0)).gap(px(2.0));
                     match &usage {
                         Some(u) => {
-                            menu = menu.label(format!(
-                                "{} of {} tokens ({}%)",
-                                super::render::tokens(u.used),
-                                super::render::tokens(u.max),
-                                u.percent
-                            ));
-                            for (name, t) in &u.parts {
-                                menu =
-                                    menu.label(format!("  {name}: {}", super::render::tokens(*t)));
+                            col = col.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.foreground)
+                                    .child(format!(
+                                        "{} of {} tokens ({}%)",
+                                        super::render::tokens(u.used),
+                                        super::render::tokens(u.max),
+                                        u.percent
+                                    )),
+                            );
+                            for (name, tok) in &u.parts {
+                                col = col.child(
+                                    div()
+                                        .px(px(12.0))
+                                        .py(px(2.0))
+                                        .text_xs()
+                                        .text_color(t.muted_foreground)
+                                        .child(format!("{name}: {}", super::render::tokens(*tok))),
+                                );
                             }
                         }
                         None => {
-                            menu = menu.label(format!(
-                                "{} tokens in context",
-                                super::render::tokens(tokens)
-                            ))
+                            col = col.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_xs()
+                                    .text_color(t.muted_foreground)
+                                    .child(format!(
+                                        "{} tokens in context",
+                                        super::render::tokens(tokens)
+                                    )),
+                            );
                         }
                     }
-                    let w = weak.clone();
-                    menu.separator().item(
-                        PopupMenuItem::new("Compact now")
-                            .icon(Lucide::Minimize2)
-                            .disabled(!can_compact)
-                            .on_click(move |_, _, cx| {
+                    col = col.child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border));
+                    let compact_row = ListItem::new("context-compact")
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(bellona_components::radius::CONTROL)
+                        .when(can_compact, |item| {
+                            item.cursor_pointer().on_click(move |_, window, cx| {
+                                pop_state.update(cx, |s, cx| s.dismiss(window, cx));
                                 let _ = w.update(cx, |this, cx| this.compact(cx));
-                            }),
-                    )
+                            })
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(Lucide::Minimize2)
+                                        .size(px(13.0))
+                                        .text_color(t.muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if can_compact {
+                                            t.foreground
+                                        } else {
+                                            t.muted_foreground
+                                        })
+                                        .child("Compact now"),
+                                ),
+                        );
+                    col.child(compact_row).into_any_element()
                 })
                 .into_any_element(),
         )

@@ -1,7 +1,10 @@
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;
+
+use crate::ledger::{BudgetPolicy, NamedSpend, ProjectSpendSummary, UnitSpendSummary};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckpointRecord {
@@ -14,7 +17,7 @@ pub struct CheckpointRecord {
     pub label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DependencyContractRecord {
     pub contract_id: String,
     pub source_coordinator: String,
@@ -35,7 +38,7 @@ pub struct SandboxDenialRecord {
     pub resolved: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkerRecord {
     pub task_id: String,
     pub epic_id: String,
@@ -49,6 +52,60 @@ pub struct WorkerRecord {
     pub is_conflict: bool,
     pub additions: usize,
     pub deletions: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRecord {
+    pub compaction_id: String,
+    pub unit_id: String,
+    pub domain: String,
+    pub tokens_before: u64,
+    pub tokens_after: u64,
+    pub tokens_saved: u64,
+    pub summary_markdown: String,
+    pub preserved_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DecisionGateRecord {
+    pub gate_id: String,
+    pub task_id: String,
+    pub domain: String,
+    pub question: String,
+    pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub answered_by: Option<String>,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolApprovalRecord {
+    pub approval_id: String,
+    pub task_id: String,
+    pub domain: String,
+    pub tool_kind: String,
+    pub target: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookLogRecord {
+    pub task_id: String,
+    pub domain: String,
+    pub phase: String,
+    pub command: String,
+    pub exit_code: i32,
+    pub output: String,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerTimelineRecord {
+    pub task_id: String,
+    pub domain: String,
+    pub backend: String,
+    pub kind: String,
+    pub message: String,
 }
 
 pub struct StateStore {
@@ -168,8 +225,86 @@ impl StateStore {
                 kind TEXT NOT NULL,
                 resolved INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS budget_policies (
+                scope_id TEXT PRIMARY KEY,
+                limit_usd REAL,
+                warn_ratio REAL NOT NULL DEFAULT 0.8,
+                auto_pause INTEGER NOT NULL DEFAULT 1,
+                updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS compactions (
+                compaction_id TEXT PRIMARY KEY,
+                unit_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                tokens_before INTEGER NOT NULL,
+                tokens_after INTEGER NOT NULL,
+                tokens_saved INTEGER NOT NULL,
+                summary_markdown TEXT NOT NULL,
+                preserved_files_json TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS decision_gates (
+                gate_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                question TEXT NOT NULL,
+                options_json TEXT NOT NULL DEFAULT '[]',
+                answer TEXT,
+                answered_by TEXT,
+                status TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS tool_approvals (
+                approval_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                tool_kind TEXT NOT NULL,
+                target TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS session_approvals (
+                task_id TEXT NOT NULL,
+                tool_kind TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (task_id, tool_kind)
+            );
+            CREATE TABLE IF NOT EXISTS hook_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                phase TEXT NOT NULL,
+                command TEXT NOT NULL,
+                exit_code INTEGER NOT NULL,
+                output TEXT NOT NULL,
+                blocked INTEGER NOT NULL DEFAULT 0,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS worker_timeline (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                domain TEXT NOT NULL,
+                backend TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                message TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );",
         )?;
+
+        // Idempotent column migrations for existing `token_ledger` databases.
+        let _ = conn.execute(
+            "ALTER TABLE token_ledger ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE token_ledger ADD COLUMN provider TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE token_ledger ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
+            [],
+        );
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -340,10 +475,509 @@ impl StateStore {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             "SELECT DISTINCT coordinator_id FROM workers
-             WHERE epic_id = ?1 AND status IN ('queued', 'running', 'waiting_approval', 'conflict_detected')",
+             WHERE epic_id = ?1 AND status IN ('queued', 'running', 'waiting_approval', 'waiting_decision', 'paused_budget', 'conflict_detected', 'conflict')",
         )?;
         let rows = stmt
             .query_map(params![epic_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_workers(&self) -> Result<Vec<WorkerRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT task_id, epic_id, coordinator_id, code, title, backend, model,
+                    worktree_path, status, is_conflict, additions, deletions
+             FROM workers ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(WorkerRecord {
+                    task_id: r.get(0)?,
+                    epic_id: r.get(1)?,
+                    coordinator_id: r.get(2)?,
+                    code: r.get(3)?,
+                    title: r.get(4)?,
+                    backend: r.get(5)?,
+                    model: r.get(6)?,
+                    worktree_path: r.get(7)?,
+                    status: r.get(8)?,
+                    is_conflict: r.get::<_, i64>(9)? != 0,
+                    additions: r.get::<_, i64>(10)?.max(0) as usize,
+                    deletions: r.get::<_, i64>(11)?.max(0) as usize,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_ledger(
+        &self,
+        epic_id: &str,
+        task_id: &str,
+        domain: &str,
+        provider: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        cached_tokens: u64,
+        tokens_saved: u64,
+        cost_usd: f64,
+    ) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO token_ledger (
+                epic_id, task_id, domain, provider, model,
+                input_tokens, output_tokens, cached_tokens, tokens_saved, cost_usd
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                epic_id,
+                task_id,
+                domain,
+                provider,
+                model,
+                input_tokens as i64,
+                output_tokens as i64,
+                cached_tokens as i64,
+                tokens_saved as i64,
+                cost_usd,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn query_unit_spend(&self, unit_id: &str) -> Result<UnitSpendSummary> {
+        let row = self.conn.lock().unwrap().query_row(
+            "SELECT COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cached_tokens), 0),
+                    COALESCE(SUM(tokens_saved), 0),
+                    COALESCE(SUM(cost_usd), 0.0)
+             FROM token_ledger WHERE task_id = ?1 OR domain = ?1",
+            params![unit_id],
+            |r| {
+                Ok(UnitSpendSummary {
+                    unit_id: unit_id.to_string(),
+                    input_tokens: r.get::<_, i64>(0)?.max(0) as u64,
+                    output_tokens: r.get::<_, i64>(1)?.max(0) as u64,
+                    cached_tokens: r.get::<_, i64>(2)?.max(0) as u64,
+                    tokens_saved: r.get::<_, i64>(3)?.max(0) as u64,
+                    cost_usd: r.get(4)?,
+                })
+            },
+        )?;
+        Ok(row)
+    }
+
+    pub fn query_project_spend(&self) -> Result<ProjectSpendSummary> {
+        let conn = self.conn.lock().unwrap();
+        let mut summary = conn.query_row(
+            "SELECT COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(SUM(cached_tokens), 0),
+                    COALESCE(SUM(tokens_saved), 0),
+                    COALESCE(SUM(cost_usd), 0.0)
+             FROM token_ledger",
+            [],
+            |r| {
+                Ok(ProjectSpendSummary {
+                    input_tokens: r.get::<_, i64>(0)?.max(0) as u64,
+                    output_tokens: r.get::<_, i64>(1)?.max(0) as u64,
+                    cached_tokens: r.get::<_, i64>(2)?.max(0) as u64,
+                    tokens_saved: r.get::<_, i64>(3)?.max(0) as u64,
+                    cost_usd: r.get(4)?,
+                    by_provider: Vec::new(),
+                    by_domain: Vec::new(),
+                })
+            },
+        )?;
+
+        let mut prov_stmt = conn.prepare(
+            "SELECT CASE WHEN provider = '' THEN model ELSE provider END AS p,
+                    COALESCE(SUM(input_tokens + output_tokens), 0),
+                    COALESCE(SUM(cost_usd), 0.0)
+             FROM token_ledger GROUP BY p ORDER BY SUM(cost_usd) DESC",
+        )?;
+        summary.by_provider = prov_stmt
+            .query_map([], |r| {
+                Ok(NamedSpend {
+                    name: r.get(0)?,
+                    total_tokens: r.get::<_, i64>(1)?.max(0) as u64,
+                    cost_usd: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        let mut dom_stmt = conn.prepare(
+            "SELECT CASE WHEN domain = '' THEN task_id ELSE domain END AS d,
+                    COALESCE(SUM(input_tokens + output_tokens), 0),
+                    COALESCE(SUM(cost_usd), 0.0)
+             FROM token_ledger GROUP BY d ORDER BY SUM(cost_usd) DESC",
+        )?;
+        summary.by_domain = dom_stmt
+            .query_map([], |r| {
+                Ok(NamedSpend {
+                    name: r.get(0)?,
+                    total_tokens: r.get::<_, i64>(1)?.max(0) as u64,
+                    cost_usd: r.get(2)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        Ok(summary)
+    }
+
+    pub fn set_budget_policy(&self, policy: &BudgetPolicy) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO budget_policies (scope_id, limit_usd, warn_ratio, auto_pause, updated_at)
+             VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+             ON CONFLICT(scope_id) DO UPDATE SET
+               limit_usd = excluded.limit_usd,
+               warn_ratio = excluded.warn_ratio,
+               auto_pause = excluded.auto_pause,
+               updated_at = CURRENT_TIMESTAMP",
+            params![
+                policy.scope_id,
+                policy.limit_usd,
+                policy.warn_ratio,
+                policy.auto_pause as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_budget_policy(&self, scope_id: &str) -> Result<BudgetPolicy> {
+        let row = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT scope_id, limit_usd, warn_ratio, auto_pause
+                 FROM budget_policies WHERE scope_id = ?1",
+                params![scope_id],
+                |r| {
+                    Ok(BudgetPolicy {
+                        scope_id: r.get(0)?,
+                        limit_usd: r.get(1)?,
+                        warn_ratio: r.get(2)?,
+                        auto_pause: r.get::<_, i64>(3)? != 0,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row.unwrap_or(BudgetPolicy {
+            scope_id: scope_id.to_string(),
+            ..BudgetPolicy::default()
+        }))
+    }
+
+    pub fn pause_running_workers_for_budget(&self, epic_id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT task_id FROM workers WHERE epic_id = ?1 AND status IN ('queued', 'running')",
+        )?;
+        let ids = stmt
+            .query_map(params![epic_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        drop(stmt);
+        for id in &ids {
+            conn.execute(
+                "UPDATE workers SET status = 'paused_budget', updated_at = CURRENT_TIMESTAMP WHERE task_id = ?1",
+                params![id],
+            )?;
+        }
+        Ok(ids)
+    }
+
+    pub fn record_compaction(&self, c: &CompactionRecord) -> Result<()> {
+        let files_json = serde_json::to_string(&c.preserved_files)?;
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO compactions (
+                compaction_id, unit_id, domain, tokens_before, tokens_after, tokens_saved,
+                summary_markdown, preserved_files_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                c.compaction_id,
+                c.unit_id,
+                c.domain,
+                c.tokens_before as i64,
+                c.tokens_after as i64,
+                c.tokens_saved as i64,
+                c.summary_markdown,
+                files_json
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_compactions(&self, unit_id: &str) -> Result<Vec<CompactionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT compaction_id, unit_id, domain, tokens_before, tokens_after, tokens_saved,
+                    summary_markdown, preserved_files_json
+             FROM compactions WHERE unit_id = ?1 OR domain = ?1 ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![unit_id], |r| {
+                let raw_files: String = r.get(7)?;
+                let preserved_files: Vec<String> =
+                    serde_json::from_str(&raw_files).unwrap_or_default();
+                Ok(CompactionRecord {
+                    compaction_id: r.get(0)?,
+                    unit_id: r.get(1)?,
+                    domain: r.get(2)?,
+                    tokens_before: r.get::<_, i64>(3)?.max(0) as u64,
+                    tokens_after: r.get::<_, i64>(4)?.max(0) as u64,
+                    tokens_saved: r.get::<_, i64>(5)?.max(0) as u64,
+                    summary_markdown: r.get(6)?,
+                    preserved_files,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_decision_gate(&self, g: &DecisionGateRecord) -> Result<()> {
+        let opts_json = serde_json::to_string(&g.options)?;
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO decision_gates (
+                gate_id, task_id, domain, question, options_json, answer, answered_by, status
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(gate_id) DO UPDATE SET
+               answer = excluded.answer,
+               answered_by = excluded.answered_by,
+               status = excluded.status",
+            params![
+                g.gate_id,
+                g.task_id,
+                g.domain,
+                g.question,
+                opts_json,
+                g.answer,
+                g.answered_by,
+                g.status
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn answer_decision_gate(
+        &self,
+        gate_id: &str,
+        answer: &str,
+        answered_by: &str,
+    ) -> Result<Option<DecisionGateRecord>> {
+        {
+            let conn = self.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE decision_gates SET answer = ?2, answered_by = ?3, status = 'answered' WHERE gate_id = ?1",
+                params![gate_id, answer, answered_by],
+            )?;
+        }
+        let gates = self.list_all_decision_gates()?;
+        Ok(gates.into_iter().find(|g| g.gate_id == gate_id))
+    }
+
+    pub fn list_all_decision_gates(&self) -> Result<Vec<DecisionGateRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT gate_id, task_id, domain, question, options_json, answer, answered_by, status
+             FROM decision_gates ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let raw_opts: String = r.get(4)?;
+                let options: Vec<String> = serde_json::from_str(&raw_opts).unwrap_or_default();
+                Ok(DecisionGateRecord {
+                    gate_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    domain: r.get(2)?,
+                    question: r.get(3)?,
+                    options,
+                    answer: r.get(5)?,
+                    answered_by: r.get(6)?,
+                    status: r.get(7)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_open_decision_gates(&self) -> Result<Vec<DecisionGateRecord>> {
+        Ok(self
+            .list_all_decision_gates()?
+            .into_iter()
+            .filter(|g| g.status == "pending")
+            .collect())
+    }
+
+    pub fn create_tool_approval(&self, a: &ToolApprovalRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO tool_approvals (approval_id, task_id, domain, tool_kind, target, status)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(approval_id) DO UPDATE SET status = excluded.status",
+            params![
+                a.approval_id,
+                a.task_id,
+                a.domain,
+                a.tool_kind,
+                a.target,
+                a.status
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn resolve_tool_approval(
+        &self,
+        approval_id: &str,
+        status: &str,
+        remember_session: bool,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE tool_approvals SET status = ?2 WHERE approval_id = ?1",
+            params![approval_id, status],
+        )?;
+        if remember_session
+            && let Some((task_id, tool_kind)) = conn
+                .query_row(
+                    "SELECT task_id, tool_kind FROM tool_approvals WHERE approval_id = ?1",
+                    params![approval_id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?
+        {
+            conn.execute(
+                "INSERT OR IGNORE INTO session_approvals (task_id, tool_kind) VALUES (?1, ?2)",
+                params![task_id, tool_kind],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn has_session_approval(&self, task_id: &str, tool_kind: &str) -> Result<bool> {
+        let found: Option<i64> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT 1 FROM session_approvals WHERE task_id = ?1 AND tool_kind = ?2",
+                params![task_id, tool_kind],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
+    }
+
+    pub fn list_pending_tool_approvals(&self) -> Result<Vec<ToolApprovalRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT approval_id, task_id, domain, tool_kind, target, status
+             FROM tool_approvals WHERE status = 'pending' ORDER BY rowid DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(ToolApprovalRecord {
+                    approval_id: r.get(0)?,
+                    task_id: r.get(1)?,
+                    domain: r.get(2)?,
+                    tool_kind: r.get(3)?,
+                    target: r.get(4)?,
+                    status: r.get(5)?,
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn record_hook_log(&self, h: &HookLogRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO hook_logs (task_id, domain, phase, command, exit_code, output, blocked)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                h.task_id,
+                h.domain,
+                h.phase,
+                h.command,
+                h.exit_code as i64,
+                h.output,
+                h.blocked as i64
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_hook_logs(&self, domain_or_task: Option<&str>) -> Result<Vec<HookLogRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut out = Vec::new();
+        if let Some(filter) = domain_or_task {
+            let mut stmt = conn.prepare(
+                "SELECT task_id, domain, phase, command, exit_code, output, blocked
+                 FROM hook_logs WHERE task_id = ?1 OR domain = ?1 ORDER BY id DESC LIMIT 50",
+            )?;
+            let rows = stmt.query_map(params![filter], |r| {
+                Ok(HookLogRecord {
+                    task_id: r.get(0)?,
+                    domain: r.get(1)?,
+                    phase: r.get(2)?,
+                    command: r.get(3)?,
+                    exit_code: r.get::<_, i64>(4)? as i32,
+                    output: r.get(5)?,
+                    blocked: r.get::<_, i64>(6)? != 0,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT task_id, domain, phase, command, exit_code, output, blocked
+                 FROM hook_logs ORDER BY id DESC LIMIT 50",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok(HookLogRecord {
+                    task_id: r.get(0)?,
+                    domain: r.get(1)?,
+                    phase: r.get(2)?,
+                    command: r.get(3)?,
+                    exit_code: r.get::<_, i64>(4)? as i32,
+                    output: r.get(5)?,
+                    blocked: r.get::<_, i64>(6)? != 0,
+                })
+            })?;
+            for r in rows {
+                out.push(r?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn append_worker_timeline(&self, e: &WorkerTimelineRecord) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO worker_timeline (task_id, domain, backend, kind, message)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![e.task_id, e.domain, e.backend, e.kind, e.message],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_worker_timeline(&self, task_or_domain: &str) -> Result<Vec<WorkerTimelineRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT task_id, domain, backend, kind, message
+             FROM worker_timeline WHERE task_id = ?1 OR domain = ?1 ORDER BY id DESC LIMIT 60",
+        )?;
+        let rows = stmt
+            .query_map(params![task_or_domain], |r| {
+                Ok(WorkerTimelineRecord {
+                    task_id: r.get(0)?,
+                    domain: r.get(1)?,
+                    backend: r.get(2)?,
+                    kind: r.get(3)?,
+                    message: r.get(4)?,
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -586,5 +1220,34 @@ mod tests {
         let (cost, saved) = store.query_epic_spend("epic-1").unwrap();
         assert!((cost - 0.042).abs() < 1e-6);
         assert_eq!(saved, 3400);
+
+        // Budget guardrail & auto-pause check (#5)
+        store
+            .set_budget_policy(&BudgetPolicy {
+                scope_id: "project".into(),
+                limit_usd: Some(0.05),
+                warn_ratio: 0.8,
+                auto_pause: true,
+            })
+            .unwrap();
+        store
+            .record_turn_ledger(
+                "epic-1",
+                "w-1",
+                "coord-core",
+                "anthropic",
+                "claude-sonnet",
+                20_000,
+                5_000,
+                10_000,
+                500,
+                0.08,
+            )
+            .unwrap();
+        let summary = store.query_project_spend().unwrap();
+        assert!(summary.cost_usd > 0.05);
+        assert_eq!(summary.cached_tokens, 10_000);
+        let paused = store.pause_running_workers_for_budget("epic-1").unwrap();
+        assert_eq!(paused, vec!["w-1".to_string()]);
     }
 }

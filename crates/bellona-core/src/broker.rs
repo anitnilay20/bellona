@@ -7,13 +7,24 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::backends::{
-    CodeRabbitBackend, LocalCliBackend, WorkerBackend, WorkerEvent, WorkerTaskSpec,
+    CodeRabbitBackend, LocalCliBackend, SshHostConfig, SshRemoteBackend, WorkerBackend,
+    WorkerEvent, WorkerTaskSpec,
 };
+use crate::compaction::{CompactionResult, CompactionTurn, compact_conversation};
 use crate::discovery::{DiscoveredDomain, discover_workspace_domains};
+use crate::gates::{
+    ApprovalDecision, RoleApprovalPolicy, ToolCheckOutcome, apply_approval_decision,
+    evaluate_tool_policy,
+};
 use crate::hierarchy::{Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
+use crate::hooks::{HookContextPayload, HookPhase, run_phase_hooks};
+use crate::ledger::{BudgetCheckOutcome, estimate_turn_cost_usd};
 use crate::mcp::{McpServer, McpSocketHandle};
+use crate::project_config::{ProjectConfig, RoutingRule};
 use crate::sandbox::GlobGate;
-use crate::state::{StateStore, WorkerRecord};
+use crate::state::{
+    CompactionRecord, DecisionGateRecord, StateStore, WorkerRecord, WorkerTimelineRecord,
+};
 use crate::worktree::WorktreeManager;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +214,227 @@ impl CoreEngine {
         Arc::new(McpServer::new(self.clone())).serve_unix_socket(sock_path)
     }
 
+    /// Manually or automatically compacts a Worker/Coordinator conversation (#1),
+    /// persisting the compaction summary and token savings in SQLite.
+    pub fn compact_unit(
+        &self,
+        unit_id: &str,
+        domain: &str,
+        turns: &[CompactionTurn],
+        active_diffs: &[String],
+        keep_recent: usize,
+    ) -> Result<CompactionResult> {
+        let res = compact_conversation(turns, active_diffs, keep_recent);
+        let compaction_id = Uuid::new_v4().to_string();
+        self.store.record_compaction(&CompactionRecord {
+            compaction_id: compaction_id.clone(),
+            unit_id: unit_id.to_string(),
+            domain: domain.to_string(),
+            tokens_before: res.tokens_before,
+            tokens_after: res.tokens_after,
+            tokens_saved: res.tokens_saved,
+            summary_markdown: res.summary_markdown.clone(),
+            preserved_files: res.preserved_paths.clone(),
+        })?;
+        if res.tokens_saved > 0 {
+            let _ = self.store.record_turn_ledger(
+                &self.active_epic_id,
+                unit_id,
+                domain,
+                "compactor",
+                "compaction",
+                0,
+                0,
+                0,
+                res.tokens_saved,
+                0.0,
+            );
+        }
+        Ok(res)
+    }
+
+    /// Records turn input/output/cached token usage and estimated USD cost in SQLite (#5),
+    /// checking project/unit spend caps and automatically pausing active Workers when exceeded.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_turn_and_enforce_budget(
+        &self,
+        task_id: &str,
+        domain: &str,
+        provider: &str,
+        model: &str,
+        input_tokens: u64,
+        output_tokens: u64,
+        cached_tokens: u64,
+        tokens_saved: u64,
+    ) -> Result<BudgetCheckOutcome> {
+        let cost = estimate_turn_cost_usd(model, input_tokens, output_tokens, cached_tokens);
+        self.store.record_turn_ledger(
+            &self.active_epic_id,
+            task_id,
+            domain,
+            provider,
+            model,
+            input_tokens,
+            output_tokens,
+            cached_tokens,
+            tokens_saved,
+            cost,
+        )?;
+        let spent = self.store.query_project_spend()?.cost_usd;
+        let policy = self.store.get_budget_policy("project")?;
+        if let Some(limit) = policy.limit_usd {
+            if spent >= limit {
+                let paused = if policy.auto_pause {
+                    let ids = self
+                        .store
+                        .pause_running_workers_for_budget(&self.active_epic_id)?;
+                    for id in &ids {
+                        if let Ok(uuid) = Uuid::parse_str(id) {
+                            self.bus.publish(HierarchyEvent::WorkerStatusChanged {
+                                task_id: uuid,
+                                status: WorkerStatus::WaitingApproval,
+                            });
+                        }
+                    }
+                    ids
+                } else {
+                    Vec::new()
+                };
+                return Ok(BudgetCheckOutcome::Exceeded {
+                    spent_usd: spent,
+                    limit_usd: limit,
+                    paused_workers: paused,
+                });
+            } else if spent >= limit * policy.warn_ratio {
+                return Ok(BudgetCheckOutcome::Warning {
+                    spent_usd: spent,
+                    limit_usd: limit,
+                });
+            }
+        }
+        Ok(BudgetCheckOutcome::WithinBudget {
+            spent_usd: spent,
+            limit_usd: policy.limit_usd,
+        })
+    }
+
+    /// Pauses a Worker on ambiguity and records a structured free-text or multiple-choice
+    /// `DecisionGateRecord` (#7) for the user or parent Coordinator.
+    pub fn raise_decision_gate(
+        &self,
+        task_id: &str,
+        domain: &str,
+        question: &str,
+        options: Vec<String>,
+    ) -> Result<DecisionGateRecord> {
+        let gate_id = Uuid::new_v4().to_string();
+        let rec = DecisionGateRecord {
+            gate_id: gate_id.clone(),
+            task_id: task_id.to_string(),
+            domain: domain.to_string(),
+            question: question.to_string(),
+            options: options.clone(),
+            answer: None,
+            answered_by: None,
+            status: "pending".into(),
+        };
+        self.store.upsert_decision_gate(&rec)?;
+        let _ = self
+            .store
+            .update_worker_status(task_id, "waiting_decision", false);
+        let task_uuid = Uuid::parse_str(task_id).unwrap_or_else(|_| Uuid::new_v4());
+        self.bus.publish(HierarchyEvent::DecisionGateRaised {
+            gate_id,
+            task_id: task_uuid,
+            domain: domain.to_string(),
+            question: question.to_string(),
+            options,
+        });
+        self.bus.publish(HierarchyEvent::WorkerStatusChanged {
+            task_id: task_uuid,
+            status: WorkerStatus::WaitingDecision,
+        });
+        Ok(rec)
+    }
+
+    /// Delivers the user's or Coordinator's answer to a paused `DecisionGateRecord`
+    /// and resumes the Worker (#7).
+    pub fn reply_decision_gate(
+        &self,
+        gate_id: &str,
+        answer: &str,
+        answered_by: &str,
+    ) -> Result<Option<DecisionGateRecord>> {
+        let updated = self
+            .store
+            .answer_decision_gate(gate_id, answer, answered_by)?;
+        if let Some(ref gate) = updated {
+            let _ = self
+                .store
+                .update_worker_status(&gate.task_id, "running", false);
+            let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                task_id: gate.task_id.clone(),
+                domain: gate.domain.clone(),
+                backend: answered_by.to_string(),
+                kind: "decision_reply".into(),
+                message: format!("Answered `{}` -> {}", gate.question, answer),
+            });
+            if let Ok(uuid) = Uuid::parse_str(&gate.task_id) {
+                self.bus.publish(HierarchyEvent::WorkerStatusChanged {
+                    task_id: uuid,
+                    status: WorkerStatus::Running,
+                });
+            }
+        }
+        Ok(updated)
+    }
+
+    /// Evaluates project/role approval policy before a write or shell tool call (#11).
+    pub fn check_tool_approval(
+        &self,
+        role: &str,
+        task_id: &str,
+        domain: &str,
+        domain_globs: &[String],
+        tool_kind: &str,
+        target: &str,
+    ) -> Result<ToolCheckOutcome> {
+        let policy = ProjectConfig::load(&self.repo_root)
+            .map(|c| c.approval_policy)
+            .unwrap_or_else(|_| RoleApprovalPolicy::default());
+        let outcome = evaluate_tool_policy(
+            &self.store,
+            &policy,
+            role,
+            task_id,
+            domain,
+            domain_globs,
+            tool_kind,
+            target,
+        )?;
+        if matches!(outcome, ToolCheckOutcome::PendingPrompt(_)) {
+            let _ = self
+                .store
+                .update_worker_status(task_id, "waiting_approval", false);
+        }
+        Ok(outcome)
+    }
+
+    pub fn resolve_tool_approval(
+        &self,
+        approval_id: &str,
+        task_id: &str,
+        decision: ApprovalDecision,
+    ) -> Result<()> {
+        apply_approval_decision(&self.store, approval_id, decision)?;
+        let new_status = match decision {
+            ApprovalDecision::Deny => "waiting_approval",
+            ApprovalDecision::AllowOnce | ApprovalDecision::AllowForSession => "running",
+        };
+        let _ = self.store.update_worker_status(task_id, new_status, false);
+        Ok(())
+    }
+
     /// Provisions an isolated CoW worktree for a Worker, executes the chosen `WorkerBackend`,
     /// streams events + token savings into `StateStore` / `HierarchyBus`, and validates
     /// changed paths against `GlobGate` + active `path_leases`.
@@ -254,9 +486,59 @@ impl CoreEngine {
 
         let mut summary = String::new();
         let mut backend_failed = false;
+        let mut waiting_decision = false;
 
         while let Some(ev) = inner_rx.recv().await {
             match &ev {
+                WorkerEvent::Started {
+                    backend,
+                    external_id,
+                } => {
+                    let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task_id_str.clone(),
+                        domain: req.domain.clone(),
+                        backend: format!("{backend:?}"),
+                        kind: "started".into(),
+                        message: external_id
+                            .clone()
+                            .unwrap_or_else(|| "Worker started".into()),
+                    });
+                    if let Some(ext) = external_id {
+                        let _ = self.store.record_cloud_receipt(
+                            &task_id_str,
+                            ext,
+                            &format!("{backend:?}"),
+                            "submitted",
+                            None,
+                        );
+                    }
+                }
+                WorkerEvent::PtyLine(line) => {
+                    let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task_id_str.clone(),
+                        domain: req.domain.clone(),
+                        backend: "stream".into(),
+                        kind: "output".into(),
+                        message: line.clone(),
+                    });
+                }
+                WorkerEvent::NeedsAnswer {
+                    question,
+                    answer_template,
+                } => {
+                    waiting_decision = true;
+                    let opts: Vec<String> = answer_template
+                        .as_deref()
+                        .map(|t| {
+                            t.lines()
+                                .map(str::trim)
+                                .filter(|l| !l.is_empty())
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let _ = self.raise_decision_gate(&task_id_str, &req.domain, question, opts);
+                }
                 WorkerEvent::CompressedSummary { tokens_saved, .. } => {
                     let _ = self.store.record_token_usage(
                         &self.active_epic_id,
@@ -270,12 +552,25 @@ impl CoreEngine {
                 }
                 WorkerEvent::Completed { summary: s } => {
                     summary = s.clone();
+                    let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task_id_str.clone(),
+                        domain: req.domain.clone(),
+                        backend: "worker".into(),
+                        kind: "completed".into(),
+                        message: s.clone(),
+                    });
                 }
                 WorkerEvent::Failed { error } => {
                     summary = error.clone();
                     backend_failed = true;
+                    let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task_id_str.clone(),
+                        domain: req.domain.clone(),
+                        backend: "worker".into(),
+                        kind: "failed".into(),
+                        message: error.clone(),
+                    });
                 }
-                _ => {}
             }
             let _ = tx.send(ev).await;
         }
@@ -318,6 +613,8 @@ impl CoreEngine {
                 .to_string(),
             );
             ("conflict", true, WorkerStatus::ConflictDetected)
+        } else if waiting_decision {
+            ("waiting_decision", false, WorkerStatus::WaitingDecision)
         } else if backend_failed {
             ("failed", false, WorkerStatus::Terminated)
         } else {
@@ -389,6 +686,33 @@ impl CoreEngine {
     ) -> Result<MergeGateOutcome> {
         let task_id_str = task_id.to_string();
         let wt_mgr = WorktreeManager::new(&self.repo_root);
+        let pre_files = wt_mgr.changed_files(worktree_path).unwrap_or_default();
+
+        // Execute PreMerge hooks (#14) before committing or merging.
+        let hook_report = run_phase_hooks(
+            &self.repo_root,
+            Some(&self.store),
+            &HookContextPayload {
+                phase: HookPhase::PreMerge,
+                task_id: task_id_str.clone(),
+                domain: domain.to_string(),
+                worktree_path: worktree_path.to_path_buf(),
+                files: pre_files,
+                detail: Some(format!("target_branch={target_branch}")),
+            },
+        )?;
+        if hook_report.blocked {
+            let msg = hook_report
+                .blocking_reason
+                .unwrap_or_else(|| "Blocked by PreMerge hook".into());
+            return Ok(MergeGateOutcome {
+                merged: false,
+                conflicting_files: Vec::new(),
+                tree_oid: None,
+                review_findings: vec![msg],
+            });
+        }
+
         let commit_msg = format!("bellona({domain}): worker {task_id}");
         let _ = wt_mgr.commit_worktree_changes(worktree_path, &commit_msg)?;
 
@@ -452,6 +776,82 @@ impl CoreEngine {
             review_findings,
         })
     }
+
+    /// Dispatches a Worker for `domain` by selecting the execution backend (`ssh_remote`,
+    /// `coderabbit`, or `local_cli`) from the project's Coordinator `RoutingRule`s (#10).
+    pub async fn dispatch_worker_from_rules(
+        &self,
+        domain: &str,
+        domain_globs: Vec<String>,
+        rule_tag: &str,
+        prompt: &str,
+        ssh_override: Option<SshHostConfig>,
+        tx: mpsc::Sender<WorkerEvent>,
+    ) -> Result<WorkerRunOutcome> {
+        let rules = ProjectConfig::load(&self.repo_root)
+            .map(|c| c.routing_rules)
+            .unwrap_or_default();
+        let backend = resolve_backend_from_rules(&rules, rule_tag, domain, ssh_override);
+        self.run_worker_in_worktree(
+            SpawnWorkerRequest {
+                domain: domain.to_string(),
+                domain_globs,
+                prompt: prompt.to_string(),
+                base_ref: "HEAD".into(),
+                command_override: None,
+                use_sandbox: false,
+                backend,
+            },
+            tx,
+        )
+        .await
+    }
+}
+
+/// Resolves a `WorkerBackend` (`CodeRabbitBackend`, `SshRemoteBackend`, or `LocalCliBackend`)
+/// from Coordinator `RoutingRule`s (#10).
+pub fn resolve_backend_from_rules(
+    rules: &[RoutingRule],
+    tag: &str,
+    domain: &str,
+    ssh_fallback: Option<SshHostConfig>,
+) -> Arc<dyn WorkerBackend> {
+    let matched_provider = rules
+        .iter()
+        .find(|r| {
+            r.tag.eq_ignore_ascii_case(tag)
+                || r.tag.eq_ignore_ascii_case(domain)
+                || r.instruction
+                    .to_ascii_lowercase()
+                    .contains(&domain.to_ascii_lowercase())
+        })
+        .map(|r| r.provider.trim().to_string())
+        .unwrap_or_default();
+
+    let lower = matched_provider.to_ascii_lowercase();
+    if lower == "coderabbit" || lower.contains("coderabbit") {
+        return Arc::new(CodeRabbitBackend::new(true));
+    }
+    if let Some(ssh_target) = matched_provider.strip_prefix("ssh:") {
+        let (dest, workdir) = match ssh_target.split_once(':') {
+            Some((d, w)) => (d.trim(), w.trim()),
+            None => (ssh_target.trim(), "~/workspace"),
+        };
+        return Arc::new(SshRemoteBackend::new(SshHostConfig::new(dest, workdir)));
+    }
+    if lower == "ssh"
+        && let Some(cfg) = ssh_fallback
+    {
+        return Arc::new(SshRemoteBackend::new(cfg));
+    }
+    let binary = if lower.contains("codex") || lower.contains("openai") {
+        "codex"
+    } else if lower.contains("agy") || lower.contains("antigravity") {
+        "agy"
+    } else {
+        "claude"
+    };
+    Arc::new(LocalCliBackend::new(binary))
 }
 
 pub struct SpawnWorkerRequest {
@@ -670,5 +1070,47 @@ mod tests {
 
         let _ = WorktreeManager::new(&repo).remove_worktree(&r2.domain, r2.task_id);
         let _ = std::fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn coordinator_rules_route_to_coderabbit_and_ssh_backends_and_decision_gates_roundtrip() {
+        use crate::backends::BackendKind;
+        let rules = vec![
+            RoutingRule {
+                tag: "cloud-audit".into(),
+                instruction: "Run deep security audits on CodeRabbit Cloud".into(),
+                provider: "coderabbit".into(),
+            },
+            RoutingRule {
+                tag: "gpu-bench".into(),
+                instruction: "Run heavy builds over remote SSH".into(),
+                provider: "ssh:dev@build-box:/srv/bellona".into(),
+            },
+        ];
+        assert_eq!(
+            resolve_backend_from_rules(&rules, "cloud-audit", "core", None).kind(),
+            BackendKind::CodeRabbitCloud
+        );
+        assert_eq!(
+            resolve_backend_from_rules(&rules, "gpu-bench", "core", None).kind(),
+            BackendKind::SshRemote
+        );
+
+        let engine = CoreEngine::open_in_memory().unwrap();
+        let gate = engine
+            .raise_decision_gate(
+                "task-42",
+                "core",
+                "Which serialization format?",
+                vec!["JSON".into(), "MessagePack".into()],
+            )
+            .unwrap();
+        assert_eq!(engine.store.list_open_decision_gates().unwrap().len(), 1);
+        let answered = engine
+            .reply_decision_gate(&gate.gate_id, "JSON", "user")
+            .unwrap()
+            .unwrap();
+        assert_eq!(answered.answer.as_deref(), Some("JSON"));
+        assert!(engine.store.list_open_decision_gates().unwrap().is_empty());
     }
 }

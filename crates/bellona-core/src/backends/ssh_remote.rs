@@ -57,6 +57,70 @@ impl SshRemoteBackend {
     pub fn new(host: SshHostConfig) -> Self {
         Self { host }
     }
+
+    /// Fetches `git diff HEAD` from the remote SSH workdir over the multiplexed connection.
+    pub fn fetch_remote_patch_sync(&self) -> Result<String> {
+        let args = self.host.build_ssh_args("git diff --no-color HEAD");
+        let out = std::process::Command::new("ssh")
+            .args(&args)
+            .output()
+            .with_context(|| format!("Failed to fetch patch from {}", self.host.destination))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "Remote git diff failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    /// Applies a fetched remote patch into a local Worker worktree.
+    pub fn apply_patch_to_worktree(worktree_path: &std::path::Path, patch: &str) -> Result<()> {
+        if patch.trim().is_empty() {
+            return Ok(());
+        }
+        use std::io::Write;
+        let mut child = std::process::Command::new("git")
+            .current_dir(worktree_path)
+            .args(["apply", "--whitespace=nowarn", "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Failed to spawn git apply for remote patch")?;
+        if let Some(mut sin) = child.stdin.take() {
+            sin.write_all(patch.as_bytes())?;
+        }
+        let out = child.wait_with_output()?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "Applying remote patch failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
+    /// Pushes the active remote branch from the SSH host to `origin`.
+    pub fn push_remote_branch_sync(&self, branch: &str) -> Result<String> {
+        let args = self
+            .host
+            .build_ssh_args(&format!("git push -u origin {branch}"));
+        let out = std::process::Command::new("ssh")
+            .args(&args)
+            .output()
+            .with_context(|| format!("Failed to push branch on {}", self.host.destination))?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "Remote git push failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(format!(
+            "Pushed `{branch}` from remote host {}",
+            self.host.destination
+        ))
+    }
 }
 
 impl WorkerBackend for SshRemoteBackend {

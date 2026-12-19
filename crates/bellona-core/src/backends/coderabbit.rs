@@ -46,6 +46,70 @@ impl CodeRabbitBackend {
     pub fn parse_ndjson_line(line: &str) -> Option<CodeRabbitNdjsonEvent> {
         serde_json::from_str::<CodeRabbitNdjsonEvent>(line.trim()).ok()
     }
+
+    /// Resumes a paused CodeRabbit Cloud task (`exit 3` / `answer_question`) with the user's or Coordinator's reply.
+    pub fn resume_with_answer_sync(
+        worktree_path: &std::path::Path,
+        external_task_id: &str,
+        answer: &str,
+    ) -> Result<String> {
+        use std::io::Write;
+        let mut child = std::process::Command::new("coderabbit")
+            .current_dir(worktree_path)
+            .args(["code", "resume", "--agent", external_task_id, "-"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context("Failed to spawn `coderabbit code resume --agent`")?;
+        if let Some(mut sin) = child.stdin.take() {
+            sin.write_all(answer.as_bytes())?;
+        }
+        let out = child.wait_with_output()?;
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    }
+
+    /// Fetches the unified patch produced by a CodeRabbit Cloud task (or local worktree diff fallback).
+    pub fn fetch_cloud_patch_sync(
+        worktree_path: &std::path::Path,
+        external_task_id: Option<&str>,
+    ) -> Result<String> {
+        if let Some(tid) = external_task_id
+            && !tid.trim().is_empty()
+            && let Ok(out) = std::process::Command::new("coderabbit")
+                .current_dir(worktree_path)
+                .args(["code", "patch", tid])
+                .output()
+            && out.status.success()
+        {
+            let patch = String::from_utf8_lossy(&out.stdout).into_owned();
+            if !patch.trim().is_empty() {
+                return Ok(patch);
+            }
+        }
+        let diff = std::process::Command::new("git")
+            .current_dir(worktree_path)
+            .args(["diff", "--no-color", "HEAD"])
+            .output()
+            .context("Failed to read worktree patch")?;
+        Ok(String::from_utf8_lossy(&diff.stdout).into_owned())
+    }
+
+    /// Delivers / pushes a cloud or local worker branch to `origin`.
+    pub fn deliver_branch_sync(worktree_path: &std::path::Path, branch: &str) -> Result<String> {
+        let out = std::process::Command::new("git")
+            .current_dir(worktree_path)
+            .args(["push", "-u", "origin", branch])
+            .output()
+            .context("Failed to execute git push")?;
+        if !out.status.success() {
+            anyhow::bail!(
+                "git push failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(format!("Delivered branch `{branch}` to origin"))
+    }
 }
 
 impl WorkerBackend for CodeRabbitBackend {

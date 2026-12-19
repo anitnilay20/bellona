@@ -43,6 +43,15 @@ pub(crate) fn project_agents(settings: &BellonaSettings) -> Vec<ProjectAgent> {
             ids.push(*id);
         }
     }
+    let mut other_agents: Vec<_> = settings
+        .agents
+        .values()
+        .filter(|a| !ids.contains(&a.id))
+        .collect();
+    other_agents.sort_by_key(|a| a.name.to_lowercase());
+    for a in other_agents {
+        ids.push(a.id);
+    }
     ids.iter()
         .filter_map(|id| settings.agents.get(id))
         .map(|agent| ProjectAgent {
@@ -518,5 +527,47 @@ mod tests {
             Some(1)
         );
         assert_eq!(id(pick(vec![a(1, true, false)], None)), None);
+    }
+
+    #[test]
+    fn project_agents_includes_all_onboarded_agents() {
+        let mut a1 = local("agy", &[]);
+        a1.name = "Antigravity CLI".into();
+        let mut a2 = local("claude", &[]);
+        a2.name = "Claude Code".into();
+        let mut a3 = local("codex", &[]);
+        a3.name = "Codex CLI".into();
+
+        let project_id = Uuid::new_v4();
+        let project = bellona_core::settings::ProjectSettings {
+            id: project_id,
+            name: "bellona".into(),
+            default_agent: Some(a1.id),
+            available_agents: vec![a1.id],
+            project_locations: Vec::new(),
+            plugins: Vec::new(),
+            skills: Vec::new(),
+            rules: Vec::new(),
+            routing_rules: Vec::new(),
+            compression_enabled: true,
+            seatbelt_enabled: true,
+            cow_worktrees_enabled: true,
+            roles: Default::default(),
+            custom_svg_paths: Default::default(),
+        };
+        let settings = BellonaSettings {
+            active_project: Some(project_id),
+            projects: vec![project],
+            agents: HashMap::from([
+                (a1.id, a1.clone()),
+                (a2.id, a2.clone()),
+                (a3.id, a3.clone()),
+            ]),
+            ..Default::default()
+        };
+
+        let listed = project_agents(&settings);
+        let names: Vec<_> = listed.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Antigravity CLI", "Claude Code", "Codex CLI"]);
     }
 }

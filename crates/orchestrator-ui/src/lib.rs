@@ -1,6 +1,7 @@
 //! 2.5D Isometric Command Map UI (`OrchestratorView`).
 
 mod artifacts;
+pub mod diff_drawer;
 mod state;
 mod ui;
 
@@ -11,6 +12,7 @@ use bellona_core::DiscoveredDomain;
 use gpui_kit::{App, AppContext, Context, Entity, EventEmitter};
 use orchestrator_core::{ArtifactItem, ProjectSnapshot, discover_project_artifacts};
 
+pub use diff_drawer::DiffReviewState;
 pub use orchestrator_core;
 pub use state::{
     CameraAnim, CoordinatorCluster, DragMode, HoveredUnit, IsoGridCanvas, OrchestratorState,
@@ -29,6 +31,8 @@ pub struct PanelOptions {
     pub project_name: String,
     pub project_cwd: Option<PathBuf>,
     pub saved_domains: Vec<DiscoveredDomain>,
+    pub all_projects: Vec<(String, PathBuf)>,
+    pub ssh_hosts: Vec<String>,
 }
 
 impl PanelOptions {
@@ -37,6 +41,8 @@ impl PanelOptions {
             project_name: project_name.into(),
             project_cwd,
             saved_domains: Vec::new(),
+            all_projects: Vec::new(),
+            ssh_hosts: Vec::new(),
         }
     }
 
@@ -56,13 +62,14 @@ pub fn panel(options: PanelOptions, cx: &mut App) -> Entity<OrchestratorView> {
 /// Interactive 2.5D Orchestrator Command Map backed by the active project's real domains.
 pub struct OrchestratorView {
     pub orch: OrchestratorState,
-    options: PanelOptions,
+    pub(crate) options: PanelOptions,
     pub snapshot: ProjectSnapshot,
     pub artifacts: Vec<ArtifactItem>,
     pub show_artifacts: bool,
     pub selected_artifact: usize,
     pub show_inactive: bool,
     pub status_banner: Option<(bool, String)>,
+    pub diff_review: Option<DiffReviewState>,
 }
 
 impl EventEmitter<OrchestratorEvent> for OrchestratorView {}
@@ -108,6 +115,7 @@ impl OrchestratorView {
             selected_artifact: 0,
             show_inactive: false,
             status_banner: None,
+            diff_review: None,
         }
     }
 
@@ -128,6 +136,12 @@ impl OrchestratorView {
             .active_domains
             .iter()
             .any(|d| d.eq_ignore_ascii_case(name) || d.eq_ignore_ascii_case(&safe_dom))
+            || self.snapshot.decision_gates.iter().any(|g| {
+                g.domain.eq_ignore_ascii_case(name) || g.domain.eq_ignore_ascii_case(&safe_dom)
+            })
+            || self.snapshot.tool_approvals.iter().any(|a| {
+                a.domain.eq_ignore_ascii_case(name) || a.domain.eq_ignore_ascii_case(&safe_dom)
+            })
             || self.snapshot.contracts.iter().any(|ct| {
                 matches!(ct.status.as_str(), "pending" | "proposed")
                     && (ct.source_coordinator.eq_ignore_ascii_case(name)
@@ -136,7 +150,14 @@ impl OrchestratorView {
     }
 
     pub fn refresh_snapshot(&mut self, cx: &mut Context<Self>) {
+        let prev_multi = self.snapshot.multi_project_enabled;
+        let prev_count = self.snapshot.coordinators.len();
         self.snapshot = self.options.snapshot();
+        if self.snapshot.multi_project_enabled != prev_multi
+            || self.snapshot.coordinators.len() != prev_count
+        {
+            self.orch = OrchestratorState::from_snapshot(&self.snapshot);
+        }
         cx.notify();
     }
 

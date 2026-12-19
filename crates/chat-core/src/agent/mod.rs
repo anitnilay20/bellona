@@ -139,10 +139,19 @@ impl AgentKind {
                 queue_while_busy: true,
             },
             AgentKind::Acp => Capabilities {
+                models: true,
+                effort: true,
+                permission_modes: true,
+                saved_sessions: true,
                 images: true,
+                environments: true,
                 ..none
             },
             AgentKind::Codex => Capabilities {
+                models: true,
+                effort: true,
+                permission_modes: true,
+                saved_sessions: true,
                 environments: true,
                 ..none
             },

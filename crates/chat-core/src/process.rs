@@ -67,6 +67,8 @@ pub struct AgentOptions {
     pub skill_dirs: Vec<String>,
     /// The host's shared skill folder, searched last and only for local sessions.
     pub global_skill_dir: Option<PathBuf>,
+    /// Skill names disabled by the user (excluded from `/` menu and expansion).
+    pub disabled_skills: Vec<String>,
 }
 
 impl AgentOptions {

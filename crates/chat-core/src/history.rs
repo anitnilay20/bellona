@@ -71,6 +71,66 @@ pub fn list_sessions(cwd: &Path, limit: usize) -> Vec<SessionSummary> {
     list_sessions_in(&dir, limit)
 }
 
+/// Where Bellona stores local chat transcripts for non-Claude agents (Codex, ACP, etc.).
+pub fn bellona_sessions_dir_for(cwd: &Path) -> Option<PathBuf> {
+    Some(
+        env::home()?
+            .join(".bellona")
+            .join("chat-sessions")
+            .join(encode_project(cwd)),
+    )
+}
+
+/// Lists saved sessions across both Claude's project dir and Bellona's local session store.
+pub fn list_all_sessions_for_project(
+    vars: &[(String, String)],
+    cwd: &Path,
+    limit: usize,
+) -> Vec<SessionSummary> {
+    let mut all = Vec::new();
+    if let Some(dir) = project_dir_for(vars, cwd) {
+        all.extend(list_sessions_in(&dir, limit));
+    }
+    if let Some(dir) = bellona_sessions_dir_for(cwd) {
+        all.extend(list_sessions_in(&dir, limit));
+    }
+    all.sort_by_key(|s| std::cmp::Reverse(s.modified));
+    let mut seen = std::collections::HashSet::new();
+    all.retain(|s| seen.insert(s.id.clone()));
+    all.truncate(limit);
+    all
+}
+
+/// Appends a user or assistant message line to Bellona's local JSONL session store.
+pub fn append_bellona_session_message(cwd: &Path, session_id: &str, role: &str, text: &str) {
+    if session_id.trim().is_empty() || text.trim().is_empty() {
+        return;
+    }
+    let Some(dir) = bellona_sessions_dir_for(cwd) else {
+        return;
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join(format!("{session_id}.jsonl"));
+    let record = serde_json::json!({
+        "type": if role == "user" { "user" } else { "assistant" },
+        "message": {
+            "role": role,
+            "content": [{"type": "text", "text": text}],
+        },
+        "isSidechain": false,
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        use std::io::Write as _;
+        let _ = writeln!(file, "{record}");
+    }
+}
+
 pub fn list_sessions_in(dir: &Path, limit: usize) -> Vec<SessionSummary> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();

@@ -797,6 +797,14 @@ pub struct BellonaSettings {
     pub environments: Vec<EnvironmentEntry>,
     #[serde(default)]
     pub active_environment: Option<Uuid>,
+    #[serde(default)]
+    pub disabled_skills: Vec<String>,
+    #[serde(default)]
+    pub skill_sources: Vec<crate::skills::SkillSourceEntry>,
+    #[serde(default)]
+    pub disabled_mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub linked_project_ids: Vec<Uuid>,
 }
 
 impl Default for BellonaSettings {
@@ -811,11 +819,45 @@ impl Default for BellonaSettings {
             theme_name: None,
             environments: vec![local],
             active_environment: Some(local_id),
+            disabled_skills: Vec::new(),
+            skill_sources: Vec::new(),
+            disabled_mcp_servers: Vec::new(),
+            linked_project_ids: Vec::new(),
         }
     }
 }
 
 impl BellonaSettings {
+    pub fn is_skill_disabled(&self, name: &str) -> bool {
+        self.disabled_skills
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name))
+    }
+
+    pub fn is_mcp_disabled(&self, name: &str) -> bool {
+        self.disabled_mcp_servers
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(name))
+    }
+
+    pub fn toggle_mcp_enabled(&mut self, name: &str) {
+        if self.is_mcp_disabled(name) {
+            self.disabled_mcp_servers
+                .retain(|s| !s.eq_ignore_ascii_case(name));
+        } else {
+            self.disabled_mcp_servers.push(name.to_string());
+        }
+    }
+
+    pub fn toggle_skill_enabled(&mut self, name: &str) {
+        if self.is_skill_disabled(name) {
+            self.disabled_skills
+                .retain(|s| !s.eq_ignore_ascii_case(name));
+        } else {
+            self.disabled_skills.push(name.to_string());
+        }
+    }
+
     pub fn ensure_local_environment(&mut self) {
         if !self.environments.iter().any(|e| e.is_local()) {
             self.environments
@@ -928,6 +970,10 @@ mod tests {
             theme_name: Some("Tokyo Night".to_owned()),
             environments: vec![EnvironmentEntry::local_default()],
             active_environment: Some(Uuid::nil()),
+            disabled_skills: vec!["legacy-skill".into()],
+            skill_sources: vec![],
+            disabled_mcp_servers: vec![],
+            linked_project_ids: vec![],
         };
 
         let tmp = std::env::temp_dir().join(format!("bellona-settings-{}.json", Uuid::new_v4()));

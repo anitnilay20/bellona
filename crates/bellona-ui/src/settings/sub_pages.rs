@@ -56,6 +56,10 @@ impl Settings {
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
             | SettingRoutes::Environments
+            | SettingRoutes::Skills
+            | SettingRoutes::McpRegistry
+            | SettingRoutes::Automations
+            | SettingRoutes::Migration
             | SettingRoutes::Appearance => Vec::new(),
         }
     }
@@ -77,6 +81,10 @@ impl Settings {
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
             | SettingRoutes::Environments
+            | SettingRoutes::Skills
+            | SettingRoutes::McpRegistry
+            | SettingRoutes::Automations
+            | SettingRoutes::Migration
             | SettingRoutes::Appearance => 0,
         }
     }
@@ -104,6 +112,10 @@ impl Settings {
             SettingRoutes::AgentOnboarding
             | SettingRoutes::ProjectOnboarding
             | SettingRoutes::Environments
+            | SettingRoutes::Skills
+            | SettingRoutes::McpRegistry
+            | SettingRoutes::Automations
+            | SettingRoutes::Migration
             | SettingRoutes::Appearance => {}
         }
     }

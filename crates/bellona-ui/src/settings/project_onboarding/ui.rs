@@ -6,10 +6,10 @@ use bellona_core::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants};
 use gpui_kit::component::input::{Input, Textarea};
+use gpui_kit::component::list::ListItem;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Icon, Selectable, Sizable, Size, h_flex, v_flex,
-};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
@@ -166,18 +166,13 @@ impl OnboardingView {
                                                         let prov_label = provider_short(agent_provider_key(&agent));
                                                         let view = view_entity.clone();
                                                         let st = pop_state.clone();
-                                                        h_flex()
-                                                            .id(("scan-agent-opt", ix))
+                                                        ListItem::new(("scan-agent-opt", ix))
                                                             .w_full()
-                                                            .justify_between()
-                                                            .items_center()
-                                                            .gap(px(10.0))
                                                             .px(px(8.0))
                                                             .py(px(6.0))
-                                                            .rounded(radius::PILL)
+                                                            .rounded(radius::CONTROL)
+                                                            .selected(selected)
                                                             .cursor_pointer()
-                                                            .when(selected, |row| row.bg(t.accent))
-                                                            .hover(|s| s.bg(t.accent))
                                                             .on_click(move |_, window, cx| {
                                                                 st.update(cx, |s, cx| s.dismiss(window, cx));
                                                                 view.update(cx, |this, cx| {
@@ -187,14 +182,21 @@ impl OnboardingView {
                                                             })
                                                             .child(
                                                                 h_flex()
+                                                                    .w_full()
+                                                                    .justify_between()
                                                                     .items_center()
-                                                                    .gap(px(8.0))
-                                                                    .child(div().text_xs().text_color(t.foreground).child(agent.name))
-                                                                    .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                                    .gap(px(10.0))
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .items_center()
+                                                                            .gap(px(8.0))
+                                                                            .child(div().text_xs().text_color(t.foreground).child(agent.name))
+                                                                            .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                                    )
+                                                                    .when(selected, |row| {
+                                                                        row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
+                                                                    }),
                                                             )
-                                                            .when(selected, |row| {
-                                                                row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
-                                                            })
                                                     }))
                                                     .into_any_element()
                                             }),
@@ -598,18 +600,13 @@ impl OnboardingView {
                                                         let prov_label = provider_short(agent_provider_key(&agent));
                                                         let view = view_entity.clone();
                                                         let st = pop_state.clone();
-                                                        h_flex()
-                                                            .id(("suggest-agent-opt", ix))
+                                                        ListItem::new(("suggest-agent-opt", ix))
                                                             .w_full()
-                                                            .justify_between()
-                                                            .items_center()
-                                                            .gap(px(10.0))
                                                             .px(px(8.0))
                                                             .py(px(6.0))
-                                                            .rounded(radius::PILL)
+                                                            .rounded(radius::CONTROL)
+                                                            .selected(selected)
                                                             .cursor_pointer()
-                                                            .when(selected, |row| row.bg(t.accent))
-                                                            .hover(|s| s.bg(t.accent))
                                                             .on_click(move |_, window, cx| {
                                                                 st.update(cx, |s, cx| s.dismiss(window, cx));
                                                                 view.update(cx, |this, cx| {
@@ -619,14 +616,21 @@ impl OnboardingView {
                                                             })
                                                             .child(
                                                                 h_flex()
+                                                                    .w_full()
+                                                                    .justify_between()
                                                                     .items_center()
-                                                                    .gap(px(8.0))
-                                                                    .child(div().text_xs().text_color(t.foreground).child(agent.name))
-                                                                    .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                                    .gap(px(10.0))
+                                                                    .child(
+                                                                        h_flex()
+                                                                            .items_center()
+                                                                            .gap(px(8.0))
+                                                                            .child(div().text_xs().text_color(t.foreground).child(agent.name))
+                                                                            .child(div().text_xs().text_color(t.muted_foreground).child(prov_label)),
+                                                                    )
+                                                                    .when(selected, |row| {
+                                                                        row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
+                                                                    }),
                                                             )
-                                                            .when(selected, |row| {
-                                                                row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
-                                                            })
                                                     }))
                                                     .into_any_element()
                                             }),
@@ -748,34 +752,49 @@ impl OnboardingView {
                                         let provs = connected.clone();
                                         let cp = cur_prov.clone();
                                         let oe = ob_entity.clone();
-                                        v_flex()
-                                            .w(px(160.0))
-                                            .gap(px(2.0))
-                                            .children(provs.into_iter().enumerate().map(|(idx, pid)| {
-                                                let active = cp == pid;
-                                                let pid_owned = pid.clone();
-                                                let oe_i = oe.clone();
-                                                let pop_i = pop.clone();
-                                                Button::new(("rule-prov-opt", idx))
-                                                    .ghost()
-                                                    .compact()
-                                                    .with_size(Size::Small)
-                                                    .selected(active)
-                                                    .child(
-                                                        h_flex()
-                                                            .gap(px(8.0))
-                                                            .items_center()
-                                                            .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&pid, cx.theme())))
-                                                            .child(provider_short(&pid)),
-                                                    )
-                                                    .on_click(move |_, window, cx| {
-                                                        oe_i.update(cx, |this, cx| {
-                                                            this.new_rule_provider = pid_owned.clone();
-                                                            cx.notify();
-                                                        });
-                                                        pop_i.update(cx, |s, cx| s.dismiss(window, cx));
-                                                    })
-                                            }))
+                                            v_flex()
+                                                .w(px(180.0))
+                                                .max_h(px(260.0))
+                                                .overflow_y_scrollbar()
+                                                .gap(px(2.0))
+                                                .children(provs.into_iter().enumerate().map(|(idx, pid)| {
+                                                    let active = cp == pid;
+                                                    let pid_owned = pid.clone();
+                                                    let oe_i = oe.clone();
+                                                    let pop_i = pop.clone();
+                                                    let t = cx.theme();
+                                                    ListItem::new(("rule-prov-opt", idx))
+                                                        .w_full()
+                                                        .px(px(8.0))
+                                                        .py(px(6.0))
+                                                        .rounded(radius::CONTROL)
+                                                        .selected(active)
+                                                        .cursor_pointer()
+                                                        .on_click(move |_, window, cx| {
+                                                            oe_i.update(cx, |this, cx| {
+                                                                this.new_rule_provider = pid_owned.clone();
+                                                                cx.notify();
+                                                            });
+                                                            pop_i.update(cx, |s, cx| s.dismiss(window, cx));
+                                                        })
+                                                        .child(
+                                                            h_flex()
+                                                                .w_full()
+                                                                .justify_between()
+                                                                .items_center()
+                                                                .gap(px(8.0))
+                                                                .child(
+                                                                    h_flex()
+                                                                        .gap(px(8.0))
+                                                                        .items_center()
+                                                                        .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(provider_accent(&pid, t)))
+                                                                        .child(div().text_xs().text_color(t.foreground).child(provider_short(&pid))),
+                                                                )
+                                                                .when(active, |row| {
+                                                                    row.child(Icon::new(IconName::Check).size_3().text_color(t.foreground))
+                                                                }),
+                                                        )
+                                                }))
                                     })
                             })
                             .child(

@@ -23,6 +23,8 @@ pub enum WorkerStatus {
     Queued,
     Running,
     WaitingApproval,
+    WaitingDecision,
+    PausedBudget,
     ConflictDetected,
     Completed,
     Terminated,
@@ -63,6 +65,13 @@ pub enum HierarchyEvent {
         blocked_path: String,
         reason: String,
         kind: String,
+    },
+    DecisionGateRaised {
+        gate_id: String,
+        task_id: Uuid,
+        domain: String,
+        question: String,
+        options: Vec<String>,
     },
 }
 

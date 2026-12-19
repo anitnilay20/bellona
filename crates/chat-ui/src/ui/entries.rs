@@ -55,19 +55,19 @@ pub(crate) fn markdown(id: impl Into<ElementId>, text: &str, streaming: bool) ->
 }
 
 /// Body text size of the transcript.
-pub(crate) const PROSE_SIZE: f32 = 15.;
+pub(crate) const PROSE_SIZE: f32 = 12.;
 /// Line height of the transcript, relative to the text size.
-pub(crate) const PROSE_LEADING: f32 = 1.6;
+pub(crate) const PROSE_LEADING: f32 = 1.5;
 
 /// Calm headings (a chat answer is not a document) and tighter paragraphs.
 fn prose_style() -> TextViewStyle {
     TextViewStyle::default()
-        .paragraph_gap(rems(0.65))
+        .paragraph_gap(rems(0.55))
         .heading_font_size(|level, _| {
             px(match level {
-                1 => 20.,
-                2 => 17.5,
-                3 => 16.,
+                1 => 16.,
+                2 => 14.5,
+                3 => 13.,
                 _ => PROSE_SIZE,
             })
         })
@@ -76,7 +76,7 @@ fn prose_style() -> TextViewStyle {
 /// Smaller inline code on a faint tint that works in light and dark themes.
 fn inline_code_style() -> StyleRefinement {
     StyleRefinement::default()
-        .text_size(px(12.5))
+        .text_size(px(11.5))
         .bg(hsla(0., 0., 0.5, 0.1))
         .rounded(px(4.))
 }
@@ -202,7 +202,7 @@ impl ChatView {
                     .py_1()
                     .gap_2()
                     .items_start()
-                    .text_sm()
+                    .text_xs()
                     .text_color(color)
                     .child(div().mt(px(3.)).size_3p5().flex_none().child(icon))
                     .child(
@@ -239,7 +239,7 @@ impl ChatView {
                 h_flex()
                     .id(SharedString::from(key.to_string()))
                     .gap_1p5()
-                    .text_sm()
+                    .text_xs()
                     .text_color(theme.muted_foreground)
                     .when(!text.is_empty(), |el| {
                         el.cursor_pointer()
@@ -265,7 +265,7 @@ impl ChatView {
                         .pl_3()
                         .border_l_1()
                         .border_color(theme.border)
-                        .text_sm()
+                        .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(markdown(
                             SharedString::from(format!("{key}-text")),
@@ -408,7 +408,7 @@ impl ChatView {
             .px_2()
             .py_1()
             .rounded_md()
-            .text_sm()
+            .text_xs()
             .when(has_body, |el| {
                 el.cursor_pointer().hover(|s| s.bg(theme.list_hover))
             })
@@ -554,7 +554,7 @@ impl ChatView {
                     body = body.child(list);
                 }
                 if tool.is_finished() && !output_text.is_empty() {
-                    body = body.child(div().px_1().text_sm().child(markdown(
+                    body = body.child(div().px_1().text_xs().child(markdown(
                         SharedString::from(format!("{key}-out")),
                         &output_text,
                         false,
@@ -567,7 +567,7 @@ impl ChatView {
                     body = body.child(
                         div()
                             .px_1()
-                            .text_sm()
+                            .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(output_text.clone()),
                     );
@@ -576,7 +576,7 @@ impl ChatView {
                     body = body.child(
                         v_flex()
                             .px_1()
-                            .text_sm()
+                            .text_xs()
                             .child(div().text_color(theme.muted_foreground).child(question))
                             .child(
                                 h_flex()
@@ -632,7 +632,7 @@ impl ChatView {
         {
             body = body.child(
                 div()
-                    .text_sm()
+                    .text_xs()
                     .text_color(theme.danger)
                     .child(one_line(&output_text, 400)),
             );
@@ -662,7 +662,7 @@ impl ChatView {
             Entry::Tool(tool) => self.render_tool(tool, true, window, cx),
             Entry::Text { text, streaming } => div()
                 .px_2()
-                .text_sm()
+                .text_xs()
                 .child(markdown(
                     SharedString::from(format!("{key}-md")),
                     text,
@@ -893,7 +893,7 @@ pub(crate) fn render_todos(todos: &[crate::chat_core::transcript::Todo], cx: &Ap
         list = list.child(
             h_flex()
                 .gap_2()
-                .text_sm()
+                .text_xs()
                 .child(div().size_3p5().flex_none().text_color(color).child(icon))
                 .child(
                     div()

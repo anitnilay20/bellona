@@ -6,25 +6,24 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonRounded, ButtonVariants as _};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::list::ListItem;
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::shimmer::ShimmerText;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Side, Sizable as _,
-    TitleBar, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, TitleBar,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::Value;
 
-use super::chat_view::{ChatView, ConfiguredEnvironment, MODES, mode_label};
+use super::chat_view::{
+    ChatView, CommandInfo, CommandKind, ConfiguredEnvironment, MODES, mode_label,
+};
 use super::entries::{format_cost, format_duration, markdown, render_todos};
 use super::markdown_entry::ComposerResize;
-use crate::actions::{
-    AddFolder, AttachImage, COMPOSER_CONTEXT, ContinueInCloud, Dictate, NewChat, OpenFolder,
-};
+use crate::actions::COMPOSER_CONTEXT;
 use crate::chat_core::env;
 use crate::chat_core::environment::Environment;
 use crate::chat_core::tools;
@@ -313,7 +312,6 @@ impl ChatView {
     /// The project folder: recent ones, or another (⌘O). On SSH, folders on that host.
     fn render_project_picker(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let weak = cx.entity().downgrade();
-        let focus = self.focus_handle(cx);
         let cwd = self.cwd.clone();
         let folder = cwd
             .file_name()
@@ -334,75 +332,233 @@ impl ChatView {
             Environment::Ssh { host } => format!("{host}:{}", cwd.display()),
             _ => env::tildify(&cwd),
         };
-        Button::new("folder")
-            .ghost()
-            .xsmall()
-            .icon(IconName::Folder)
-            .label(folder)
-            .dropdown_caret(true)
-            .tooltip(tooltip)
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu
-                    .action_context(focus.clone())
-                    .min_w(px(300.))
-                    .max_h(px(480.))
-                    .scrollable(true)
-                    .check_side(Side::Right);
+        Popover::new("project-folder-popover")
+            .p(px(6.0))
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("folder")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Folder)
+                    .label(folder)
+                    .dropdown_caret(true)
+                    .cursor_pointer()
+                    .tooltip(tooltip),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                let mut col = v_flex()
+                    .min_w(px(280.0))
+                    .max_h(px(380.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0));
                 if let Environment::Ssh { host } = &environment {
-                    menu = menu.label(format!("Folders on {host}"));
-                    for f in std::iter::once("~".to_string())
+                    col = col.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted_foreground)
+                            .child(format!("Folders on {host}")),
+                    );
+                    for (ix, f) in std::iter::once("~".to_string())
                         .chain(remote.iter().filter(|f| *f != "~").cloned())
+                        .enumerate()
                     {
                         let w = weak.clone();
+                        let st = pop_state.clone();
                         let checked = cwd.to_string_lossy() == f;
                         let target = f.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(if f == "~" { "Home (~)".to_string() } else { f })
-                                .icon(Lucide::Folder)
-                                .checked(checked)
+                        let label = if f == "~" { "Home (~)".to_string() } else { f };
+                        col = col.child(
+                            ListItem::new(("remote-folder-opt", ix))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .selected(checked)
+                                .cursor_pointer()
                                 .on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
                                     let _ = w.update(cx, |this, cx| {
                                         this.open_remote_folder(target.clone(), window, cx)
                                     });
-                                }),
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Icon::new(Lucide::Folder)
+                                                        .size(px(13.0))
+                                                        .text_color(t.muted_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(t.foreground)
+                                                        .child(label),
+                                                ),
+                                        )
+                                        .when(checked, |row| {
+                                            row.child(
+                                                Icon::new(Lucide::Check)
+                                                    .size_3()
+                                                    .text_color(t.foreground),
+                                            )
+                                        }),
+                                ),
                         );
                     }
                     let w = weak.clone();
-                    return menu.separator().item(
-                        PopupMenuItem::new("Type a folder…")
-                            .icon(Lucide::FolderOpen)
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.ask_remote_folder(window, cx));
-                            }),
+                    let st = pop_state.clone();
+                    return col
+                        .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                        .child(
+                            ListItem::new("remote-folder-custom")
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
+                                    let _ =
+                                        w.update(cx, |this, cx| this.ask_remote_folder(window, cx));
+                                })
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            Icon::new(Lucide::FolderOpen)
+                                                .size(px(13.0))
+                                                .text_color(t.muted_foreground),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.foreground)
+                                                .child("Type a folder…"),
+                                        ),
+                                ),
+                        )
+                        .into_any_element();
+                }
+
+                col = col.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted_foreground)
+                        .child("Recent projects"),
+                );
+                if recent.is_empty() {
+                    col = col.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child("None yet"),
                     );
                 }
-                menu = menu.label("Recent projects");
-                for path in &recent {
+                for (ix, path) in recent.iter().enumerate() {
                     let w = weak.clone();
+                    let st = pop_state.clone();
                     let p = path.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new(env::tildify(path))
-                            .icon(Lucide::Folder)
-                            .checked(*path == cwd)
+                    let checked = *path == cwd;
+                    col = col.child(
+                        ListItem::new(("recent-proj-opt", ix))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .selected(checked)
+                            .cursor_pointer()
                             .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
                                 let _ = w.update(cx, |this, cx| {
                                     this.open_project(p.clone(), window, cx)
                                 });
-                            }),
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .min_w_0()
+                                            .flex_1()
+                                            .child(
+                                                Icon::new(Lucide::Folder)
+                                                    .size(px(13.0))
+                                                    .text_color(t.muted_foreground),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.foreground)
+                                                    .truncate()
+                                                    .child(env::tildify(path)),
+                                            ),
+                                    )
+                                    .when(checked, |row| {
+                                        row.child(
+                                            Icon::new(Lucide::Check)
+                                                .size_3()
+                                                .text_color(t.foreground),
+                                        )
+                                    }),
+                            ),
                     );
                 }
-                if recent.is_empty() {
-                    menu = menu.item(PopupMenuItem::new("None yet").disabled(true));
-                }
                 let w = weak.clone();
-                menu.separator().item(
-                    PopupMenuItem::new("Open folder…")
-                        .icon(Lucide::FolderOpen)
-                        .action(Box::new(OpenFolder))
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.pick_folder(window, cx));
-                        }),
-                )
+                let st = pop_state.clone();
+                col.child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                    .child(
+                        ListItem::new("pick-folder-opt")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
+                                let _ = w.update(cx, |this, cx| this.pick_folder(window, cx));
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::FolderOpen)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .child("Open folder…"),
+                                    ),
+                            ),
+                    )
+                    .into_any_element()
             })
             .into_any_element()
     }
@@ -413,70 +569,171 @@ impl ChatView {
         let focus = self.focus_handle(cx);
         let in_cloud = self.environment == Environment::Cloud;
         let recent = self.recent_projects.clone();
-        Button::new("session-menu")
-            .ghost()
-            .compact()
-            .with_size(gpui_kit::component::Size::Medium)
-            .rounded(ButtonRounded::Size(bellona_components::radius::PILL))
-            .cursor_pointer()
-            .icon(Lucide::Ellipsis)
-            .tooltip("Session")
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                let w = weak.clone();
-                let mut menu = menu.action_context(focus.clone()).min_w(px(240.)).item(
-                    PopupMenuItem::new("Continue in cloud")
-                        .icon(Lucide::Cloud)
-                        .disabled(in_cloud)
-                        .action(Box::new(ContinueInCloud))
+        let _ = focus;
+        Popover::new("session-menu-popover")
+            .p(px(6.0))
+            .anchor(Anchor::TopRight)
+            .trigger(
+                Button::new("session-menu")
+                    .ghost()
+                    .compact()
+                    .with_size(gpui_kit::component::Size::Medium)
+                    .rounded(ButtonRounded::Size(bellona_components::radius::PILL))
+                    .cursor_pointer()
+                    .icon(Lucide::Ellipsis)
+                    .tooltip("Session"),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                let w1 = weak.clone();
+                let s1 = pop_state.clone();
+                let w2 = weak.clone();
+                let s2 = pop_state.clone();
+                let w3 = weak.clone();
+                let s3 = pop_state.clone();
+                let mut col = v_flex()
+                    .min_w(px(260.0))
+                    .max_h(px(400.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0))
+                    .child(
+                        ListItem::new("sess-cloud")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .when(!in_cloud, |item| {
+                                item.cursor_pointer().on_click(move |_, window, cx| {
+                                    s1.update(cx, |s, cx| s.dismiss(window, cx));
+                                    let _ = w1
+                                        .update(cx, |this, cx| this.continue_in_cloud(window, cx));
+                                })
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::Cloud)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if in_cloud {
+                                                t.muted_foreground
+                                            } else {
+                                                t.foreground
+                                            })
+                                            .child("Continue in cloud"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        ListItem::new("sess-new")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                s2.update(cx, |s, cx| s.dismiss(window, cx));
+                                let _ = w2.update(cx, |this, cx| this.new_chat(window, cx));
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::Plus)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .child("New session"),
+                                    ),
+                            ),
+                    )
+                    .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                    .child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted_foreground)
+                            .child("New session in"),
+                    );
+                for (ix, path) in recent.iter().enumerate() {
+                    let w = weak.clone();
+                    let st = pop_state.clone();
+                    let p = path.clone();
+                    col = col.child(
+                        ListItem::new(("sess-in-proj", ix))
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
+                                let _ = w.update(cx, |this, cx| {
+                                    this.open_project(p.clone(), window, cx)
+                                });
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::Folder)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .truncate()
+                                            .child(env::tildify(path)),
+                                    ),
+                            ),
+                    );
+                }
+                col.child(
+                    ListItem::new("sess-choose-folder")
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(bellona_components::radius::CONTROL)
+                        .cursor_pointer()
                         .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.continue_in_cloud(window, cx));
-                        }),
-                );
-                let w = weak.clone();
-                menu = menu.item(
-                    PopupMenuItem::new("New session")
-                        .icon(Lucide::Plus)
-                        .action(Box::new(NewChat))
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.new_chat(window, cx));
-                        }),
-                );
-                let (weak, recent) = (weak.clone(), recent.clone());
-                menu.submenu_with_icon(
-                    Some(Lucide::Box.into()),
-                    "New session in",
-                    window,
-                    cx,
-                    move |menu: PopupMenu, _, _| {
-                        let mut menu = menu
-                            .min_w(px(280.))
-                            .max_h(px(480.))
-                            .scrollable(true)
-                            .label("Projects on this computer");
-                        for path in &recent {
-                            let w = weak.clone();
-                            let p = path.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(env::tildify(path))
-                                    .icon(Lucide::Folder)
-                                    .on_click(move |_, window, cx| {
-                                        let _ = w.update(cx, |this, cx| {
-                                            this.open_project(p.clone(), window, cx)
-                                        });
-                                    }),
-                            );
-                        }
-                        let w = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new("Choose folder…")
-                                .icon(Lucide::FolderOpen)
-                                .on_click(move |_, window, cx| {
-                                    let _ = w.update(cx, |this, cx| this.pick_folder(window, cx));
-                                }),
-                        );
-                        menu
-                    },
+                            s3.update(cx, |s, cx| s.dismiss(window, cx));
+                            let _ = w3.update(cx, |this, cx| this.pick_folder(window, cx));
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    Icon::new(Lucide::FolderOpen)
+                                        .size(px(13.0))
+                                        .text_color(t.muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.foreground)
+                                        .child("Choose folder…"),
+                                ),
+                        ),
                 )
+                .into_any_element()
             })
             .into_any_element()
     }
@@ -1252,68 +1509,89 @@ impl ChatView {
         }
         let theme = cx.theme().clone();
         let selected = self.command_ix.min(found.len() - 1);
-        let mut list = v_flex()
-            .p_1()
-            .rounded_lg()
+        let mut items = v_flex()
+            .w_full()
+            .max_h(px(300.))
+            .overflow_y_scrollbar()
+            .gap(px(1.0));
+        for (i, c) in found.into_iter().enumerate() {
+            let name = c.name.clone();
+            let icon = command_icon(&c);
+            items = items.child(
+                ListItem::new(("command", i))
+                    .w_full()
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(bellona_components::radius::PILL)
+                    .selected(i == selected)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.complete_command(&name, window, cx)
+                    }))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_xs()
+                            .child(Icon::new(icon).size(px(13.0)).flex_none().text_color(
+                                if i == selected {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(c.name.clone()),
+                            )
+                            .when(!c.argument_hint.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(c.argument_hint.clone()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(c.description.clone()),
+                            )
+                            .when(!c.kind.tag().is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(bellona_components::radius::BADGE)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(c.kind.tag()),
+                                )
+                            }),
+                    ),
+            );
+        }
+        v_flex()
+            .p(px(4.0))
+            .rounded(bellona_components::radius::CONTROL)
             .border_1()
             .border_color(theme.border)
             .bg(theme.popover)
-            .text_sm();
-        for (i, c) in found.into_iter().enumerate() {
-            let name = c.name.clone();
-            list = list.child(
-                h_flex()
-                    .id(("command", i))
-                    .px_2()
-                    .py_1()
-                    .gap_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(i == selected, |el| el.bg(theme.list_active))
-                    .hover(|s| s.bg(theme.list_hover))
-                    .child(
-                        div()
-                            .flex_none()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(format!("/{}", c.name)),
-                    )
-                    .when(!c.argument_hint.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(c.argument_hint.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(c.description.clone()),
-                    )
-                    .when(!c.kind.tag().is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .px_1()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(theme.border)
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(c.kind.tag()),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.complete_command(&name, window, cx)
-                    })),
-            );
-        }
-        list.into_any_element()
+            .shadow_md()
+            .child(items)
+            .into_any_element()
     }
 
     fn render_composer(
@@ -1413,117 +1691,607 @@ impl ChatView {
         // Mode picker.
         let mode_weak = weak.clone();
         let current = mode.clone();
-        let mode_button = Button::new("mode")
-            .ghost()
-            .xsmall()
-            .label(mode_label(&mode))
-            .text_color(mode_color)
-            .dropdown_caret(true)
-            .cursor_pointer()
-            .tooltip("Permission mode (⇧Tab)")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu;
-                for m in MODES.iter().copied().chain(["bypassPermissions"]) {
-                    let w = mode_weak.clone();
-                    let description = match m {
-                        "default" => "Ask before edits and commands",
-                        "acceptEdits" => "Edit files without asking; ask before commands",
-                        "plan" => "Read and plan; no changes",
-                        _ => "Run everything without asking (careful)",
-                    };
-                    menu = menu.item(
-                        PopupMenuItem::new(format!("{} — {description}", mode_label(m)))
-                            .checked(current == m)
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |this, cx| this.set_mode(m, cx));
+        let mode_button = Popover::new("mode-popover")
+            .p(px(6.0))
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("mode")
+                    .ghost()
+                    .xsmall()
+                    .label(mode_label(&mode))
+                    .text_color(mode_color)
+                    .dropdown_caret(true)
+                    .cursor_pointer()
+                    .tooltip("Permission mode (⇧Tab)"),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                v_flex()
+                    .min_w(px(280.0))
+                    .max_h(px(320.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0))
+                    .children(
+                        MODES
+                            .iter()
+                            .copied()
+                            .chain(["bypassPermissions"])
+                            .enumerate()
+                            .map(|(ix, m)| {
+                                let w = mode_weak.clone();
+                                let st = pop_state.clone();
+                                let checked = current == m;
+                                let description = match m {
+                                    "default" => "Ask before edits and commands",
+                                    "acceptEdits" => {
+                                        "Edit files without asking; ask before commands"
+                                    }
+                                    "plan" => "Read and plan; no changes",
+                                    _ => "Run everything without asking (careful)",
+                                };
+                                ListItem::new(("mode-opt", ix))
+                                    .w_full()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(bellona_components::radius::CONTROL)
+                                    .selected(checked)
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        st.update(cx, |s, cx| s.dismiss(window, cx));
+                                        let _ = w.update(cx, |this, cx| this.set_mode(m, cx));
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(t.foreground)
+                                                            .child(mode_label(m)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(t.muted_foreground)
+                                                            .child(description),
+                                                    ),
+                                            )
+                                            .when(checked, |row| {
+                                                row.child(
+                                                    Icon::new(Lucide::Check)
+                                                        .size_3()
+                                                        .text_color(t.foreground),
+                                                )
+                                            }),
+                                    )
                             }),
-                    );
-                }
-                menu
+                    )
+                    .into_any_element()
             });
 
-        // Model picker.
-        let model_label = self
+        // Provider -> Model picker:
+        // Before the first message is sent (`can_switch_provider`), Step 1 (left column) lets the
+        // user choose from all onboarded providers and Step 2 (right column) shows only the models
+        // belonging to that provider. Once a conversation has started, provider switching is locked
+        // and only models of the active provider are shown.
+        let can_switch_provider = self.can_switch_provider();
+        let show_model_picker =
+            caps.models || (can_switch_provider && self.available_providers.len() > 1);
+        let active_prov_name = self
+            .active_provider_id
+            .as_deref()
+            .and_then(|id| self.available_providers.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone());
+        let base_model_label = self
             .current_model()
             .map(|m| m.display_name.clone())
             .unwrap_or_else(|| short_model(&self.transcript.info().init.model));
-        let models = self.models.clone();
-        let chosen = self.current_model().map(|m| m.value.clone());
+        let model_label = if !caps.models {
+            active_prov_name.unwrap_or_else(|| self.agent_name())
+        } else if self.available_providers.len() > 1 {
+            if let Some(prov_name) = active_prov_name {
+                format!("{prov_name} · {base_model_label}")
+            } else {
+                base_model_label
+            }
+        } else {
+            base_model_label
+        };
+        let multi_providers = self.available_providers.len() > 1;
         let model_weak = weak.clone();
-        let model_button = Button::new("model")
-            .ghost()
-            .xsmall()
-            .icon(Lucide::Cpu)
-            .label(model_label)
-            .dropdown_caret(true)
-            .cursor_pointer()
-            .tooltip("Model")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                let mut menu = menu.min_w(px(280.));
-                for m in &models {
-                    let w = model_weak.clone();
-                    let value = m.value.clone();
-                    let label = if m.description.is_empty() {
-                        m.display_name.clone()
+        let model_button = Popover::new("model-popover")
+            .p(px(6.0))
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("model")
+                    .ghost()
+                    .xsmall()
+                    .icon(Lucide::Cpu)
+                    .label(model_label)
+                    .dropdown_caret(true)
+                    .cursor_pointer()
+                    .tooltip(if can_switch_provider && multi_providers {
+                        "Provider & Model"
                     } else {
-                        format!("{} — {}", m.display_name, m.description)
-                    };
-                    menu = menu.item(
-                        PopupMenuItem::new(label)
-                            .checked(chosen.as_deref() == Some(&m.value))
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |this, cx| this.set_model(&value, cx));
-                            }),
+                        "Model"
+                    }),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                let Some(chat_entity) = model_weak.upgrade() else {
+                    return div().into_any_element();
+                };
+                let (
+                    can_switch_provider,
+                    providers,
+                    active_provider_id,
+                    preview_provider_id,
+                    models,
+                    chosen,
+                ) = {
+                    let view = chat_entity.read(cx);
+                    (
+                        view.can_switch_provider(),
+                        view.available_providers.clone(),
+                        view.active_provider_id.clone(),
+                        view.preview_provider_id.clone(),
+                        view.models.clone(),
+                        view.current_model().map(|m| m.value.clone()),
+                    )
+                };
+
+                if can_switch_provider && providers.len() > 1 {
+                    let preview_id = preview_provider_id
+                        .filter(|id| providers.iter().any(|p| &p.id == id))
+                        .or_else(|| {
+                            active_provider_id
+                                .clone()
+                                .filter(|id| providers.iter().any(|p| &p.id == id))
+                        })
+                        .or_else(|| providers.first().map(|p| p.id.clone()));
+
+                    let mut left_col = v_flex()
+                        .w(px(184.0))
+                        .max_h(px(340.0))
+                        .overflow_y_scrollbar()
+                        .border_r_1()
+                        .border_color(t.border)
+                        .pr(px(6.0))
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.muted_foreground)
+                                .child("Provider"),
+                        );
+
+                    for (ix, prov) in providers.iter().enumerate() {
+                        let is_previewed = preview_id.as_deref() == Some(prov.id.as_str());
+                        let is_active_prov =
+                            active_provider_id.as_deref() == Some(prov.id.as_str());
+                        let has_models =
+                            (is_active_prov && !models.is_empty()) || !prov.models.is_empty();
+                        let prov_id = prov.id.clone();
+                        let w = model_weak.clone();
+                        let st = pop_state.clone();
+                        left_col = left_col.child(
+                            ListItem::new(("provider-opt", ix))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .selected(is_previewed)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    if !has_models && is_previewed {
+                                        st.update(cx, |s, cx| s.dismiss(window, cx));
+                                        if !is_active_prov {
+                                            let _ = w.update(cx, |this, cx| {
+                                                this.switch_provider(&prov_id, "", window, cx);
+                                            });
+                                        }
+                                    } else {
+                                        let _ = w.update(cx, |this, cx| {
+                                            this.set_preview_provider(prov_id.clone(), cx);
+                                        });
+                                        st.update(cx, |_, cx| cx.notify());
+                                    }
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(7.0))
+                                                .min_w_0()
+                                                .flex_1()
+                                                .child(
+                                                    Icon::new(Lucide::Bot)
+                                                        .size(px(13.0))
+                                                        .text_color(if is_active_prov {
+                                                            t.primary
+                                                        } else {
+                                                            t.muted_foreground
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(t.foreground)
+                                                        .truncate()
+                                                        .child(prov.name.clone()),
+                                                ),
+                                        )
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(4.0))
+                                                .when(is_active_prov, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .size(px(6.0))
+                                                            .rounded_full()
+                                                            .bg(t.primary),
+                                                    )
+                                                })
+                                                .child(
+                                                    Icon::new(Lucide::ChevronRight)
+                                                        .size_3()
+                                                        .text_color(t.muted_foreground),
+                                                ),
+                                        ),
+                                ),
+                        );
+                    }
+
+                    let selected_prov = preview_id
+                        .as_deref()
+                        .and_then(|id| providers.iter().find(|p| p.id == id))
+                        .or_else(|| providers.first());
+
+                    let mut right_col = v_flex()
+                        .min_w(px(236.0))
+                        .max_h(px(340.0))
+                        .overflow_y_scrollbar()
+                        .gap(px(2.0));
+
+                    if let Some(prov) = selected_prov {
+                        let is_active_prov =
+                            active_provider_id.as_deref() == Some(prov.id.as_str());
+                        let prov_models = if is_active_prov && models.len() > prov.models.len() {
+                            &models
+                        } else {
+                            &prov.models
+                        };
+                        right_col = right_col.child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.muted_foreground)
+                                .child(format!("{} · Models", prov.name)),
+                        );
+
+                        if prov_models.is_empty() {
+                            let w = model_weak.clone();
+                            let st = pop_state.clone();
+                            let prov_id = prov.id.clone();
+                            let prov_name = prov.name.clone();
+                            right_col = right_col.child(
+                                ListItem::new("prov-no-model-opt")
+                                    .w_full()
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(bellona_components::radius::CONTROL)
+                                    .selected(is_active_prov)
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        st.update(cx, |s, cx| s.dismiss(window, cx));
+                                        if !is_active_prov {
+                                            let _ = w.update(cx, |this, cx| {
+                                                this.switch_provider(&prov_id, "", window, cx);
+                                            });
+                                        }
+                                    })
+                                    .child(
+                                        h_flex()
+                                            .w_full()
+                                            .justify_between()
+                                            .items_center()
+                                            .gap(px(10.0))
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .min_w_0()
+                                                    .flex_1()
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(t.foreground)
+                                                            .truncate()
+                                                            .child(format!("Use {prov_name}")),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(t.muted_foreground)
+                                                            .truncate()
+                                                            .child("No model selection needed"),
+                                                    ),
+                                            )
+                                            .when(is_active_prov, |row| {
+                                                row.child(
+                                                    Icon::new(Lucide::Check)
+                                                        .size_3()
+                                                        .text_color(t.foreground),
+                                                )
+                                            }),
+                                    ),
+                            );
+                        } else {
+                            for (ix, m) in prov_models.iter().enumerate() {
+                                let w = model_weak.clone();
+                                let st = pop_state.clone();
+                                let prov_id = prov.id.clone();
+                                let value = m.value.clone();
+                                let checked =
+                                    is_active_prov && chosen.as_deref() == Some(m.value.as_str());
+                                right_col = right_col.child(
+                                    ListItem::new(("prov-model-opt", ix))
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .rounded(bellona_components::radius::CONTROL)
+                                        .selected(checked)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            st.update(cx, |s, cx| s.dismiss(window, cx));
+                                            let _ = w.update(cx, |this, cx| {
+                                                if is_active_prov {
+                                                    this.set_model(&value, cx);
+                                                } else {
+                                                    this.switch_provider(
+                                                        &prov_id, &value, window, cx,
+                                                    );
+                                                }
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(10.0))
+                                                .child(
+                                                    v_flex()
+                                                        .gap(px(1.0))
+                                                        .min_w_0()
+                                                        .flex_1()
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .font_weight(FontWeight::MEDIUM)
+                                                                .text_color(t.foreground)
+                                                                .truncate()
+                                                                .child(m.display_name.clone()),
+                                                        )
+                                                        .when(!m.description.is_empty(), |col| {
+                                                            col.child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(t.muted_foreground)
+                                                                    .truncate()
+                                                                    .child(m.description.clone()),
+                                                            )
+                                                        }),
+                                                )
+                                                .when(checked, |row| {
+                                                    row.child(
+                                                        Icon::new(Lucide::Check)
+                                                            .size_3()
+                                                            .text_color(t.foreground),
+                                                    )
+                                                }),
+                                        ),
+                                );
+                            }
+                        }
+                    }
+
+                    return h_flex()
+                        .items_start()
+                        .gap(px(6.0))
+                        .child(left_col)
+                        .child(right_col)
+                        .into_any_element();
+                }
+
+                let active_prov = active_provider_id
+                    .as_deref()
+                    .and_then(|id| providers.iter().find(|p| p.id == id));
+                let active_title = active_prov.map(|p| format!("{} · Models", p.name));
+                let active_models = active_prov
+                    .filter(|p| p.models.len() > models.len())
+                    .map(|p| p.models.clone())
+                    .unwrap_or(models);
+                let mut list = v_flex()
+                    .min_w(px(260.0))
+                    .max_h(px(360.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0));
+                if let Some(title) = active_title {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.muted_foreground)
+                            .child(title),
                     );
                 }
-                menu
+                list = list.children(active_models.iter().enumerate().map(|(ix, m)| {
+                    let w = model_weak.clone();
+                    let st = pop_state.clone();
+                    let value = m.value.clone();
+                    let checked = chosen.as_deref() == Some(&m.value);
+                    ListItem::new(("model-opt", ix))
+                        .w_full()
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(bellona_components::radius::CONTROL)
+                        .selected(checked)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| {
+                            st.update(cx, |s, cx| s.dismiss(window, cx));
+                            let _ = w.update(cx, |this, cx| this.set_model(&value, cx));
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .justify_between()
+                                .items_center()
+                                .gap(px(10.0))
+                                .child(
+                                    v_flex()
+                                        .gap(px(1.0))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(t.foreground)
+                                                .truncate()
+                                                .child(m.display_name.clone()),
+                                        )
+                                        .when(!m.description.is_empty(), |col| {
+                                            col.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.muted_foreground)
+                                                    .truncate()
+                                                    .child(m.description.clone()),
+                                            )
+                                        }),
+                                )
+                                .when(checked, |row| {
+                                    row.child(
+                                        Icon::new(Lucide::Check).size_3().text_color(t.foreground),
+                                    )
+                                }),
+                        )
+                }));
+                if !can_switch_provider && providers.len() > 1 {
+                    list = list.child(
+                        div()
+                            .px(px(8.0))
+                            .pt(px(4.0))
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child("Provider is locked once a chat starts"),
+                    );
+                }
+                list.into_any_element()
             });
 
-        // Effort picker (when the model has levels).
-        let efforts = self
+        // Effort picker (when the model has levels, or standard levels when agent supports effort).
+        let mut efforts = self
             .current_model()
             .map(|m| m.efforts.clone())
             .unwrap_or_default();
+        if efforts.is_empty() && caps.effort {
+            efforts = vec!["low".into(), "medium".into(), "high".into()];
+        }
         let effort = self.effort.clone();
         let effort_weak = weak.clone();
         let effort_button = (!efforts.is_empty()).then(|| {
-            Button::new("effort")
-                .ghost()
-                .xsmall()
-                .icon(Lucide::Gauge)
-                .label(
-                    effort
-                        .clone()
-                        .map(|e| capitalize(&e))
-                        .unwrap_or_else(|| "Auto".into()),
+            Popover::new("effort-popover")
+                .p(px(6.0))
+                .anchor(Anchor::BottomLeft)
+                .trigger(
+                    Button::new("effort")
+                        .ghost()
+                        .xsmall()
+                        .icon(Lucide::Gauge)
+                        .label(
+                            effort
+                                .clone()
+                                .map(|e| capitalize(&e))
+                                .unwrap_or_else(|| "Auto".into()),
+                        )
+                        .dropdown_caret(true)
+                        .cursor_pointer()
+                        .tooltip("Effort: how hard the model thinks"),
                 )
-                .dropdown_caret(true)
-                .cursor_pointer()
-                .tooltip("Effort: how hard Claude thinks (restarts the session when idle)")
-                .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _, _| {
-                    let mut menu = menu;
-                    let w = effort_weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("Auto (model default)")
-                            .checked(effort.is_none())
-                            .on_click(move |_, _, cx| {
-                                let _ = w.update(cx, |this, cx| this.set_effort(None, cx));
-                            }),
-                    );
+                .content(move |_, _window, cx| {
+                    let t = cx.theme();
+                    let pop_state = cx.entity().clone();
+                    let mut opts: Vec<(Option<String>, String)> =
+                        vec![(None, "Auto (model default)".into())];
                     for level in &efforts {
-                        let w = effort_weak.clone();
-                        let l = level.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(capitalize(level))
-                                .checked(effort.as_deref() == Some(level))
-                                .on_click(move |_, _, cx| {
-                                    let _ = w.update(cx, |this, cx| {
-                                        this.set_effort(Some(l.clone()), cx)
-                                    });
-                                }),
-                        );
+                        opts.push((Some(level.clone()), capitalize(level)));
                     }
-                    menu
+                    v_flex()
+                        .min_w(px(200.0))
+                        .max_h(px(300.0))
+                        .overflow_y_scrollbar()
+                        .gap(px(2.0))
+                        .children(opts.into_iter().enumerate().map(|(ix, (val, label))| {
+                            let w = effort_weak.clone();
+                            let st = pop_state.clone();
+                            let checked = effort == val;
+                            ListItem::new(("effort-opt", ix))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .selected(checked)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
+                                    let _ = w.update(cx, |this, cx| {
+                                        this.set_effort(val.clone(), cx);
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(10.0))
+                                        .child(
+                                            div().text_xs().text_color(t.foreground).child(label),
+                                        )
+                                        .when(checked, |row| {
+                                            row.child(
+                                                Icon::new(Lucide::Check)
+                                                    .size_3()
+                                                    .text_color(t.foreground),
+                                            )
+                                        }),
+                                )
+                        }))
+                        .into_any_element()
                 })
         });
 
@@ -1613,6 +2381,59 @@ impl ChatView {
             .child(
                 div()
                     .key_context(COMPOSER_CONTEXT)
+                    .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                        let cmds = this.matching_commands(cx);
+                        let files = if cmds.is_empty() {
+                            this.matching_files(cx)
+                        } else {
+                            Vec::new()
+                        };
+                        if cmds.is_empty() && files.is_empty() {
+                            return;
+                        }
+                        let plain = !ev.keystroke.modifiers.shift
+                            && !ev.keystroke.modifiers.control
+                            && !ev.keystroke.modifiers.platform
+                            && !ev.keystroke.modifiers.alt;
+                        match ev.keystroke.key.as_str() {
+                            "up" => {
+                                if !cmds.is_empty() {
+                                    this.command_ix = this.command_ix.saturating_sub(1);
+                                } else {
+                                    this.mention_ix = this.mention_ix.saturating_sub(1);
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "down" => {
+                                if !cmds.is_empty() {
+                                    this.command_ix =
+                                        (this.command_ix + 1).min(cmds.len().saturating_sub(1));
+                                } else {
+                                    this.mention_ix =
+                                        (this.mention_ix + 1).min(files.len().saturating_sub(1));
+                                }
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                            "tab" | "enter" if plain => {
+                                if !cmds.is_empty() {
+                                    if let Some(c) =
+                                        cmds.get(this.command_ix.min(cmds.len().saturating_sub(1)))
+                                    {
+                                        this.complete_command(&c.name.clone(), window, cx);
+                                        cx.stop_propagation();
+                                    }
+                                } else if let Some(f) =
+                                    files.get(this.mention_ix.min(files.len().saturating_sub(1)))
+                                {
+                                    this.complete_mention(&f.clone(), window, cx);
+                                    cx.stop_propagation();
+                                }
+                            }
+                            _ => {}
+                        }
+                    }))
                     .on_drag_move(cx.listener(
                         |this, e: &DragMoveEvent<ComposerResize>, window, cx| {
                             this.drag_composer(e.bounds, e.event.position.y, window, cx)
@@ -1649,7 +2470,7 @@ impl ChatView {
                     .gap_1()
                     .child(plus_button)
                     .when(caps.permission_modes, |el| el.child(mode_button))
-                    .when(caps.models, |el| el.child(model_button))
+                    .when(show_model_picker, |el| el.child(model_button))
                     .children(effort_button.filter(|_| caps.effort))
                     .child(div().flex_1())
                     .children(self.can_dictate().then(|| {
@@ -1698,156 +2519,252 @@ impl ChatView {
         } else {
             "Plugins".to_string()
         };
-        Button::new("plus")
-            .ghost()
-            .xsmall()
-            .icon(Lucide::Plus)
-            .tooltip("Add files, folders and more")
-            .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, window, cx| {
-                let w = weak.clone();
-                let mut menu = menu.action_context(focus.clone()).min_w(px(270.)).item(
-                    PopupMenuItem::new("Add files or photos")
-                        .icon(Lucide::Paperclip)
-                        .action(Box::new(AttachImage))
-                        .on_click(move |_, window, cx| {
-                            let _ = w.update(cx, |this, cx| this.pick_images(window, cx));
-                        }),
-                );
+        let _ = (focus, mode, plugins_label);
+        Popover::new("plus-popover")
+            .p(px(6.0))
+            .anchor(Anchor::BottomLeft)
+            .trigger(
+                Button::new("plus")
+                    .ghost()
+                    .xsmall()
+                    .cursor_pointer()
+                    .icon(Lucide::Plus)
+                    .tooltip("Add files, folders and more"),
+            )
+            .content(move |_, _window, cx| {
+                let t = cx.theme();
+                let pop_state = cx.entity().clone();
+                let w1 = weak.clone();
+                let s1 = pop_state.clone();
+                let mut col = v_flex()
+                    .min_w(px(250.0))
+                    .max_h(px(400.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0))
+                    .child(
+                        ListItem::new("plus-attach")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                s1.update(cx, |s, cx| s.dismiss(window, cx));
+                                let _ = w1.update(cx, |this, cx| this.pick_images(window, cx));
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::Paperclip)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .child("Add files or photos"),
+                                    ),
+                            ),
+                    );
                 if caps.add_dirs {
                     let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("Add folder")
-                            .icon(Lucide::FolderPlus)
-                            .disabled(!local)
-                            .action(Box::new(AddFolder))
-                            .on_click(move |_, window, cx| {
-                                let _ = w.update(cx, |this, cx| this.add_folder(window, cx));
-                            }),
+                    let st = pop_state.clone();
+                    col = col.child(
+                        ListItem::new("plus-add-folder")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .when(local, |item| {
+                                item.cursor_pointer().on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
+                                    let _ = w.update(cx, |this, cx| this.add_folder(window, cx));
+                                })
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::FolderPlus)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if local {
+                                                t.foreground
+                                            } else {
+                                                t.muted_foreground
+                                            })
+                                            .child("Add folder"),
+                                    ),
+                            ),
                     );
                 }
                 if has_commands {
                     let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("Slash commands")
-                            .icon(Lucide::SquareSlash)
+                    let st = pop_state.clone();
+                    col = col.child(
+                        ListItem::new("plus-commands")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
                             .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
                                 let _ = w.update(cx, |this, cx| this.show_commands(window, cx));
-                            }),
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::SquareSlash)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .child("Slash commands"),
+                                    ),
+                            ),
                     );
                 }
                 if can_dictate {
                     let w = weak.clone();
-                    menu = menu.item(
-                        PopupMenuItem::new("Dictate")
-                            .icon(Lucide::Mic)
-                            .action(Box::new(Dictate))
+                    let st = pop_state.clone();
+                    col = col.child(
+                        ListItem::new("plus-dictate")
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(bellona_components::radius::CONTROL)
+                            .cursor_pointer()
                             .on_click(move |_, window, cx| {
+                                st.update(cx, |s, cx| s.dismiss(window, cx));
                                 let _ = w.update(cx, |this, cx| this.toggle_dictation(window, cx));
-                            }),
+                            })
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        Icon::new(Lucide::Mic)
+                                            .size(px(13.0))
+                                            .text_color(t.muted_foreground),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(t.foreground).child("Dictate"),
+                                    ),
+                            ),
                     );
                 }
-                if caps.plugins {
-                    let (w, plugins, servers) = (weak.clone(), plugins.clone(), servers.clone());
-                    menu = menu.submenu_with_icon(
-                        Some(Lucide::Plug.into()),
-                        plugins_label.clone(),
-                        window,
-                        cx,
-                        move |menu: PopupMenu, _, _| {
-                            let mut menu = menu
-                                .min_w(px(300.))
-                                .max_h(px(400.))
-                                .scrollable(true)
-                                .check_side(Side::Right)
-                                .label("Plugins");
-                            if plugins.is_empty() {
-                                menu =
-                                    menu.item(PopupMenuItem::new("None installed").disabled(true));
-                            }
-                            for p in &plugins {
-                                let w = w.clone();
-                                let (id, enabled) = (p.id.clone(), p.enabled);
-                                let label = if p.locked {
-                                    format!("{} (set by your organization)", p.name)
-                                } else {
-                                    p.name.clone()
-                                };
-                                menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .checked(p.enabled)
-                                        .disabled(p.locked)
-                                        .on_click(move |_, _, cx| {
-                                            let _ = w.update(cx, |this, cx| {
-                                                this.set_plugin_enabled(id.clone(), !enabled, cx)
-                                            });
+                if caps.plugins && (!plugins.is_empty() || !servers.is_empty()) {
+                    col = col
+                        .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.muted_foreground)
+                                .child("Plugins & MCP"),
+                        );
+                    for (ix, p) in plugins.iter().enumerate() {
+                        let w = weak.clone();
+                        let st = pop_state.clone();
+                        let (id, enabled, locked) = (p.id.clone(), p.enabled, p.locked);
+                        col = col.child(
+                            ListItem::new(("plus-plugin", ix))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .selected(enabled)
+                                .when(!locked, |item| {
+                                    item.cursor_pointer().on_click(move |_, window, cx| {
+                                        st.update(cx, |s, cx| s.dismiss(window, cx));
+                                        let _ = w.update(cx, |this, cx| {
+                                            this.set_plugin_enabled(id.clone(), !enabled, cx)
+                                        });
+                                    })
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.foreground)
+                                                .child(p.name.clone()),
+                                        )
+                                        .when(enabled, |row| {
+                                            row.child(
+                                                Icon::new(Lucide::Check)
+                                                    .size_3()
+                                                    .text_color(t.foreground),
+                                            )
                                         }),
-                                );
-                            }
-                            menu = menu.separator().label("MCP servers");
-                            if servers.is_empty() {
-                                menu = menu.item(PopupMenuItem::new("None").disabled(true));
-                            }
-                            for m in &servers {
-                                let w = w.clone();
-                                let (name, status) = (m.name.clone(), m.status.clone());
-                                let label = match status.as_str() {
-                                    "failed" => format!("{} — Failed, click to reconnect", m.name),
-                                    "needs-auth" => {
-                                        format!("{} — Needs sign-in (/mcp in Claude Code)", m.name)
-                                    }
-                                    _ => format!("{} — {}", m.name, m.status_label()),
-                                };
-                                menu = menu.item(
-                                    PopupMenuItem::new(label)
-                                        .checked(status == "connected")
-                                        .danger_if(m.needs_attention())
-                                        .on_click(move |_, _, cx| {
-                                            let _ =
-                                                w.update(cx, |this, cx| match status.as_str() {
-                                                    "failed" => {
-                                                        this.reconnect_mcp(name.clone(), cx)
-                                                    }
-                                                    "disabled" => {
-                                                        this.set_mcp_enabled(name.clone(), true, cx)
-                                                    }
-                                                    "needs-auth" => {}
-                                                    _ => this.set_mcp_enabled(
-                                                        name.clone(),
-                                                        false,
-                                                        cx,
-                                                    ),
-                                                });
+                                ),
+                        );
+                    }
+                    for (ix, m) in servers.iter().enumerate() {
+                        let w = weak.clone();
+                        let st = pop_state.clone();
+                        let (name, status) = (m.name.clone(), m.status.clone());
+                        let connected = status == "connected";
+                        col = col.child(
+                            ListItem::new(("plus-mcp", ix))
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(bellona_components::radius::CONTROL)
+                                .selected(connected)
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
+                                    let _ = w.update(cx, |this, cx| match status.as_str() {
+                                        "failed" => this.reconnect_mcp(name.clone(), cx),
+                                        "disabled" => this.set_mcp_enabled(name.clone(), true, cx),
+                                        "needs-auth" => {}
+                                        _ => this.set_mcp_enabled(name.clone(), false, cx),
+                                    });
+                                })
+                                .child(
+                                    h_flex()
+                                        .w_full()
+                                        .justify_between()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .child(
+                                            div().text_xs().text_color(t.foreground).child(
+                                                format!("{} — {}", m.name, m.status_label()),
+                                            ),
+                                        )
+                                        .when(connected, |row| {
+                                            row.child(
+                                                Icon::new(Lucide::Check)
+                                                    .size_3()
+                                                    .text_color(t.foreground),
+                                            )
                                         }),
-                                );
-                            }
-                            menu
-                        },
-                    );
+                                ),
+                        );
+                    }
                 }
-                if !caps.permission_modes {
-                    return menu;
-                }
-                let (w, current) = (weak.clone(), mode.clone());
-                menu.submenu_with_icon(
-                    Some(Lucide::ShieldCheck.into()),
-                    format!("Permission mode · {}", mode_label(&mode)),
-                    window,
-                    cx,
-                    move |menu: PopupMenu, _, _| {
-                        let mut menu = menu.min_w(px(220.));
-                        for m in MODES.iter().copied().chain(["bypassPermissions"]) {
-                            let w = w.clone();
-                            menu = menu.item(
-                                PopupMenuItem::new(mode_label(m))
-                                    .checked(current == m)
-                                    .on_click(move |_, _, cx| {
-                                        let _ = w.update(cx, |this, cx| this.set_mode(m, cx));
-                                    }),
-                            );
-                        }
-                        menu
-                    },
-                )
+                col.into_any_element()
             })
             .into_any_element()
     }
@@ -1958,17 +2875,6 @@ fn environment_icon(env: &Environment) -> Lucide {
     }
 }
 
-/// Marks a menu item destructive when `on`.
-trait DangerIf {
-    fn danger_if(self, on: bool) -> Self;
-}
-
-impl DangerIf for PopupMenuItem {
-    fn danger_if(self, on: bool) -> Self {
-        if on { self.danger() } else { self }
-    }
-}
-
 /// A label for "always allow", from what Claude Code suggests.
 fn always_label(suggestions: &[Value]) -> Option<String> {
     let first = suggestions.first()?;
@@ -2026,6 +2932,37 @@ fn short_model(id: &str) -> String {
     format!("{} {}", capitalize(family), version.join("."))
         .trim()
         .to_string()
+}
+
+fn command_icon(c: &CommandInfo) -> Lucide {
+    let lower = c.name.to_lowercase();
+    if lower == "clear" || lower == "new" {
+        return Lucide::Trash;
+    }
+    if lower.starts_with("model") {
+        return Lucide::Cpu;
+    }
+    if lower.contains("browser") {
+        return Lucide::Globe;
+    }
+    if lower.contains("plan") {
+        return Lucide::ListTodo;
+    }
+    if lower.contains("review") {
+        return Lucide::GitPullRequest;
+    }
+    if lower.contains("schedule") || lower.contains("timer") {
+        return Lucide::Clock;
+    }
+    if lower.contains("compact") {
+        return Lucide::Minimize2;
+    }
+    match c.kind {
+        CommandKind::Skill => Lucide::Sparkles,
+        CommandKind::Configured => Lucide::SlidersHorizontal,
+        CommandKind::App => Lucide::Terminal,
+        CommandKind::Agent => Lucide::Bot,
+    }
 }
 
 #[cfg(test)]

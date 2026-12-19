@@ -16,10 +16,13 @@ use gpui_kit::component::input::{
 };
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::actions::*;
-use crate::chat_core::agent::{self, Agent, AgentEvent, AgentUpdate, Capabilities, ExtraCommands};
+use crate::chat_core::agent::{
+    self, Agent, AgentEvent, AgentKind, AgentUpdate, Capabilities, ExtraCommands,
+};
 use crate::chat_core::dictation::{self, Dictation, DictationEvent};
 use crate::chat_core::history::{self, SessionSummary};
 use crate::chat_core::plugins::{self, McpServer, PluginInfo};
@@ -29,7 +32,7 @@ use crate::chat_core::{AgentOptions, Environment};
 use crate::settings::ChatSettings;
 
 /// A model Claude Code offers (from its `initialize` reply).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelChoice {
     /// What to pass to `--model` / `set_model` (`default`, `opus`, …).
     pub value: String,
@@ -101,6 +104,17 @@ pub enum ChatEvent {
     /// A local web address (`http://localhost:5173/`) appeared in a command's output or
     /// a reply: a dev server Claude started, most likely. Sent once per address.
     LocalServer(String),
+    /// The user picked another provider + model before sending the first message.
+    ProviderSelected(String),
+}
+
+/// A provider and its models, offered in the model picker before a conversation starts.
+#[derive(Clone, Debug)]
+pub struct ProviderModels {
+    pub id: String,
+    pub name: String,
+    pub agent: AgentOptions,
+    pub models: Vec<ModelChoice>,
 }
 
 /// An environment configured by the host app (e.g. Bellona Settings).
@@ -140,6 +154,10 @@ pub struct ChatOptions {
     pub project_picker: bool,
     /// When `Some`, the environment picker only shows these host-configured environments.
     pub configured_environments: Option<Vec<ConfiguredEnvironment>>,
+    /// All onboarded providers and their model lists (for choosing provider + model before the first message).
+    pub available_providers: Vec<ProviderModels>,
+    /// The ID of the currently selected provider in `available_providers`.
+    pub active_provider_id: Option<String>,
 }
 
 impl ChatOptions {
@@ -157,6 +175,8 @@ impl ChatOptions {
             conversations: true,
             project_picker: true,
             configured_environments: None,
+            available_providers: Vec::new(),
+            active_provider_id: None,
         }
     }
 }
@@ -192,6 +212,7 @@ pub struct ChatView {
     stopping: bool,
     stderr: VecDeque<String>,
     pub(crate) session_id: Option<String>,
+    resumed_session: bool,
     pub(crate) models: Vec<ModelChoice>,
     /// The agent's own slash commands (see [`Self::menu_commands`] for the whole menu).
     pub(crate) commands: Vec<CommandInfo>,
@@ -245,6 +266,10 @@ pub struct ChatView {
     pub(crate) recent_projects: Vec<PathBuf>,
     pub(crate) ssh_hosts: Vec<String>,
     pub(crate) configured_environments: Option<Vec<ConfiguredEnvironment>>,
+    pub(crate) available_providers: Vec<ProviderModels>,
+    pub(crate) active_provider_id: Option<String>,
+    pub(crate) preview_provider_id: Option<String>,
+    probed_providers: HashSet<String>,
     /// Folders typed for SSH hosts this run, newest first.
     pub(crate) remote_folders: Vec<(String, String)>,
     /// The "folder on host" box, while it shows.
@@ -388,7 +413,7 @@ impl ChatView {
                 .effort
                 .clone()
                 .or_else(|| settings.effort.clone()),
-            template: options.agent,
+            template: options.agent.clone(),
             transcript: Transcript::new(),
             process: None,
             generation: 0,
@@ -399,7 +424,8 @@ impl ChatView {
             stopping: false,
             stderr: VecDeque::new(),
             session_id: None,
-            models: Vec::new(),
+            resumed_session: options.resume.is_some(),
+            models: default_models_for(&options.agent),
             commands: Vec::new(),
             extra: ExtraCommands::default(),
             mode,
@@ -430,6 +456,10 @@ impl ChatView {
             recent_projects: Vec::new(),
             ssh_hosts: Vec::new(),
             configured_environments: options.configured_environments,
+            available_providers: options.available_providers,
+            preview_provider_id: options.active_provider_id.clone(),
+            active_provider_id: options.active_provider_id,
+            probed_providers: HashSet::new(),
             remote_folders: Vec::new(),
             remote_folder: None,
             dictation_program: options.dictation.filter(|p| p.exists()),
@@ -471,6 +501,7 @@ impl ChatView {
         this.refresh_sessions(cx);
         this.refresh_places(cx);
         this.refresh_plugins(cx);
+        this.probe_provider_models(cx);
         match options.resume {
             Some(id) => this.open_session(id, window, cx),
             None => this.start(None, cx),
@@ -515,7 +546,8 @@ impl ChatView {
         // The new agent sends its own slash commands when it starts.
         self.commands.clear();
         self.command_ix = 0;
-        if self.template.kind != agent.kind {
+        let switched = self.template.kind != agent.kind || self.template.program != agent.program;
+        if switched {
             // What the last agent offered doesn't apply.
             self.models.clear();
             self.model = None;
@@ -523,6 +555,9 @@ impl ChatView {
             self.plugins.clear();
             self.mcp.clear();
             self.held.clear();
+        }
+        if let Some(m) = agent.model {
+            self.model = Some(m);
         }
         self.template.kind = agent.kind;
         self.template.name = agent.name;
@@ -532,6 +567,9 @@ impl ChatView {
         self.template.extra_args = agent.extra_args;
         self.template.commands = agent.commands;
         self.template.skill_dirs = agent.skill_dirs;
+        if switched || self.models.is_empty() {
+            self.models = default_models_for(&self.template);
+        }
         let local = !matches!(agent.environment, Environment::Ssh { .. });
         if local {
             self.local_cwd = agent.cwd.clone();
@@ -731,29 +769,18 @@ impl ChatView {
 
     fn apply_initialize(&mut self, reply: &Value, cx: &mut Context<Self>) {
         let get = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        if let Some(models) = reply.get("models").and_then(Value::as_array) {
-            self.models = models
-                .iter()
-                .map(|m| ModelChoice {
-                    value: get(m, "value"),
-                    display_name: get(m, "displayName"),
-                    description: get(m, "description"),
-                    resolved: m
-                        .get("resolvedModel")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
-                    efforts: m
-                        .get("supportedEffortLevels")
-                        .and_then(Value::as_array)
-                        .map(|a| {
-                            a.iter()
-                                .filter_map(|e| e.as_str().map(str::to_string))
-                                .collect()
-                        })
-                        .unwrap_or_default(),
-                })
-                .filter(|m| !m.value.is_empty())
-                .collect();
+        let parsed = parse_initialize_models(reply);
+        if !parsed.is_empty() {
+            save_cached_provider_models(&self.template, &parsed);
+            if let Some(active_id) = &self.active_provider_id
+                && let Some(prov) = self
+                    .available_providers
+                    .iter_mut()
+                    .find(|p| &p.id == active_id)
+            {
+                prov.models = parsed.clone();
+            }
+            self.models = parsed;
         }
         if let Some(commands) = reply.get("commands").and_then(Value::as_array) {
             self.commands = commands
@@ -818,6 +845,23 @@ impl ChatView {
                         }
                         AgentEvent::TurnEnd(result) => {
                             self.turn_started = None;
+                            if self.template.kind != AgentKind::Claude
+                                && let Some(sid) = self.session_id.clone()
+                            {
+                                let reply_text = result
+                                    .result
+                                    .clone()
+                                    .filter(|s| !s.trim().is_empty())
+                                    .unwrap_or_default();
+                                if !reply_text.is_empty() {
+                                    history::append_bellona_session_message(
+                                        &self.cwd,
+                                        &sid,
+                                        "assistant",
+                                        &reply_text,
+                                    );
+                                }
+                            }
                             self.refresh_sessions(cx);
                             refresh_changes = true;
                             if result.is_error
@@ -989,13 +1033,13 @@ impl ChatView {
             self.sessions.clear();
             return;
         }
-        let dir = self.project_dir();
+        let vars = self.template.env.clone();
+        let cwd = self.cwd.clone();
         cx.spawn(async move |this, cx| {
             let sessions = cx
-                .background_spawn(async move {
-                    dir.map(|dir| history::list_sessions_in(&dir, 60))
-                        .unwrap_or_default()
-                })
+                .background_spawn(
+                    async move { history::list_all_sessions_for_project(&vars, &cwd, 60) },
+                )
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.sessions = sessions;
@@ -1060,6 +1104,17 @@ impl ChatView {
         }
         if self.attachments.is_empty() && self.run_app_command(&text, window, cx) {
             return;
+        }
+        if self.template.kind != AgentKind::Claude {
+            let sid = self.session_id.get_or_insert_with(|| {
+                let ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis();
+                format!("bellona-{ms}")
+            });
+            history::append_bellona_session_message(&self.cwd, sid, "user", &text);
+            self.refresh_sessions(cx);
         }
         let images: Vec<ImageData> = self.attachments.drain(..).map(|a| a.data).collect();
         self.composer.update(cx, |c, cx| c.clean(window, cx));
@@ -1186,6 +1241,7 @@ impl ChatView {
         self.stop_process();
         self.transcript = Transcript::new();
         self.session_id = None;
+        self.resumed_session = false;
         self.toggled.clear();
         self.forget_questions();
         self.forget_going_back();
@@ -1211,6 +1267,7 @@ impl ChatView {
         }
         self.stop_process();
         self.session_id = Some(id.clone());
+        self.resumed_session = true;
         self.toggled.clear();
         self.forget_questions();
         self.forget_going_back();
@@ -1218,7 +1275,12 @@ impl ChatView {
         self.context_banner_dismissed = false;
         self.find = None;
         self.queued.clear();
-        let path = self.project_dir().map(|d| d.join(format!("{id}.jsonl")));
+        let path = self
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.path.clone())
+            .or_else(|| self.project_dir().map(|d| d.join(format!("{id}.jsonl"))));
         cx.spawn_in(window, async move |this, cx| {
             let events = match path {
                 Some(path) => cx
@@ -1398,12 +1460,16 @@ impl ChatView {
 
     pub(crate) fn current_model(&self) -> Option<&ModelChoice> {
         let chosen = self.model.as_deref().unwrap_or("default");
-        self.models.iter().find(|m| m.value == chosen).or_else(|| {
-            let running = &self.transcript.info().init.model;
-            self.models
-                .iter()
-                .find(|m| m.resolved.as_deref() == Some(running.as_str()))
-        })
+        self.models
+            .iter()
+            .find(|m| m.value == chosen)
+            .or_else(|| {
+                let running = &self.transcript.info().init.model;
+                self.models
+                    .iter()
+                    .find(|m| m.resolved.as_deref() == Some(running.as_str()))
+            })
+            .or_else(|| self.models.first())
     }
 
     /// Opens or closes a card.
@@ -1850,8 +1916,26 @@ impl ChatView {
                 })
                 .cloned(),
         );
-        found.truncate(8);
+        found.truncate(24);
         found
+    }
+
+    /// Updates skill directories and disabled skill names and rescans `/` commands.
+    pub fn set_extra_skills(
+        &mut self,
+        skill_dirs: Vec<String>,
+        disabled_skills: Vec<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.template.skill_dirs == skill_dirs
+            && self.template.disabled_skills == disabled_skills
+        {
+            return;
+        }
+        self.template.skill_dirs = skill_dirs;
+        self.template.disabled_skills = disabled_skills;
+        self.extra = agent::ExtraCommands::load(&self.template);
+        cx.notify();
     }
 
     pub(crate) fn complete_command(
@@ -1995,6 +2079,168 @@ impl ChatView {
             self.configured_environments = Some(envs);
             cx.notify();
         }
+    }
+
+    /// Updates the list of onboarded providers and their models.
+    pub fn set_available_providers(
+        &mut self,
+        mut providers: Vec<ProviderModels>,
+        active_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        for incoming in &mut providers {
+            if let Some(existing) = self
+                .available_providers
+                .iter()
+                .find(|p| p.id == incoming.id)
+                && existing.models.len() > incoming.models.len()
+            {
+                incoming.models = existing.models.clone();
+            }
+            if active_id.as_deref() == Some(incoming.id.as_str())
+                && self.models.len() > incoming.models.len()
+            {
+                incoming.models = self.models.clone();
+            }
+        }
+        let same_list = self.available_providers.len() == providers.len()
+            && self
+                .available_providers
+                .iter()
+                .zip(&providers)
+                .all(|(a, b)| a.id == b.id && a.name == b.name && a.models == b.models);
+        if !same_list || self.active_provider_id != active_id {
+            let active_changed = self.active_provider_id != active_id;
+            self.available_providers = providers;
+            self.active_provider_id = active_id.clone();
+            if active_changed || self.preview_provider_id.is_none() {
+                self.preview_provider_id = active_id;
+            }
+            self.probe_provider_models(cx);
+            cx.notify();
+        }
+    }
+
+    /// Probes inactive local providers (`Claude` / `Acp`) once in the background so their full
+    /// live model lists are ready in the Provider -> Models menu even before switching to them.
+    fn probe_provider_models(&mut self, cx: &mut Context<Self>) {
+        for prov in &self.available_providers {
+            if self.active_provider_id.as_deref() == Some(prov.id.as_str()) {
+                continue;
+            }
+            if !matches!(prov.agent.kind, AgentKind::Claude | AgentKind::Acp)
+                || !prov.agent.environment.is_local()
+            {
+                continue;
+            }
+            if load_cached_provider_models(&prov.agent).is_some() {
+                continue;
+            }
+            if !self.probed_providers.insert(prov.id.clone()) {
+                continue;
+            }
+            let prov_id = prov.id.clone();
+            let mut probe_opts = prov.agent.clone();
+            probe_opts.mcp_config = None;
+            cx.spawn(async move |this, cx| {
+                let spawned = cx
+                    .background_spawn({
+                        let opts = probe_opts.clone();
+                        async move { agent::spawn(&opts) }
+                    })
+                    .await;
+                let Ok((process, _events)) = spawned else {
+                    return;
+                };
+                let reply = process.initialize().await;
+                process.kill();
+                let Ok(Ok(val)) = reply else {
+                    return;
+                };
+                let parsed = parse_initialize_models(&val);
+                if parsed.is_empty() {
+                    return;
+                }
+                save_cached_provider_models(&probe_opts, &parsed);
+                let _ = this.update(cx, |this, cx| {
+                    if let Some(p) = this
+                        .available_providers
+                        .iter_mut()
+                        .find(|p| p.id == prov_id)
+                    {
+                        p.models = parsed.clone();
+                    }
+                    if this.active_provider_id.as_deref() == Some(prov_id.as_str()) {
+                        this.models = parsed;
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
+    pub(crate) fn set_preview_provider(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.preview_provider_id.as_deref() != Some(&id) {
+            self.preview_provider_id = Some(id);
+            cx.notify();
+        }
+    }
+
+    /// Whether the user can still switch providers (only before the conversation has started).
+    /// Note: ACP and Claude processes emit a `session_id` immediately on startup before any
+    /// user message is sent, so we check actual conversation turns/activity rather than `session_id`.
+    pub fn can_switch_provider(&self) -> bool {
+        !self.resumed_session
+            && self.queued.is_empty()
+            && self.held.is_empty()
+            && !self.transcript.is_busy()
+            && !self.transcript.entries().iter().any(|e| {
+                matches!(
+                    e,
+                    Entry::User { .. }
+                        | Entry::Text { .. }
+                        | Entry::Thinking { .. }
+                        | Entry::Tool(_)
+                        | Entry::TurnEnd(_)
+                )
+            })
+    }
+
+    /// Switches to `provider_id` + `model_value` before the first message is sent.
+    pub fn switch_provider(
+        &mut self,
+        provider_id: &str,
+        model_value: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_switch_provider() {
+            return;
+        }
+        let Some(entry) = self
+            .available_providers
+            .iter()
+            .find(|p| p.id == provider_id)
+            .cloned()
+        else {
+            return;
+        };
+        self.active_provider_id = Some(entry.id.clone());
+        self.preview_provider_id = Some(entry.id.clone());
+        let mut agent = entry.agent;
+        agent.model = if model_value == "default" || model_value.is_empty() {
+            None
+        } else {
+            Some(model_value.to_string())
+        };
+        self.set_agent(agent, window, cx);
+        if !entry.models.is_empty() {
+            self.models = entry.models;
+        }
+        self.model = (!model_value.is_empty()).then(|| model_value.to_string());
+        cx.emit(ChatEvent::ProviderSelected(entry.id));
+        cx.notify();
     }
 
     /// Recent projects and SSH hosts, read off the main thread.
@@ -2641,4 +2887,219 @@ fn slash_command(text: &str) -> Option<(&str, &str)> {
     let end = text.find(char::is_whitespace).unwrap_or(text.len());
     let name = &text[..end];
     (!name.is_empty() && !name.contains('/')).then(|| (name, text[end..].trim()))
+}
+
+fn parse_initialize_models(reply: &Value) -> Vec<ModelChoice> {
+    let get = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    reply
+        .get("models")
+        .and_then(Value::as_array)
+        .map(|models| {
+            models
+                .iter()
+                .map(|m| ModelChoice {
+                    value: get(m, "value"),
+                    display_name: get(m, "displayName"),
+                    description: get(m, "description"),
+                    resolved: m
+                        .get("resolvedModel")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    efforts: m
+                        .get("supportedEffortLevels")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|e| e.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                })
+                .filter(|m| !m.value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn provider_models_cache_path() -> Option<PathBuf> {
+    crate::chat_core::env::home().map(|h| h.join(".bellona").join("provider_models_cache.json"))
+}
+
+fn provider_models_cache_key(agent: &AgentOptions) -> Option<String> {
+    if !matches!(agent.kind, AgentKind::Claude | AgentKind::Acp) {
+        return None;
+    }
+    let prog = agent
+        .program
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Some(format!("{:?}:{prog}", agent.kind))
+}
+
+fn provider_models_memory_cache() -> &'static std::sync::Mutex<HashMap<String, Vec<ModelChoice>>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Vec<ModelChoice>>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let initial = provider_models_cache_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|raw| serde_json::from_str::<HashMap<String, Vec<ModelChoice>>>(&raw).ok())
+            .unwrap_or_default();
+        std::sync::Mutex::new(initial)
+    })
+}
+
+fn load_cached_provider_models(agent: &AgentOptions) -> Option<Vec<ModelChoice>> {
+    let key = provider_models_cache_key(agent)?;
+    let guard = provider_models_memory_cache().lock().ok()?;
+    guard.get(&key).filter(|m| !m.is_empty()).cloned()
+}
+
+fn save_cached_provider_models(agent: &AgentOptions, models: &[ModelChoice]) {
+    if models.is_empty() {
+        return;
+    }
+    let Some(key) = provider_models_cache_key(agent) else {
+        return;
+    };
+    let snapshot = {
+        let Ok(mut guard) = provider_models_memory_cache().lock() else {
+            return;
+        };
+        if guard.get(&key).is_some_and(|existing| existing == models) {
+            return;
+        }
+        guard.insert(key, models.to_vec());
+        guard.clone()
+    };
+    if let Some(path) = provider_models_cache_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+}
+
+pub fn default_models_for(agent: &AgentOptions) -> Vec<ModelChoice> {
+    if let Some(cached) = load_cached_provider_models(agent) {
+        return cached;
+    }
+    let efforts = vec!["low".into(), "medium".into(), "high".into()];
+    let choice = |value: &str, display_name: &str, description: &str| ModelChoice {
+        value: value.into(),
+        display_name: display_name.into(),
+        description: description.into(),
+        resolved: None,
+        efforts: efforts.clone(),
+    };
+    let prog = agent
+        .program
+        .as_ref()
+        .map(|p| p.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match agent.kind {
+        AgentKind::Claude => vec![
+            choice("default", "Default (recommended)", "Claude Code default"),
+            choice("sonnet", "Sonnet", "Balanced speed and intelligence"),
+            choice("opus", "Opus", "Most capable reasoning"),
+            choice("haiku", "Haiku", "Fastest responses"),
+        ],
+        AgentKind::Codex => {
+            let mut models = load_codex_cached_models();
+            if models.is_empty() {
+                models = vec![
+                    choice("default", "Default (recommended)", "Codex default"),
+                    choice(
+                        "gpt-5.3-codex",
+                        "GPT-5.3 Codex",
+                        "Latest agentic coding model",
+                    ),
+                    choice("gpt-5.2-codex", "GPT-5.2 Codex", "Fast coding model"),
+                    choice("o3", "o3", "Deep reasoning"),
+                ];
+            } else {
+                models.insert(
+                    0,
+                    choice("default", "Default (recommended)", "Codex CLI default"),
+                );
+            }
+            models
+        }
+        AgentKind::Acp
+            if prog.contains("gemini") || prog.contains("agy") || prog.contains("antigravity") =>
+        {
+            vec![
+                choice("default", "Default (recommended)", "Agent default"),
+                choice(
+                    "gemini-2.5-pro",
+                    "Gemini 2.5 Pro",
+                    "Best reasoning & coding",
+                ),
+                choice("gemini-2.5-flash", "Gemini 2.5 Flash", "Fast responses"),
+            ]
+        }
+        AgentKind::Acp => vec![choice("default", "Default (recommended)", "Agent default")],
+        AgentKind::CodeRabbit | AgentKind::Cli => Vec::new(),
+    }
+}
+
+/// Reads Codex's live model catalog from `~/.codex/models_cache.json` (populated by Codex CLI/App Server).
+fn load_codex_cached_models() -> Vec<ModelChoice> {
+    let Some(home) = crate::chat_core::env::home() else {
+        return Vec::new();
+    };
+    let path = home.join(".codex").join("models_cache.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(json) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(items) = json.get("models").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut indexed: Vec<(i64, ModelChoice)> = items
+        .iter()
+        .filter(|m| m.get("visibility").and_then(Value::as_str) == Some("list"))
+        .filter_map(|m| {
+            let slug = m.get("slug").and_then(Value::as_str)?.trim().to_string();
+            if slug.is_empty() {
+                return None;
+            }
+            let display_name = m
+                .get("display_name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| slug.clone());
+            let description = m
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let efforts = m
+                .get("supported_reasoning_levels")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|e| e.get("effort").and_then(Value::as_str).map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let priority = m.get("priority").and_then(Value::as_i64).unwrap_or(999);
+            Some((
+                priority,
+                ModelChoice {
+                    value: slug,
+                    display_name,
+                    description,
+                    resolved: None,
+                    efforts,
+                },
+            ))
+        })
+        .collect();
+    indexed.sort_by_key(|(prio, _)| *prio);
+    indexed.into_iter().map(|(_, m)| m).collect()
 }

@@ -52,6 +52,10 @@ struct Inner {
 #[derive(Default)]
 struct State {
     session: Option<String>,
+    default_model: Option<String>,
+    pending_model: Option<String>,
+    init_reply: Option<Result<Value, String>>,
+    init_waiters: Vec<oneshot::Sender<Result<Value, String>>>,
     /// Why the session couldn't start.
     failed: Option<String>,
     /// Messages sent before the session started.
@@ -300,9 +304,20 @@ pub(super) fn spawn(options: &AgentOptions) -> Result<(Arc<dyn Agent>, Updates)>
                 inner.receive(message);
             }
             if let Some(inner) = weak.upgrade() {
+                let stop_err = format!("{} stopped", inner.options.display_name());
                 let waiting: Vec<Callback> = inner.waiting.lock().drain().map(|(_, c)| c).collect();
                 for callback in waiting {
-                    callback(Err(format!("{} stopped", inner.options.display_name())));
+                    callback(Err(stop_err.clone()));
+                }
+                let init_waiters: Vec<_> = {
+                    let mut st = inner.state.lock();
+                    if st.init_reply.is_none() {
+                        st.init_reply = Some(Err(stop_err.clone()));
+                    }
+                    std::mem::take(&mut st.init_waiters)
+                };
+                for waiter in init_waiters {
+                    let _ = waiter.send(Err(stop_err.clone()));
                 }
                 let code = inner.child.lock().wait().ok().and_then(|s| s.code());
                 let _ = inner.tx.unbounded_send(AgentUpdate::Exited(code));
@@ -450,17 +465,40 @@ impl Inner {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let model = session
+        let mut model = session
             .pointer("/models/currentModelId")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let queued = {
+        let init_json = parse_acp_init_models(&session);
+        let (queued, init_waiters, wanted_model) = {
             let mut state = self.state.lock();
             state.session = Some(id.to_string());
             state.images = images;
-            std::mem::take(&mut state.queued)
+            state.default_model = (!model.is_empty()).then(|| model.clone());
+            state.init_reply = Some(Ok(init_json.clone()));
+            let waiters = std::mem::take(&mut state.init_waiters);
+            let wanted = state
+                .pending_model
+                .take()
+                .or_else(|| self.options.model.clone());
+            (std::mem::take(&mut state.queued), waiters, wanted)
         };
+        for waiter in init_waiters {
+            let _ = waiter.send(Ok(init_json.clone()));
+        }
+        if let Some(wanted) =
+            wanted_model.filter(|m| !m.is_empty() && m != "default" && m != &model)
+            && self
+                .call(
+                    "session/set_model",
+                    json!({ "sessionId": id, "modelId": wanted }),
+                    Duration::from_secs(15),
+                )
+                .is_ok()
+        {
+            model = wanted;
+        }
         self.send(AgentEvent::SessionStarted(Init {
             session_id: id.to_string(),
             model,
@@ -475,7 +513,15 @@ impl Inner {
     }
 
     fn fail(&self, message: String) {
-        self.state.lock().failed = Some(message.clone());
+        let waiters: Vec<_> = {
+            let mut state = self.state.lock();
+            state.failed = Some(message.clone());
+            state.init_reply = Some(Err(message.clone()));
+            std::mem::take(&mut state.init_waiters)
+        };
+        for waiter in waiters {
+            let _ = waiter.send(Err(message.clone()));
+        }
         child::notice(&self.tx, NoticeKind::Error, message);
         let _ = self.child.lock().kill();
     }
@@ -824,6 +870,121 @@ impl Inner {
     }
 }
 
+/// Extracts the ACP `session/new` model list into the `initialize` JSON format expected by `ChatView`.
+fn parse_acp_init_models(session: &Value) -> Value {
+    let current_model = session
+        .pointer("/models/currentModelId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let efforts: Vec<String> = session
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .find(|opt| {
+            opt.get("category").and_then(Value::as_str) == Some("thought_level")
+                || opt.get("id").and_then(Value::as_str) == Some("thought_level")
+        })
+        .and_then(|opt| opt.get("options"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| o.get("value").and_then(Value::as_str).map(str::to_string))
+        .collect();
+
+    let mut raw_models: Vec<(String, String, String)> = session
+        .pointer("/models/availableModels")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let id = m.get("modelId").and_then(Value::as_str)?.trim().to_string();
+            if id.is_empty() {
+                return None;
+            }
+            let name = m
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or(&id)
+                .to_string();
+            let desc = m
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            Some((id, name, desc))
+        })
+        .collect();
+
+    if raw_models.is_empty() {
+        raw_models = session
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|opt| {
+                opt.get("category").and_then(Value::as_str) == Some("model")
+                    || opt.get("id").and_then(Value::as_str) == Some("model")
+            })
+            .and_then(|opt| opt.get("options"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                let id = o.get("value").and_then(Value::as_str)?.trim().to_string();
+                if id.is_empty() {
+                    return None;
+                }
+                let name = o
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&id)
+                    .to_string();
+                let desc = o
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some((id, name, desc))
+            })
+            .collect();
+    }
+
+    if raw_models.is_empty() {
+        return json!({});
+    }
+
+    let current_name = raw_models
+        .iter()
+        .find(|(id, _, _)| id == current_model)
+        .map(|(_, name, _)| name.as_str())
+        .unwrap_or("");
+    let default_desc = if current_name.is_empty() {
+        "Agent default".to_string()
+    } else {
+        format!("{current_name} · Agent default")
+    };
+
+    let mut out = Vec::with_capacity(raw_models.len() + 1);
+    out.push(json!({
+        "value": "default",
+        "displayName": "Default (recommended)",
+        "description": default_desc,
+        "resolvedModel": (!current_model.is_empty()).then_some(current_model),
+        "supportedEffortLevels": efforts,
+    }));
+    for (id, name, desc) in raw_models {
+        out.push(json!({
+            "value": id,
+            "displayName": name,
+            "description": desc,
+            "resolvedModel": id,
+            "supportedEffortLevels": efforts,
+        }));
+    }
+    json!({ "models": out })
+}
+
 /// The host's MCP servers (`--mcp-config` JSON: `{"mcpServers": {name: {command, args,
 /// env}}}`) as ACP's list of stdio servers.
 fn mcp_servers(config: Option<&str>) -> Value {
@@ -892,6 +1053,16 @@ fn permission_response(
 }
 
 impl Agent for Acp {
+    fn initialize(&self) -> Reply {
+        let mut state = self.inner.state.lock();
+        if let Some(reply) = &state.init_reply {
+            return reply_now(reply.clone());
+        }
+        let (tx, rx) = oneshot::channel();
+        state.init_waiters.push(tx);
+        rx
+    }
+
     fn send_user(&self, text: &str, images: &[ImageData]) -> Result<()> {
         let inner = &self.inner;
         let mut prompt = Vec::new();
@@ -980,6 +1151,29 @@ impl Agent for Acp {
                 json!({ "sessionId": session, "modeId": mode }),
             ),
             None => reply_now(Err("The session hasn't started yet".into())),
+        }
+    }
+
+    fn set_model(&self, model: &str) -> Reply {
+        let mut state = self.inner.state.lock();
+        if let Some(session) = state.session.clone() {
+            let target = if model == "default" {
+                state.default_model.clone().unwrap_or_default()
+            } else {
+                model.to_string()
+            };
+            drop(state);
+            if target.is_empty() {
+                reply_now(Ok(Value::Null))
+            } else {
+                self.inner.reply(
+                    "session/set_model",
+                    json!({ "sessionId": session, "modelId": target }),
+                )
+            }
+        } else {
+            state.pending_model = Some(model.to_string());
+            reply_now(Ok(Value::Null))
         }
     }
 
@@ -1112,5 +1306,41 @@ mod tests {
             mcp_servers(Some(config)),
             json!([{"name": "bellona", "command": "/bin/bellona", "args": ["--mcp-bridge", "/s"], "env": [{"name": "A", "value": "1"}]}])
         );
+    }
+
+    #[test]
+    fn extracts_acp_available_models_and_thinking_levels() {
+        let session = json!({
+            "sessionId": "s1",
+            "models": {
+                "currentModelId": "gemini-4-neon-high",
+                "availableModels": [
+                    { "modelId": "gemini-4-neon-high", "name": "Gemini Neon (High)" },
+                    { "modelId": "claude-sonnet-5-5-high", "name": "Claude Sonnet 5.5 (High)" }
+                ]
+            },
+            "configOptions": [
+                {
+                    "id": "thought_level",
+                    "category": "thought_level",
+                    "options": [
+                        { "value": "low", "name": "Low" },
+                        { "value": "high", "name": "High" }
+                    ]
+                }
+            ]
+        });
+        let init = parse_acp_init_models(&session);
+        let models = init.get("models").and_then(Value::as_array).unwrap();
+        assert_eq!(models.len(), 3);
+        assert_eq!(models[0]["value"], "default");
+        assert_eq!(models[0]["resolvedModel"], "gemini-4-neon-high");
+        assert_eq!(
+            models[0]["description"],
+            "Gemini Neon (High) · Agent default"
+        );
+        assert_eq!(models[1]["value"], "gemini-4-neon-high");
+        assert_eq!(models[2]["value"], "claude-sonnet-5-5-high");
+        assert_eq!(models[1]["supportedEffortLevels"], json!(["low", "high"]));
     }
 }

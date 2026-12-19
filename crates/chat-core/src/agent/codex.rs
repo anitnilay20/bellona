@@ -259,6 +259,36 @@ impl TurnProtocol for CodexTurns {
     fn command(&mut self, text: &str) -> Result<(Command, Option<String>)> {
         let mut command = child::command(&self.options, "codex")?;
         command.arg("exec");
+        if let Some(model) = self
+            .options
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && *m != "default")
+        {
+            command.args(["--model", model]);
+        }
+        if let Some(effort) = self
+            .options
+            .effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            command.args(["-c", &format!("model_reasoning_effort={effort}")]);
+        }
+        match self.options.permission_mode.as_deref() {
+            Some("acceptEdits" | "auto") => {
+                command.arg("--full-auto");
+            }
+            Some("bypassPermissions" | "dontAsk") => {
+                command.arg("--dangerously-bypass-approvals-and-sandbox");
+            }
+            Some("plan") => {
+                command.args(["--sandbox", "read-only"]);
+            }
+            _ => {}
+        }
         command.args(&self.options.extra_args);
         command.arg("--json");
         let mut prompt = Some(text.to_string());
@@ -437,11 +467,14 @@ fn commands(options: &AgentOptions) -> Vec<SlashCommand> {
         description: "Review the uncommitted changes, a branch's or a commit's".into(),
         argument_hint: "[base <branch> | commit <sha> | instructions]".into(),
     }];
+    let disabled = &options.disabled_skills;
     commands.extend(
         skills::scan(&skill_dirs(options))
             .into_iter()
             .map(|s| s.command)
-            .filter(|c| c.name != "review"),
+            .filter(|c| {
+                c.name != "review" && !disabled.iter().any(|d| d.eq_ignore_ascii_case(&c.name))
+            }),
     );
     commands
 }

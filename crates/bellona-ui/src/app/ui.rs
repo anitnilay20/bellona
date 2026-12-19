@@ -4,12 +4,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleState};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Styled, Window, deferred, div, px,
+    Anchor, AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, deferred, div, px,
 };
 
 use crate::app::agents;
@@ -275,13 +278,100 @@ impl App {
             });
         });
         if let (Route::Chats, Some(chat)) = (active, new_chat) {
-            sb = sb.header_action(
-                IconButton::new("sb-new-chat", IconName::Plus, "New chat (⌘N)").on_click(
-                    move |_, window, cx| {
-                        chat.update(cx, |chat, cx| chat.new_chat(window, cx));
-                    },
-                ),
-            );
+            let usable_agents: Vec<_> = agents::project_agents(settings)
+                .into_iter()
+                .filter(|a| a.chat.is_ok())
+                .collect();
+            if usable_agents.len() > 1 {
+                let app_for_new = cx.entity().clone();
+                sb = sb.header_action(
+                    Popover::new("sb-new-chat-popover")
+                        .p(px(6.0))
+                        .anchor(Anchor::TopRight)
+                        .trigger(IconButton::new(
+                            "sb-new-chat",
+                            IconName::Plus,
+                            "New chat with agent…",
+                        ))
+                        .content(move |_, _window, cx| {
+                            let t = cx.theme();
+                            let pop_state = cx.entity().clone();
+                            v_flex()
+                                .min_w(px(210.0))
+                                .max_h(px(280.0))
+                                .overflow_y_scrollbar()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.muted_foreground)
+                                        .child("New chat with…"),
+                                )
+                                .children(usable_agents.iter().enumerate().map(|(ix, agent)| {
+                                    let id = agent.id;
+                                    let name = agent.name.clone();
+                                    let is_default = agent.default;
+                                    let app = app_for_new.clone();
+                                    let st = pop_state.clone();
+                                    ListItem::new(("new-chat-agent", ix))
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(6.0))
+                                        .rounded(radius::CONTROL)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            st.update(cx, |s, cx| s.dismiss(window, cx));
+                                            app.update(cx, |this, cx| {
+                                                this.start_new_chat_with_agent(id, window, cx);
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    h_flex()
+                                                        .items_center()
+                                                        .gap(px(8.0))
+                                                        .child(
+                                                            Icon::new(IconName::Bot)
+                                                                .size(px(13.0))
+                                                                .text_color(t.muted_foreground),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(t.foreground)
+                                                                .child(name),
+                                                        ),
+                                                )
+                                                .when(is_default, |row| {
+                                                    row.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(t.muted_foreground)
+                                                            .child("Default"),
+                                                    )
+                                                }),
+                                        )
+                                }))
+                                .into_any_element()
+                        }),
+                );
+            } else {
+                sb = sb.header_action(
+                    IconButton::new("sb-new-chat", IconName::Plus, "New chat (⌘N)").on_click(
+                        move |_, window, cx| {
+                            chat.update(cx, |chat, cx| chat.new_chat(window, cx));
+                        },
+                    ),
+                );
+            }
         }
 
         let section_label = |label: &'static str, cx: &Context<Self>| {
@@ -307,7 +397,10 @@ impl App {
                             }),
                     );
                 }
-                if let Some((rows, _)) = agent_rows.filter(|_| !settings.projects.is_empty()) {
+                if !has_agent
+                    && !settings.projects.is_empty()
+                    && let Some((rows, _)) = agent_rows
+                {
                     sb = sb.child(section_label("Agents", cx)).children(rows);
                 }
                 if let Some(rows) = conversations.filter(|rows| has_agent && !rows.is_empty()) {
@@ -411,6 +504,60 @@ impl App {
                             .on_click(|_, _, cx| {
                                 cx.update_global::<Router, _>(|r, _| {
                                     r.push(Route::Settings(SettingRoutes::Environments));
+                                });
+                            }),
+                    )
+                    .child(
+                        SidebarRow::new("sb-set-skills", IconName::Sparkles, "Skills")
+                            .active(tab == SettingRoutes::Skills)
+                            .on_click(|_, _, cx| {
+                                cx.update_global::<Router, _>(|r, _| {
+                                    r.push(Route::Settings(SettingRoutes::Skills));
+                                });
+                            }),
+                    )
+                    .child(
+                        SidebarRow::new(
+                            "sb-set-mcp-roles",
+                            IconName::ShieldCheck,
+                            "MCP & Role Bindings",
+                        )
+                        .active(tab == SettingRoutes::McpRegistry)
+                        .on_click(|_, _, cx| {
+                            cx.update_global::<Router, _>(|r, _| {
+                                r.push(Route::Settings(SettingRoutes::McpRegistry));
+                            });
+                        }),
+                    )
+                    .child({
+                        let alert_count = settings
+                            .active_project
+                            .and_then(|id| settings.projects.iter().find(|p| p.id == id))
+                            .and_then(|p| p.project_locations.first())
+                            .map(|root| {
+                                bellona_core::ProjectAutomationsFile::load(root)
+                                    .unread_failure_alerts()
+                            })
+                            .unwrap_or(0);
+                        let mut row =
+                            SidebarRow::new("sb-set-automations", IconName::Zap, "Automations")
+                                .active(tab == SettingRoutes::Automations)
+                                .on_click(|_, _, cx| {
+                                    cx.update_global::<Router, _>(|r, _| {
+                                        r.push(Route::Settings(SettingRoutes::Automations));
+                                    });
+                                });
+                        if alert_count > 0 {
+                            row = row.trailing(format!("!{alert_count}"));
+                        }
+                        row
+                    })
+                    .child(
+                        SidebarRow::new("sb-set-migration", IconName::FileText, "Config Importer")
+                            .active(tab == SettingRoutes::Migration)
+                            .on_click(|_, _, cx| {
+                                cx.update_global::<Router, _>(|r, _| {
+                                    r.push(Route::Settings(SettingRoutes::Migration));
                                 });
                             }),
                     )

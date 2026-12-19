@@ -52,6 +52,21 @@ impl ExtraCommands {
                 }
             }
         }
+        if let Some(home) = &home {
+            let global_skills = home.join(".bellona/skills");
+            if !dirs.contains(&global_skills) {
+                dirs.push(global_skills);
+            }
+        }
+        let disabled = &options.disabled_skills;
+        let skills = skills::scan(&dirs)
+            .into_iter()
+            .filter(|s| {
+                !disabled
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(&s.command.name))
+            })
+            .collect();
         Self {
             custom: options
                 .commands
@@ -59,7 +74,7 @@ impl ExtraCommands {
                 .filter(|c| !c.name.is_empty())
                 .cloned()
                 .collect(),
-            skills: skills::scan(&dirs),
+            skills,
         }
     }
 

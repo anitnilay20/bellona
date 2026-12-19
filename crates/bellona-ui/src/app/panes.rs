@@ -43,11 +43,22 @@ impl App {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<ChatView>> {
-        let configured_envs = configured_chat_environments(&cx.global::<SettingsStore>().settings);
+        let settings = &cx.global::<SettingsStore>().settings;
+        let configured_envs = configured_chat_environments(settings);
+        let disabled_skills = settings.disabled_skills.clone();
+        let active_pick = self.chat_agent_pick(cx).map(|p| p.id.to_string());
+        let providers = self.configured_chat_providers(cx);
         if let Some(chat) = &self.chat {
             let chat = chat.clone();
+            let skill_dirs = resolved_skill_dirs(
+                &cx.global::<SettingsStore>().settings,
+                self.chat_agent.as_ref(),
+                Vec::new(),
+            );
             chat.update(cx, |c, cx| {
-                c.set_configured_environments(configured_envs, cx)
+                c.set_configured_environments(configured_envs, cx);
+                c.set_extra_skills(skill_dirs, disabled_skills, cx);
+                c.set_available_providers(providers, active_pick, cx);
             });
             return Some(chat);
         }
@@ -57,7 +68,10 @@ impl App {
         self.pane_cwd = Some(cwd.clone());
         let mut options = ChatOptions::new(cwd);
         let settings = &cx.global::<SettingsStore>().settings;
+        let agent_conn = settings.agents.get(&picked.id).cloned();
         options.configured_environments = Some(configured_envs);
+        options.available_providers = providers;
+        options.active_provider_id = Some(picked.id.to_string());
         let mut chosen_env = agent.environment;
         if chosen_env == Environment::Local
             && let Some(active_id) = settings.active_environment
@@ -90,9 +104,11 @@ impl App {
         options.agent.env = agent.env;
         options.agent.extra_args = agent.extra_args;
         options.agent.commands = agent.commands;
-        options.agent.skill_dirs = agent.skill_dirs;
+        options.agent.skill_dirs =
+            resolved_skill_dirs(settings, agent_conn.as_ref(), agent.skill_dirs);
         options.agent.global_skill_dir =
             bellona_core::config_dir::config_root().map(|root| root.join("skills"));
+        options.agent.disabled_skills = settings.disabled_skills.clone();
         options.agent.remote_program = agent.remote_program;
         options.agent.environment = chosen_env;
         options.file_links = true;
@@ -102,13 +118,13 @@ impl App {
         options.project_picker = false;
         // Claude gets the app's IDE, terminal and browser tools (the socket first).
         self.sync_mcp(cx);
-        options.agent.mcp_config = self.chat_mcp_config();
-        self.chat_agent = cx
+        let disabled_mcp = cx
             .global::<SettingsStore>()
             .settings
-            .agents
-            .get(&picked.id)
-            .cloned();
+            .disabled_mcp_servers
+            .clone();
+        options.agent.mcp_config = self.chat_mcp_config_with_registry(&disabled_mcp);
+        self.chat_agent = agent_conn;
         let chat = chat_ui::panel(options, window, cx);
         cx.subscribe_in(&chat, window, |this, _, event: &ChatEvent, window, cx| {
             this.on_chat_event(event, window, cx)
@@ -127,6 +143,19 @@ impl App {
             .active_project
             .and_then(|p| self.chat_picks.get(&p).copied());
         agents::pick(agents::project_agents(settings), picked)
+    }
+
+    /// Starts a brand-new conversation with the chosen agent.
+    pub(crate) fn start_new_chat_with_agent(
+        &mut self,
+        agent: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pick_chat_agent(agent, window, cx);
+        if let Some(chat) = &self.chat {
+            chat.update(cx, |chat, cx| chat.new_chat(window, cx));
+        }
     }
 
     /// Runs another of the active project's agents in the chat (a new conversation).
@@ -178,7 +207,12 @@ impl App {
             Some(mut agent) => {
                 agent.cwd = self.active_cwd(cx);
                 // The socket moved with the project (`sync_mcp` runs first).
-                let config = self.chat_mcp_config();
+                let disabled_mcp = cx
+                    .global::<SettingsStore>()
+                    .settings
+                    .disabled_mcp_servers
+                    .clone();
+                let config = self.chat_mcp_config_with_registry(&disabled_mcp);
                 chat.update(cx, |chat, cx| {
                     chat.set_mcp_config(config);
                     chat.set_agent(agent, window, cx);
@@ -252,6 +286,28 @@ impl App {
                     tracing::warn!(project_id = %project.id, %err, "Could not load saved domains");
                     Vec::new()
                 });
+            options.all_projects = s
+                .projects
+                .iter()
+                .filter_map(|p| Some((p.name.clone(), p.project_locations.first()?.clone())))
+                .collect();
+            options.ssh_hosts = s
+                .environments
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    bellona_core::settings::EnvironmentKind::Ssh { host, user, .. } => {
+                        let h = host.trim();
+                        if h.is_empty() {
+                            None
+                        } else if user.trim().is_empty() {
+                            Some(h.to_string())
+                        } else {
+                            Some(format!("{}@{h}", user.trim()))
+                        }
+                    }
+                    _ => None,
+                })
+                .collect();
             return options;
         }
         OrchestratorPanelOptions::default()
@@ -338,6 +394,16 @@ impl App {
                 self.log_agent_output(&text, window, cx);
             }
             ChatEvent::LocalServer(url) => self.open_in_browser(url, window, cx),
+            ChatEvent::ProviderSelected(id_str) => {
+                if let Ok(id) = Uuid::parse_str(id_str) {
+                    let settings = &cx.global::<SettingsStore>().settings;
+                    if let Some(project) = settings.active_project {
+                        self.chat_picks.insert(project, id);
+                    }
+                    self.chat_agent = settings.agents.get(&id).cloned();
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -556,4 +622,108 @@ fn configured_chat_environments(
             }
         })
         .collect()
+}
+
+fn provider_key_for_agent(
+    agent: Option<&bellona_core::settings::AgentConnection>,
+) -> Option<&'static str> {
+    let agent = agent?;
+    let name = agent.name.to_lowercase();
+    let binary = match &agent.agent_type {
+        bellona_core::settings::AgentConnectionType::LocalCli { binary, .. } => {
+            binary.to_lowercase()
+        }
+        _ => String::new(),
+    };
+    if binary.contains("claude") || name.contains("claude") {
+        Some("anthropic")
+    } else if binary.contains("codex") || name.contains("codex") {
+        Some("openai")
+    } else if binary.contains("agy") || name.contains("antigravity") {
+        Some("antigravity")
+    } else if binary.contains("gemini") || name.contains("gemini") {
+        Some("gemini")
+    } else if binary.contains("acli") || name.contains("rovo") {
+        Some("rovo")
+    } else {
+        None
+    }
+}
+
+fn resolved_skill_dirs(
+    settings: &bellona_core::settings::BellonaSettings,
+    agent: Option<&bellona_core::settings::AgentConnection>,
+    mut base_dirs: Vec<String>,
+) -> Vec<String> {
+    let prov_key = provider_key_for_agent(agent);
+    if let Some(conn) = agent {
+        for dir in &conn.skill_dirs {
+            if !base_dirs.contains(dir) {
+                base_dirs.push(dir.clone());
+            }
+        }
+    }
+    if let Some(pk) = prov_key {
+        let dir = bellona_core::skills::provider_skills_dir(pk)
+            .to_string_lossy()
+            .to_string();
+        if !base_dirs.contains(&dir) {
+            base_dirs.push(dir);
+        }
+    }
+    for src in &settings.skill_sources {
+        if !src.enabled {
+            continue;
+        }
+        let matches = match &src.scope {
+            bellona_core::skills::SkillTargetScope::Global => true,
+            bellona_core::skills::SkillTargetScope::Project { project_id } => {
+                settings.active_project == Some(*project_id)
+            }
+            bellona_core::skills::SkillTargetScope::Provider { provider } => {
+                prov_key.is_some_and(|pk| pk.eq_ignore_ascii_case(provider))
+            }
+        };
+        if matches && !base_dirs.contains(&src.path) {
+            base_dirs.push(src.path.clone());
+        }
+    }
+    base_dirs
+}
+
+impl App {
+    fn configured_chat_providers(&self, cx: &gpui_kit::App) -> Vec<chat_ui::ProviderModels> {
+        let settings = &cx.global::<SettingsStore>().settings;
+        let cwd = self.active_cwd(cx);
+        let mcp_config = self.chat_mcp_config_with_registry(&settings.disabled_mcp_servers);
+        agents::project_agents(settings)
+            .into_iter()
+            .filter_map(|p| {
+                let agent = p.chat.ok()?;
+                let conn = settings.agents.get(&p.id);
+                let mut opts = chat_ui::AgentOptions::new(cwd.clone());
+                if matches!(agent.environment, Environment::Ssh { .. }) {
+                    opts.cwd = PathBuf::from("~");
+                }
+                opts.kind = agent.kind;
+                opts.name = agent.name;
+                opts.program = agent.program;
+                opts.env = agent.env;
+                opts.extra_args = agent.extra_args;
+                opts.commands = agent.commands;
+                opts.skill_dirs = resolved_skill_dirs(settings, conn, agent.skill_dirs);
+                opts.disabled_skills = settings.disabled_skills.clone();
+                opts.remote_program = agent.remote_program;
+                opts.environment = agent.environment;
+                opts.mcp_config = mcp_config.clone();
+                let models = chat_ui::default_models_for(&opts);
+                Some(chat_ui::ProviderModels {
+                    id: p.id.to_string(),
+                    name: p.name,
+                    agent: opts,
+                    models,
+                })
+            })
+            .collect()
+    }
 }

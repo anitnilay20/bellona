@@ -183,6 +183,20 @@ impl McpServer {
                             "required": ["task_id", "tests_passed", "summary"]
                         }
                     }),
+                    json!({
+                        "name": "bellona_ask_decision",
+                        "description": "Pause on ambiguity and surface a structured DecisionGate question (free-text or multiple-choice) to the user or Coordinator.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "task_id": { "type": "string" },
+                                "domain": { "type": "string" },
+                                "question": { "type": "string" },
+                                "options": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["task_id", "domain", "question"]
+                        }
+                    }),
                 ];
                 // Each crate lists its tools as `{ "tools": [...] }`.
                 tools.extend(listed(browser_core::agent::tools::list()));
@@ -309,6 +323,36 @@ impl McpServer {
                     .store
                     .set_dependency_contract_status(contract_id, status, None);
                 ok_tool_result(id, format!("Contract {contract_id} marked {status}"))
+            }
+            "bellona_ask_decision" => {
+                let task_id = args
+                    .get("task_id")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown");
+                let domain = args
+                    .get("domain")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("workspace");
+                let question = args.get("question").and_then(|v| v.as_str()).unwrap_or("");
+                let options: Vec<String> = args
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str().map(String::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                match self
+                    .engine
+                    .raise_decision_gate(task_id, domain, question, options)
+                {
+                    Ok(gate) => ok_tool_result(
+                        id,
+                        format!("DecisionGate({}) raised for {task_id}", gate.gate_id),
+                    ),
+                    Err(e) => ok_tool_result(id, format!("Failed to raise DecisionGate: {e}")),
+                }
             }
             "bellona_request_lease" => {
                 let task_id = args

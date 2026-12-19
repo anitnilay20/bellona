@@ -1,8 +1,12 @@
 pub mod agent_onboarding;
 pub mod appearance_settings;
+pub mod automations;
 pub mod chat_settings;
 pub mod environments;
+pub mod mcp_roles;
+pub mod migration;
 pub mod project_onboarding;
+pub mod skills;
 pub mod store;
 mod sub_pages;
 pub mod terminal_settings;
@@ -19,9 +23,13 @@ use gpui_kit::{AppContext, BorrowAppContext, Context, Entity, EventEmitter, Wind
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::agent_onboarding::AgentOnboarding;
 use crate::settings::appearance_settings::AppearanceSettingsPage;
+use crate::settings::automations::AutomationsSettingsPage;
 use crate::settings::chat_settings::ChatSettingsPage;
 use crate::settings::environments::EnvironmentsSettingsPage;
+use crate::settings::mcp_roles::McpRegistrySettingsPage;
+use crate::settings::migration::MigrationSettingsPage;
 use crate::settings::project_onboarding::{OnboardingCompletedEvent, OnboardingView};
+use crate::settings::skills::SkillsSettingsPage;
 use crate::settings::terminal_settings::TerminalSettingsPage;
 
 pub struct Settings {
@@ -29,6 +37,10 @@ pub struct Settings {
     pub agent_onboarding: Entity<AgentOnboarding>,
     pub project_onboarding: Entity<OnboardingView>,
     pub environments_settings: Entity<EnvironmentsSettingsPage>,
+    pub skills_settings: Entity<SkillsSettingsPage>,
+    pub mcp_registry_settings: Entity<McpRegistrySettingsPage>,
+    pub automations_settings: Entity<AutomationsSettingsPage>,
+    pub migration_settings: Entity<MigrationSettingsPage>,
     pub appearance_settings: Entity<AppearanceSettingsPage>,
     pub browser_settings: Entity<browser_ui::SettingsPage>,
     pub terminal_settings: Entity<TerminalSettingsPage>,
@@ -115,6 +127,10 @@ impl Settings {
 
         // The pages of each integration are listed in Bellona's settings sidebar.
         let environments_settings = EnvironmentsSettingsPage::new(window, cx);
+        let skills_settings = SkillsSettingsPage::new(window, cx);
+        let mcp_registry_settings = McpRegistrySettingsPage::new(window, cx);
+        let automations_settings = AutomationsSettingsPage::new(window, cx);
+        let migration_settings = MigrationSettingsPage::new(cx);
         let appearance_settings = AppearanceSettingsPage::new(cx);
         let browser_settings = browser_ui::SettingsPage::new(window, cx);
         browser_settings.update(cx, |page, cx| page.set_embedded(true, cx));
@@ -135,6 +151,10 @@ impl Settings {
             agent_onboarding,
             project_onboarding,
             environments_settings,
+            skills_settings,
+            mcp_registry_settings,
+            automations_settings,
+            migration_settings,
             appearance_settings,
             browser_settings,
             terminal_settings,
@@ -146,6 +166,25 @@ impl Settings {
     pub fn set_active(&mut self, active: SettingRoutes, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
+            match active {
+                SettingRoutes::Skills => {
+                    self.skills_settings
+                        .update(cx, |page, cx| page.refresh_skills(cx));
+                }
+                SettingRoutes::McpRegistry => {
+                    self.mcp_registry_settings
+                        .update(cx, |page, cx| page.refresh(cx));
+                }
+                SettingRoutes::Automations => {
+                    self.automations_settings
+                        .update(cx, |page, cx| page.reload(cx));
+                }
+                SettingRoutes::Migration => {
+                    self.migration_settings
+                        .update(cx, |page, cx| page.rescan(cx));
+                }
+                _ => {}
+            }
             cx.notify();
         }
     }

@@ -44,18 +44,41 @@ fn active_project_root(cx: &GpuiApp) -> Option<PathBuf> {
 }
 
 impl App {
-    /// The chat's `--mcp-config`: a `bellona` server that is this app in bridge mode
-    /// (`bellona-ui --mcp-bridge <socket>`). `None` while no socket runs.
-    pub(crate) fn chat_mcp_config(&self) -> Option<String> {
-        self.mcp_socket.as_ref()?;
-        let socket = socket_path(self.mcp_root.as_ref()?);
-        let exe = std::env::current_exe().ok()?;
-        let config = serde_json::json!({ "mcpServers": { "bellona": {
-            "type": "stdio",
-            "command": exe,
-            "args": ["--mcp-bridge", socket],
-        }}});
-        Some(config.to_string())
+    /// The chat's `--mcp-config`: Bellona's unified socket bridge (`bellona`) merged with any
+    /// enabled project/global MCP servers from `.bellona/mcp.json`, `.mcp.json`, and `~/.bellona/mcp.json` (#22).
+    pub(crate) fn chat_mcp_config_with_registry(&self, disabled_mcp: &[String]) -> Option<String> {
+        let mut servers = serde_json::Map::new();
+        if self.mcp_socket.is_some()
+            && let Some(root) = self.mcp_root.as_ref()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let socket = socket_path(root);
+            servers.insert(
+                "bellona".into(),
+                serde_json::json!({
+                    "type": "stdio",
+                    "command": exe,
+                    "args": ["--mcp-bridge", socket],
+                }),
+            );
+        }
+        for entry in bellona_core::discover_mcp_servers(self.mcp_root.as_deref(), disabled_mcp) {
+            if entry.enabled && !servers.contains_key(&entry.name) {
+                servers.insert(
+                    entry.name,
+                    serde_json::json!({
+                        "command": entry.command,
+                        "args": entry.args,
+                        "env": entry.env,
+                    }),
+                );
+            }
+        }
+        if servers.is_empty() {
+            None
+        } else {
+            Some(serde_json::json!({ "mcpServers": servers }).to_string())
+        }
     }
 
     /// Stops the socket and removes its file.

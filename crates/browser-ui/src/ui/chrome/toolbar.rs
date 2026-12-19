@@ -5,8 +5,11 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Input,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    list::ListItem,
+    popover::Popover,
+    scroll::ScrollableElement as _,
     spinner::Spinner,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -204,46 +207,135 @@ impl BrowserWindow {
                     .on_click(cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx))),
             )
             .child(
-                Button::new("menu")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Ellipsis)
-                    .dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu
-                            .menu("New Tab", Box::new(NewTab))
-                            .menu("New Window", Box::new(NewWindow))
-                            .menu("Reopen Closed Tab", Box::new(ReopenClosedTab))
-                            .menu("Find in Page…", Box::new(Find))
-                            .separator()
-                            .menu("Zoom In", Box::new(ZoomIn))
-                            .menu("Zoom Out", Box::new(ZoomOut))
-                            .menu("Actual Size", Box::new(ZoomReset))
-                            .separator()
-                            .menu("Bookmark This Page", Box::new(ToggleBookmark))
-                            .menu("Show/Hide Bookmarks Bar", Box::new(ToggleBookmarksBar))
-                            .menu("Developer Tools", Box::new(ToggleDevtools))
-                            .menu("Settings", Box::new(OpenSettings))
-                            .separator()
-                            .label("Recent History");
+                Popover::new("browser-menu-popover")
+                    .p(px(6.0))
+                    .anchor(Anchor::TopRight)
+                    .trigger(
+                        Button::new("menu")
+                            .ghost()
+                            .small()
+                            .cursor_pointer()
+                            .icon(IconName::Ellipsis),
+                    )
+                    .content(move |_, _window, cx| {
+                        let t = cx.theme();
+                        let pop_state = cx.entity().clone();
+                        let action_row = |id: &'static str,
+                                          label: &'static str,
+                                          action_fn: fn() -> Box<dyn gpui_kit::Action>| {
+                            let st = pop_state.clone();
+                            ListItem::new(id)
+                                .w_full()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(RADIUS_CONTROL))
+                                .cursor_pointer()
+                                .on_click(move |_, window, cx| {
+                                    st.update(cx, |s, cx| s.dismiss(window, cx));
+                                    window.dispatch_action(action_fn(), cx);
+                                })
+                                .child(div().text_xs().text_color(t.foreground).child(label))
+                        };
+                        let mut col = v_flex()
+                            .min_w(px(230.0))
+                            .max_h(px(420.0))
+                            .overflow_y_scrollbar()
+                            .gap(px(2.0))
+                            .child(action_row("br-new-tab", "New Tab", || Box::new(NewTab)))
+                            .child(action_row("br-new-win", "New Window", || Box::new(NewWindow)))
+                            .child(action_row("br-reopen", "Reopen Closed Tab", || Box::new(ReopenClosedTab)))
+                            .child(action_row("br-find", "Find in Page…", || Box::new(Find)))
+                            .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                            .child(action_row("br-zoom-in", "Zoom In", || Box::new(ZoomIn)))
+                            .child(action_row("br-zoom-out", "Zoom Out", || Box::new(ZoomOut)))
+                            .child(action_row("br-zoom-rst", "Actual Size", || Box::new(ZoomReset)))
+                            .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                            .child(action_row("br-bm", "Bookmark This Page", || Box::new(ToggleBookmark)))
+                            .child(action_row("br-bm-bar", "Show/Hide Bookmarks Bar", || Box::new(ToggleBookmarksBar)))
+                            .child(action_row("br-dev", "Developer Tools", || Box::new(ToggleDevtools)))
+                            .child(action_row("br-settings", "Settings", || Box::new(OpenSettings)))
+                            .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.muted_foreground)
+                                    .child("Recent History"),
+                            );
                         if history.is_empty() {
-                            menu = menu.item(PopupMenuItem::new("No history yet").disabled(true));
+                            col = col.child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .text_xs()
+                                    .text_color(t.muted_foreground)
+                                    .child("No history yet"),
+                            );
                         }
-                        for (label, url) in history.iter().cloned() {
+                        for (ix, (label, url)) in history.iter().cloned().enumerate() {
                             let browser = browser.clone();
-                            menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                browser.update(cx, |b, cx| b.navigate(&url, window, cx));
-                            }));
+                            let st = pop_state.clone();
+                            col = col.child(
+                                ListItem::new(("br-hist", ix))
+                                    .w_full()
+                                    .px(px(8.0))
+                                    .py(px(5.0))
+                                    .rounded(px(RADIUS_CONTROL))
+                                    .cursor_pointer()
+                                    .on_click(move |_, window, cx| {
+                                        st.update(cx, |s, cx| s.dismiss(window, cx));
+                                        browser.update(cx, |b, cx| b.navigate(&url, window, cx));
+                                    })
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.foreground)
+                                            .truncate()
+                                            .child(label),
+                                    ),
+                            );
                         }
                         if !recently_closed.is_empty() {
-                            menu = menu.separator().label("Recently Closed");
+                            col = col
+                                .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.muted_foreground)
+                                        .child("Recently Closed"),
+                                );
                             for (ix, label) in recently_closed.iter().cloned().enumerate() {
                                 let browser = browser.clone();
-                                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, window, cx| {
-                                    browser.update(cx, |b, cx| b.reopen_closed(Some(ix), window, cx));
-                                }));
+                                let st = pop_state.clone();
+                                col = col.child(
+                                    ListItem::new(("br-closed", ix))
+                                        .w_full()
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(RADIUS_CONTROL))
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            st.update(cx, |s, cx| s.dismiss(window, cx));
+                                            browser.update(cx, |b, cx| {
+                                                b.reopen_closed(Some(ix), window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.foreground)
+                                                .truncate()
+                                                .child(label),
+                                        ),
+                                );
                             }
                         }
-                        menu
+                        col.into_any_element()
                     }),
             )
     }

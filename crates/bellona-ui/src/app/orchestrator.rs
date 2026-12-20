@@ -1039,6 +1039,8 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
         s.coordinators.extend(coordinators);
         return;
     };
+    // Workers a quit or crashed Bellona left marked as running stop counting as running.
+    let _ = bellona_core::orphans::reap_orphaned_workers(&store);
 
     // Quests, from epics. The default epic shows only while it has workers.
     let workers = store.list_workers().unwrap_or_default();
@@ -1333,6 +1335,19 @@ pub(crate) struct CoreRuntime {
     engines: Mutex<HashMap<ProjectId, Arc<CoreEngine>>>,
     events: UnboundedSender<Vec<Event>>,
     tokio: Option<&'static tokio::runtime::Runtime>,
+    /// What workers' MCP servers offer besides Bellona's reporting tools.
+    worker_tools: Mutex<WorkerTools>,
+    /// Each project's workers' MCP socket, served from the first worker on.
+    worker_sockets: Mutex<HashMap<ProjectId, bellona_core::McpSocketHandle>>,
+}
+
+/// What the host lends workers' MCP servers.
+#[derive(Clone, Default)]
+pub(crate) struct WorkerTools {
+    /// The browser, when it's attached.
+    pub browser: Option<browser_core::agent::Dispatch>,
+    /// How to use it (the built-in browser skill), unless the user turned that off.
+    pub browser_guide: Option<String>,
 }
 
 fn now() -> UnixSecs {
@@ -1352,6 +1367,53 @@ impl CoreRuntime {
             engines: Mutex::new(HashMap::new()),
             events,
             tokio,
+            worker_tools: Mutex::new(WorkerTools::default()),
+            worker_sockets: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Lends workers' MCP servers the browser. Sockets already serving keep what they had.
+    pub fn set_worker_tools(&self, tools: WorkerTools) {
+        *self
+            .worker_tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = tools;
+    }
+
+    /// `project`'s workers' MCP socket, served the first time a worker needs it. `None`
+    /// when it can't be served: workers then run without Bellona's tools.
+    fn worker_socket(&self, project: &str, engine: &Arc<CoreEngine>) -> Option<PathBuf> {
+        let mut sockets = self
+            .worker_sockets
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(handle) = sockets.get(project) {
+            return Some(handle.socket_path.clone());
+        }
+        let tokio = self.tokio?;
+        let tools = self
+            .worker_tools
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let mut server = bellona_core::McpServer::new(engine.clone()).for_workers();
+        if let Some(browser) = tools.browser {
+            server = server.with_browser_dispatch(browser);
+            if let Some(guide) = tools.browser_guide {
+                server = server.with_instructions(guide);
+            }
+        }
+        let path = engine.repo_root.join(".bellona").join("workers.sock");
+        let _entered = tokio.enter();
+        match Arc::new(server).serve_unix_socket(&path) {
+            Ok(handle) => {
+                sockets.insert(project.into(), handle);
+                Some(path)
+            }
+            Err(err) => {
+                tracing::warn!(socket = %path.display(), %err, "Couldn't serve the workers' MCP socket");
+                None
+            }
         }
     }
 
@@ -1490,6 +1552,7 @@ impl CoreRuntime {
             .map(|c| c.scope.clone())
             .unwrap_or_default();
         let engine = self.engine(project)?;
+        let mcp = self.worker_socket(project, &engine);
         let events = self.events.clone();
         let (epic, quest, prompt) = (epic.to_string(), quest.to_string(), prompt.to_string());
         let by = Actor::new(ActorKind::Coordinator, coordinator);
@@ -1498,6 +1561,7 @@ impl CoreRuntime {
                 options,
                 store: root.join(".bellona").join("bellona.db"),
                 globs: globs.clone(),
+                mcp,
             });
             // Nothing reads the worker's own stream here: the store has it.
             let (tx, rx) = tokio::sync::mpsc::channel(1);
@@ -2609,6 +2673,68 @@ mod tests {
             ix.conflicts.get("conflict:t2").map(String::as_str),
             Some("t2")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_worker_left_by_a_quit_bellona_loads_as_stopped_without_its_ask() {
+        use bellona_core::ToolApprovalRecord;
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".bellona")).unwrap();
+        let store = StateStore::open(dir.join(".bellona").join("bellona.db")).unwrap();
+        store
+            .upsert_epic("e1", "Add a health check", "bellona/epic/e1", "running")
+            .unwrap();
+        store
+            .upsert_worker(&WorkerRecord {
+                task_id: "t1".into(),
+                epic_id: "e1".into(),
+                coordinator_id: "api".into(),
+                code: "w-t1".into(),
+                title: "worker".into(),
+                backend: "claude".into(),
+                model: "default".into(),
+                worktree_path: "/wt".into(),
+                status: "waiting_approval".into(),
+                is_conflict: false,
+                additions: 0,
+                deletions: 0,
+            })
+            .unwrap();
+        store
+            .create_tool_approval(&ToolApprovalRecord {
+                approval_id: "a1".into(),
+                task_id: "t1".into(),
+                domain: "api".into(),
+                tool_kind: "shell".into(),
+                target: "cargo test".into(),
+                status: "pending".into(),
+            })
+            .unwrap();
+        // The Bellona that ran it has quit: its pid is gone.
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let pid = gone.id();
+        gone.wait().unwrap();
+        store.set_worker_owner("t1", pid, "bellona-ui").unwrap();
+        drop(store);
+
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            ..Default::default()
+        };
+        let (s, _) = load(&[project], &[], Vec::new(), 50);
+        let api = s.coordinator("api").unwrap();
+        assert_eq!(api.workers.len(), 1);
+        assert_eq!(api.workers[0].status, WorkerStatus::Terminated);
+        assert!(!s.needs.iter().any(|n| n.kind == NeedKind::Approval));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

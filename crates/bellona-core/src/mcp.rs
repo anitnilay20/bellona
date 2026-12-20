@@ -37,6 +37,74 @@ pub struct McpServer {
     browser_dispatch: Option<browser_core::agent::Dispatch>,
     terminal_dispatch: Option<terminal_core::agent::Dispatch>,
     ide_dispatch: Option<ide_core::agent::Dispatch>,
+    instructions: Option<String>,
+    for_workers: bool,
+}
+
+/// The worker on the other end of a connection to a workers' socket, as its bridge
+/// announced it (see [`worker_hello`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WorkerScope {
+    pub task_id: String,
+    pub domain: String,
+}
+
+/// The notification a worker's bridge sends first, naming the worker.
+pub const WORKER_HELLO: &str = "bellona/worker";
+
+/// The line a worker's bridge sends before anything else.
+pub fn worker_hello(scope: &WorkerScope) -> String {
+    json!({
+        "jsonrpc": "2.0",
+        "method": WORKER_HELLO,
+        "params": { "task_id": scope.task_id, "domain": scope.domain },
+    })
+    .to_string()
+}
+
+fn read_worker_hello(line: &str) -> Option<WorkerScope> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("method")?.as_str()? != WORKER_HELLO || v.get("id").is_some() {
+        return None;
+    }
+    let p = v.get("params")?;
+    Some(WorkerScope {
+        task_id: p.get("task_id")?.as_str()?.to_string(),
+        domain: p
+            .get("domain")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+/// Bellona's own tools a worker may call; its task and area are filled in.
+const WORKER_TOOLS: &[&str] = &[
+    "bellona_heartbeat",
+    "bellona_submit_evidence",
+    "bellona_request_lease",
+    "bellona_request_dependency",
+    "bellona_ask_decision",
+];
+
+/// What a worker is told when it connects.
+fn worker_instructions(scope: Option<&WorkerScope>) -> String {
+    let who = match scope {
+        Some(s) if !s.domain.is_empty() => format!("task {} in the {} area", s.task_id, s.domain),
+        Some(s) => format!("task {}", s.task_id),
+        None => "a task".to_string(),
+    };
+    format!(
+        "You're a Bellona worker on {who}. You work in your own git worktree, and Bellona \
+reviews and merges what you change there: use your own file and shell tools for code. \
+These tools report to the user's Command Center; your task and area are filled in for you.\n\
+- bellona_heartbeat: a one-line progress update at each milestone.\n\
+- bellona_submit_evidence: once you've run the tests or checks, whether they passed and what you ran.\n\
+- bellona_request_lease: before you must change a file outside your area.\n\
+- bellona_request_dependency: when another area has to change something for you.\n\
+- bellona_ask_decision: when only the user can choose. The question goes to their Inbox; \
+end your turn saying what you're waiting for instead of guessing."
+    )
 }
 
 impl McpServer {
@@ -46,7 +114,26 @@ impl McpServer {
             browser_dispatch: None,
             terminal_dispatch: None,
             ide_dispatch: None,
+            instructions: None,
+            for_workers: false,
         }
+    }
+
+    /// Serves workers instead of the user's own agents: each connection is one worker
+    /// (named by its bridge's [`worker_hello`]) and gets only the browser and Bellona's
+    /// reporting tools. The IDE's and terminal's tools stay out: they act on the user's
+    /// checkout and terminals, outside the worker's worktree.
+    pub fn for_workers(mut self) -> Self {
+        self.for_workers = true;
+        self
+    }
+
+    /// Guidance every agent gets when it connects (MCP `instructions`), such as how to use
+    /// the browser.
+    pub fn with_instructions(mut self, instructions: impl Into<String>) -> Self {
+        let instructions = instructions.into();
+        self.instructions = (!instructions.trim().is_empty()).then_some(instructions);
+        self
     }
 
     pub fn with_browser_dispatch(mut self, dispatch: browser_core::agent::Dispatch) -> Self {
@@ -70,6 +157,11 @@ impl McpServer {
     /// Parse and process a single newline-delimited JSON-RPC 2.0 line.
     /// Returns `None` for JSON-RPC notifications (requests without an `id`).
     pub fn handle_line(&self, line: &str) -> Option<String> {
+        self.handle_line_as(line, None)
+    }
+
+    /// [`Self::handle_line`] for a connection from `worker`.
+    pub fn handle_line_as(&self, line: &str, worker: Option<&WorkerScope>) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
@@ -90,23 +182,42 @@ impl McpServer {
         // JSON-RPC notifications have no `id` and expect no response.
         req.id.as_ref()?;
 
-        let resp = self.handle_request(&req);
+        let resp = self.handle_request_as(&req, worker);
         serde_json::to_string(&resp).ok()
     }
 
     pub fn handle_request(&self, req: &JsonRpcRequest) -> JsonRpcResponse {
+        self.handle_request_as(req, None)
+    }
+
+    /// [`Self::handle_request`] for a connection from `worker`. On a workers' socket
+    /// ([`Self::for_workers`]) the tools are the worker's.
+    pub fn handle_request_as(
+        &self,
+        req: &JsonRpcRequest,
+        worker: Option<&WorkerScope>,
+    ) -> JsonRpcResponse {
+        if self.for_workers {
+            return self.handle_worker_request(req, worker);
+        }
         let id = req.id.clone().unwrap_or(Value::Null);
         match req.method.as_str() {
-            "initialize" => JsonRpcResponse {
-                jsonrpc: "2.0",
-                id,
-                result: Some(json!({
+            "initialize" => {
+                let mut result = json!({
                     "protocolVersion": "2024-11-05",
                     "serverInfo": { "name": "bellona-mcp", "version": "0.1.0" },
                     "capabilities": { "tools": {} }
-                })),
-                error: None,
-            },
+                });
+                if let Some(text) = &self.instructions {
+                    result["instructions"] = json!(text);
+                }
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(result),
+                    error: None,
+                }
+            }
             "tools/list" => {
                 let mut tools = vec![
                     json!({
@@ -223,6 +334,131 @@ impl McpServer {
                 ),
             },
         }
+    }
+
+    fn handle_worker_request(
+        &self,
+        req: &JsonRpcRequest,
+        worker: Option<&WorkerScope>,
+    ) -> JsonRpcResponse {
+        let id = req.id.clone().unwrap_or(Value::Null);
+        let ok = |result: Value| JsonRpcResponse {
+            jsonrpc: "2.0",
+            id: id.clone(),
+            result: Some(result),
+            error: None,
+        };
+        match req.method.as_str() {
+            "initialize" => {
+                let mut text = worker_instructions(worker);
+                if self.browser_dispatch.is_some()
+                    && let Some(guide) = &self.instructions
+                {
+                    text.push_str("\n\n");
+                    text.push_str(guide);
+                }
+                ok(json!({
+                    "protocolVersion": "2024-11-05",
+                    "serverInfo": { "name": "bellona-mcp", "version": "0.1.0" },
+                    "capabilities": { "tools": {} },
+                    "instructions": text,
+                }))
+            }
+            "tools/list" => {
+                // The user's own tool list, filtered.
+                let all = McpServer::new(self.engine.clone()).handle_request(req);
+                let browser = self.browser_tool_names();
+                let tools: Vec<Value> = all
+                    .result
+                    .and_then(|r| r.get("tools").cloned())
+                    .and_then(|t| t.as_array().cloned())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|mut t| {
+                        let name = t["name"].as_str()?.to_string();
+                        if WORKER_TOOLS.contains(&name.as_str()) {
+                            // Filled in from the connection: not the worker's to give.
+                            if let Some(req) = t["inputSchema"]["required"].as_array_mut() {
+                                req.retain(|r| {
+                                    !matches!(
+                                        r.as_str(),
+                                        Some("task_id" | "domain" | "source_domain")
+                                    )
+                                });
+                            }
+                            if let Some(props) = t["inputSchema"]["properties"].as_object_mut() {
+                                props.remove("task_id");
+                            }
+                            Some(t)
+                        } else if browser.contains(&name) {
+                            Some(t)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                ok(json!({ "tools": tools }))
+            }
+            "tools/call" => {
+                let name = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let browser_tool = self.browser_tool_names().iter().any(|t| t == name);
+                if !WORKER_TOOLS.contains(&name) && !browser_tool {
+                    return ok(tool_error(format!(
+                        "{name} isn't available to workers. Use your own file and shell tools \
+                         in your worktree."
+                    )));
+                }
+                let mut params = req.params.clone().unwrap_or_else(|| json!({}));
+                if WORKER_TOOLS.contains(&name) {
+                    let Some(worker) = worker else {
+                        return ok(tool_error(
+                            "This connection didn't say which worker it is. Connect through \
+                             Bellona's worker bridge.",
+                        ));
+                    };
+                    let args = &mut params["arguments"];
+                    if !args.is_object() {
+                        *args = json!({});
+                    }
+                    args["task_id"] = json!(worker.task_id);
+                    for key in ["domain", "source_domain"] {
+                        if args
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                        {
+                            args[key] = json!(worker.domain);
+                        }
+                    }
+                }
+                self.handle_tool_call(id, Some(&params))
+            }
+            "ping" => ok(json!({})),
+            other => JsonRpcResponse {
+                jsonrpc: "2.0",
+                id,
+                result: None,
+                error: Some(
+                    json!({ "code": -32601, "message": format!("Method not found: {other}") }),
+                ),
+            },
+        }
+    }
+
+    /// The browser's tools, when the browser is attached.
+    fn browser_tool_names(&self) -> Vec<String> {
+        if self.browser_dispatch.is_none() {
+            return Vec::new();
+        }
+        listed(browser_core::agent::tools::list())
+            .iter()
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect()
     }
 
     fn handle_tool_call(&self, id: Value, params: Option<&Value>) -> JsonRpcResponse {
@@ -604,8 +840,23 @@ impl Drop for McpSocketHandle {
 async fn handle_unix_client(server: Arc<McpServer>, stream: UnixStream) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
+    // On a workers' socket, the bridge names its worker first.
+    let mut worker = None;
     while let Some(line) = lines.next_line().await? {
-        if let Some(resp) = server.handle_line(&line) {
+        if server.for_workers
+            && let Some(scope) = read_worker_hello(&line)
+        {
+            worker = Some(scope);
+            continue;
+        }
+        // Tool calls can wait on the user (a browser page, an IDE edit): off the reactor.
+        let srv = server.clone();
+        let scope = worker.clone();
+        let reply = tokio::task::spawn_blocking(move || srv.handle_line_as(&line, scope.as_ref()))
+            .await
+            .ok()
+            .flatten();
+        if let Some(resp) = reply {
             writer.write_all(resp.as_bytes()).await?;
             writer.write_all(b"\n").await?;
             writer.flush().await?;
@@ -617,8 +868,23 @@ async fn handle_unix_client(server: Arc<McpServer>, stream: UnixStream) -> Resul
 /// Bridge stdin/stdout to a running Bellona MCP Unix socket so external CLI agents
 /// (`claude`, `codex`, `gemini`) can connect via standard MCP stdio transport.
 pub async fn bridge_stdio_to_unix(socket_path: &Path) -> Result<()> {
+    bridge_stdio_to_unix_as(socket_path, None).await
+}
+
+/// [`bridge_stdio_to_unix`] for a worker: names it to the workers' socket first.
+pub async fn bridge_stdio_to_unix_as(
+    socket_path: &Path,
+    worker: Option<&WorkerScope>,
+) -> Result<()> {
     let stream = UnixStream::connect(socket_path).await?;
     let (sock_read, mut sock_write) = stream.into_split();
+    if let Some(worker) = worker {
+        sock_write
+            .write_all(worker_hello(worker).as_bytes())
+            .await?;
+        sock_write.write_all(b"\n").await?;
+        sock_write.flush().await?;
+    }
 
     let mut stdin = BufReader::new(tokio::io::stdin()).lines();
     let to_sock = tokio::spawn(async move {
@@ -667,6 +933,11 @@ fn listed(list: Value) -> Vec<Value> {
         },
         _ => Vec::new(),
     }
+}
+
+/// A tool result the agent reads as an error.
+fn tool_error(text: impl Into<String>) -> Value {
+    json!({ "content": [{ "type": "text", "text": text.into() }], "isError": true })
 }
 
 fn ok_tool_result(id: Value, text: String) -> JsonRpcResponse {
@@ -768,6 +1039,124 @@ mod tests {
         // Bad arguments come back as the IDE's own message.
         let out = call(&attached, "read_file", json!({}));
         assert_eq!(out["isError"], true);
+    }
+
+    #[tokio::test]
+    async fn a_workers_socket_scopes_each_worker_to_its_own_tools() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let browser: browser_core::agent::Dispatch = Arc::new(|command| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let _ = tx.send(browser_core::agent::ToolOutput::text(format!(
+                "{command:?}"
+            )));
+            rx
+        });
+        let mcp = Arc::new(
+            McpServer::new(engine.clone())
+                .for_workers()
+                .with_browser_dispatch(browser)
+                .with_instructions("Browser guide."),
+        );
+        let sock = PathBuf::from(format!(
+            "/tmp/bln-wk-{}.sock",
+            &Uuid::new_v4().to_string()[..8]
+        ));
+        let _handle = mcp.serve_unix_socket(&sock).unwrap();
+
+        let stream = UnixStream::connect(&sock).await.unwrap();
+        let (reader, mut writer) = stream.into_split();
+        let mut lines = BufReader::new(reader).lines();
+        let mut ask = async |body: Value| {
+            writer.write_all(body.to_string().as_bytes()).await.unwrap();
+            writer.write_all(b"\n").await.unwrap();
+            writer.flush().await.unwrap();
+            if body.get("id").is_none() {
+                return Value::Null;
+            }
+            serde_json::from_str::<Value>(&lines.next_line().await.unwrap().unwrap()).unwrap()
+        };
+        // What the worker's bridge sends first.
+        let scope = WorkerScope {
+            task_id: "task-7".into(),
+            domain: "api".into(),
+        };
+        let hello: Value = serde_json::from_str(&worker_hello(&scope)).unwrap();
+        ask(hello).await;
+
+        let init = ask(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        let text = init["result"]["instructions"].as_str().unwrap();
+        assert!(text.contains("task task-7 in the api area"), "{text}");
+        assert!(text.ends_with("Browser guide."));
+
+        let list = ask(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
+        let names: Vec<&str> = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert!(names.contains(&"bellona_heartbeat") && names.contains(&"read_page"));
+        // Not the user's IDE or terminal, nor the coordinators' contract tools.
+        for gone in [
+            "edit_file",
+            "write_file",
+            "run_command",
+            "bellona_approve_contract",
+        ] {
+            assert!(!names.contains(&gone), "{gone} is listed");
+        }
+        let heartbeat = list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "bellona_heartbeat")
+            .unwrap();
+        assert_eq!(heartbeat["inputSchema"]["required"], json!(["summary"]));
+
+        // Its task is filled in, whatever it says.
+        let out = ask(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"bellona_heartbeat","arguments":{"task_id":"someone-else","summary":"tests pass"}}}))
+        .await;
+        assert!(
+            out.to_string().contains("Heartbeat recorded for task-7"),
+            "{out}"
+        );
+        let out = ask(
+            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"navigate","arguments":{"url":"localhost:3000"}}}),
+        )
+        .await;
+        assert!(out.to_string().contains("Navigate"), "{out}");
+        let out = ask(
+            json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{
+            "name":"write_file","arguments":{"path":"/x","content":""}}}),
+        )
+        .await;
+        assert_eq!(out["result"]["isError"], true);
+        assert!(out.to_string().contains("isn't available to workers"));
+    }
+
+    #[test]
+    fn initialize_carries_instructions_only_when_set() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let init = |server: &McpServer| {
+            server
+                .handle_request(&JsonRpcRequest {
+                    jsonrpc: "2.0".into(),
+                    id: Some(json!(1)),
+                    method: "initialize".into(),
+                    params: None,
+                })
+                .result
+                .unwrap()
+        };
+        assert!(
+            init(&McpServer::new(engine.clone()))
+                .get("instructions")
+                .is_none()
+        );
+        let guided = McpServer::new(engine).with_instructions("Use read_page first.");
+        assert_eq!(init(&guided)["instructions"], "Use read_page first.");
     }
 
     #[tokio::test]

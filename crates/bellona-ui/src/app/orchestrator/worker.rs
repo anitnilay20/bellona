@@ -61,6 +61,28 @@ pub(crate) struct AgentWorker {
     pub store: PathBuf,
     /// The coordinator's globs: edits inside them are in scope.
     pub globs: Vec<String>,
+    /// The project's workers' MCP socket: Bellona's tools for this worker.
+    pub mcp: Option<PathBuf>,
+}
+
+/// The `--mcp-config` that connects one worker to the workers' socket, through this
+/// app's bridge (which names the worker to it).
+pub(crate) fn worker_mcp_config(
+    exe: &std::path::Path,
+    socket: &std::path::Path,
+    task_id: &str,
+    domain: &str,
+) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            "bellona": {
+                "type": "stdio",
+                "command": exe,
+                "args": ["--mcp-bridge", socket, "--worker", task_id, "--domain", domain],
+            }
+        }
+    })
+    .to_string()
 }
 
 /// The agent's own permission mode for a worker in `mode`, or why it can't run in it.
@@ -124,6 +146,17 @@ impl WorkerBackend for AgentWorker {
             options.cwd = spec.worktree_path.clone();
             options.permission_mode =
                 agent_mode(options.kind, &name, spec.approval).map_err(anyhow::Error::msg)?;
+            // Bellona's tools: the browser and reporting back, scoped to this worker.
+            if let Some(socket) = &self.mcp
+                && let Ok(exe) = std::env::current_exe()
+            {
+                options.mcp_config = Some(worker_mcp_config(
+                    &exe,
+                    socket,
+                    &spec.task_id.to_string(),
+                    &spec.domain,
+                ));
+            }
             let gate = Arc::new(PermissionGate::open(
                 &self.store,
                 &spec.task_id.to_string(),
@@ -226,6 +259,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_worker_reaches_the_workers_socket_through_the_bridge_as_itself() {
+        let config = worker_mcp_config(
+            std::path::Path::new("/Apps/Bellona"),
+            std::path::Path::new("/p/.bellona/workers.sock"),
+            "task-7",
+            "api",
+        );
+        let v: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let bellona = &v["mcpServers"]["bellona"];
+        assert_eq!(bellona["command"], "/Apps/Bellona");
+        assert_eq!(
+            bellona["args"],
+            serde_json::json!([
+                "--mcp-bridge",
+                "/p/.bellona/workers.sock",
+                "--worker",
+                "task-7",
+                "--domain",
+                "api"
+            ])
+        );
+    }
+
+    #[test]
     fn each_kind_runs_only_where_its_mode_can_hold_it() {
         use ApprovalMode::*;
         let mode = |k, m| agent_mode(k, "Agent", m);
@@ -317,6 +374,7 @@ while True:
             },
             store: dir.join("bellona.db"),
             globs: vec!["api/**".into()],
+            mcp: None,
         };
         let run = |approval| {
             let spec = WorkerTaskSpec {

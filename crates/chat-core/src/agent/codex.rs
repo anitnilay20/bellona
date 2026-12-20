@@ -289,6 +289,11 @@ impl TurnProtocol for CodexTurns {
             }
             _ => {}
         }
+        if self.options.environment == crate::Environment::Local {
+            for (key, value) in mcp_overrides(self.options.mcp_config.as_deref()) {
+                command.args(["-c", &format!("{key}={value}")]);
+            }
+        }
         command.args(&self.options.extra_args);
         command.arg("--json");
         let mut prompt = Some(text.to_string());
@@ -460,6 +465,51 @@ pub(super) fn content_text(result: &Value) -> String {
     }
 }
 
+/// The host's MCP servers (`--mcp-config` JSON) as `codex -c` overrides: each stdio
+/// server's `command` and `args`, as TOML. A server with environment variables is left
+/// out: they'd be on the command line, where other programs can read them.
+fn mcp_overrides(config: Option<&str>) -> Vec<(String, String)> {
+    let Some(config) = config.and_then(|c| serde_json::from_str::<Value>(c).ok()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let servers = config.get("mcpServers").and_then(Value::as_object);
+    for (name, server) in servers.into_iter().flatten() {
+        let Some(command) = server.get("command").and_then(Value::as_str) else {
+            continue;
+        };
+        if server
+            .get("env")
+            .and_then(Value::as_object)
+            .is_some_and(|env| !env.is_empty())
+        {
+            continue;
+        }
+        let key = if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            format!("mcp_servers.{name}")
+        } else {
+            format!("mcp_servers.{}", Value::from(name.as_str()))
+        };
+        // JSON strings and arrays of strings are TOML too.
+        out.push((format!("{key}.command"), Value::from(command).to_string()));
+        let args: Vec<Value> = server
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.as_str().map(Value::from))
+            .collect();
+        if !args.is_empty() {
+            out.push((format!("{key}.args"), Value::Array(args).to_string()));
+        }
+    }
+    out
+}
+
 /// The commands Codex offers: `/review`, then its skills.
 fn commands(options: &AgentOptions) -> Vec<SlashCommand> {
     let mut commands = vec![SlashCommand {
@@ -526,6 +576,35 @@ mod tests {
 
     use super::super::AgentUpdate;
     use super::*;
+
+    #[test]
+    fn mcp_servers_become_codex_overrides_without_secrets() {
+        let config = r#"{"mcpServers":{
+            "bellona":{"type":"stdio","command":"/Apps/Bellona","args":["--mcp-bridge","/p/.bellona/workers.sock","--worker","t1"]},
+            "with key":{"command":"npx","args":[]},
+            "github":{"command":"gh-mcp","env":{"TOKEN":"secret"}}
+        }}"#;
+        let got = mcp_overrides(Some(config));
+        assert_eq!(
+            got,
+            vec![
+                (
+                    "mcp_servers.bellona.command".to_string(),
+                    r#""/Apps/Bellona""#.to_string()
+                ),
+                (
+                    "mcp_servers.bellona.args".to_string(),
+                    r#"["--mcp-bridge","/p/.bellona/workers.sock","--worker","t1"]"#.to_string()
+                ),
+                (
+                    r#"mcp_servers."with key".command"#.to_string(),
+                    r#""npx""#.to_string()
+                ),
+            ]
+        );
+        assert!(!format!("{got:?}").contains("secret"));
+        assert!(mcp_overrides(None).is_empty());
+    }
 
     fn run(lines: &[&str]) -> Vec<AgentEvent> {
         let (tx, mut rx) = mpsc::unbounded();

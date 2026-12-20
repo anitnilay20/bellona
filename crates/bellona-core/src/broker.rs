@@ -108,6 +108,8 @@ impl CoreEngine {
         let root = repo_root.as_ref().to_path_buf();
         let db_path = root.join(".bellona").join("bellona.db");
         let store = StateStore::open(db_path)?;
+        // Workers a quit or crashed Bellona left marked as running.
+        let _ = crate::orphans::reap_orphaned_workers(&store);
         let domains = discover_workspace_domains(&root);
         let bus = HierarchyBus::new(256);
 
@@ -482,6 +484,8 @@ impl CoreEngine {
         let branch_name = format!("bellona/{}/{}", req.domain, task_id);
 
         let backend_label = req.backend.label();
+        // This process owns the run until it ends; a sweep can tell if it dies mid-run.
+        let claim = crate::orphans::WorkerClaim::claim(&self.store, &task_id_str, &req.domain)?;
         self.store.upsert_worker(&WorkerRecord {
             task_id: task_id_str.clone(),
             epic_id: epic_id.clone(),
@@ -663,6 +667,7 @@ impl CoreEngine {
 
         self.store
             .update_worker_status(&task_id_str, db_status, is_conflict)?;
+        claim.finish();
         self.bus.publish(HierarchyEvent::WorkerStatusChanged {
             task_id,
             status: bus_status,

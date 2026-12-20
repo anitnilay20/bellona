@@ -38,8 +38,70 @@ pub fn classify(tool: &str, input: &Value, worktree: &Path) -> (&'static str, St
         "Edit" | "MultiEdit" | "Write" => ("write", path("file_path")),
         "NotebookEdit" => ("write", path("notebook_path")),
         "Bash" => ("shell", text("command").to_string()),
-        other => ("shell", format!("{other} {input}")),
+        other => match bellona_tool(other) {
+            Some(name) => classify_bellona(name, input),
+            None => ("shell", format!("{other} {input}")),
+        },
     }
+}
+
+/// The name of one of Bellona's own MCP tools: `mcp__bellona__navigate` (how Claude Code
+/// names them) or the bare name.
+fn bellona_tool(tool: &str) -> Option<&str> {
+    let name = match tool.strip_prefix("mcp__") {
+        Some(rest) => rest.strip_prefix("bellona__")?,
+        None => tool,
+    };
+    (name.starts_with("bellona_") || BROWSER_READS.contains(&name) || BROWSER_ACTS.contains(&name))
+        .then_some(name)
+}
+
+/// Browser tools that only look, or move around without acting on a page.
+const BROWSER_READS: &[&str] = &[
+    "list_tabs",
+    "read_page",
+    "get_text",
+    "wait_for",
+    "screenshot",
+    "new_tab",
+    "navigate",
+    "scroll",
+    "select_tab",
+];
+
+/// Browser tools that act on a live page, signed in as the user: these ask unless the
+/// mode allows them.
+const BROWSER_ACTS: &[&str] = &["click", "type", "press_key", "close_tab", "evaluate"];
+
+fn classify_bellona(name: &str, input: &Value) -> (&'static str, String) {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+    let short = |s: &str| {
+        let mut out: String = s.chars().take(60).collect();
+        if s.chars().count() > 60 {
+            out.push('…');
+        }
+        out
+    };
+    // Bellona's reporting tools only record things for the user.
+    if name.starts_with("bellona_") || BROWSER_READS.contains(&name) {
+        let target = match name {
+            "navigate" | "new_tab" => text("url").to_string(),
+            _ => name.to_string(),
+        };
+        return ("read", target);
+    }
+    let target = match name {
+        "click" => format!("click {}", text("ref")),
+        "type" => format!("type \"{}\" into {}", short(text("text")), text("ref")),
+        "press_key" => format!("press {}", text("key")),
+        "close_tab" => match input.get("tab_id") {
+            Some(tab) => format!("close tab {tab}"),
+            None => "close the front tab".to_string(),
+        },
+        "evaluate" => format!("run JavaScript: {}", short(text("script"))),
+        other => other.to_string(),
+    };
+    ("browser", target)
 }
 
 /// One worker's gate.
@@ -159,6 +221,29 @@ mod tests {
         );
         assert_eq!(classify("Read", &json!({"file_path": "/x"}), wt).0, "read");
         assert_eq!(classify("WebFetch", &json!({"url": "u"}), wt).0, "shell");
+        // Bellona's MCP tools: reporting and looking pass, acting on a page asks.
+        assert_eq!(
+            classify("mcp__bellona__bellona_heartbeat", &json!({}), wt).0,
+            "read"
+        );
+        assert_eq!(
+            classify(
+                "mcp__bellona__navigate",
+                &json!({"url": "http://localhost:3000"}),
+                wt
+            ),
+            ("read", "http://localhost:3000".to_string())
+        );
+        assert_eq!(
+            classify("mcp__bellona__click", &json!({"ref": "e12"}), wt),
+            ("browser", "click e12".to_string())
+        );
+        assert_eq!(
+            classify("evaluate", &json!({"script": "1"}), wt).0,
+            "browser"
+        );
+        // Another server's tool of the same name isn't Bellona's.
+        assert_eq!(classify("mcp__other__navigate", &json!({}), wt).0, "shell");
     }
 
     #[test]

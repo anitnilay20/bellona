@@ -692,6 +692,13 @@ fn resolved_skill_dirs(
             base_dirs.push(src.path.clone());
         }
     }
+    // Bellona's own skills, last: a skill of the same name the user has wins.
+    let builtin = bellona_core::skills::builtin_skills_dir()
+        .to_string_lossy()
+        .to_string();
+    if !base_dirs.contains(&builtin) {
+        base_dirs.push(builtin);
+    }
     base_dirs
 }
 
@@ -729,5 +736,20 @@ impl App {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_chat_gets_bellonas_own_skills_after_the_users() {
+        let settings = bellona_core::settings::BellonaSettings::default();
+        let dirs = resolved_skill_dirs(&settings, None, vec![".agents/skills".into()]);
+        let builtin = bellona_core::skills::builtin_skills_dir()
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(dirs, vec![".agents/skills".to_string(), builtin]);
     }
 }

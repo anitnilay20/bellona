@@ -126,6 +126,14 @@ impl App {
         }
         if let Some(dispatch) = browser_ui::agent_dispatch(cx) {
             server = server.with_browser_dispatch(dispatch);
+            // Every agent that connects learns how to use the browser, unless the user
+            // turned the built-in browser skill off.
+            let disabled = &cx.global::<SettingsStore>().settings.disabled_skills;
+            if !disabled.iter().any(|d| d.eq_ignore_ascii_case("browser")) {
+                let guide = bellona_core::skills::builtin_skill_path("browser");
+                server = server
+                    .with_instructions(bellona_core::skills::browser_mcp_instructions(&guide));
+            }
         }
         let path = socket_path(&root);
         let _entered = runtime.enter();

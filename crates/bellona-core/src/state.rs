@@ -293,6 +293,12 @@ impl StateStore {
                 blocked INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS worker_owners (
+                task_id TEXT PRIMARY KEY,
+                pid INTEGER NOT NULL,
+                program TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE IF NOT EXISTS worker_timeline (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 task_id TEXT NOT NULL,
@@ -916,6 +922,58 @@ impl StateStore {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// Records the process running a worker, while it runs.
+    pub fn set_worker_owner(&self, task_id: &str, pid: u32, program: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO worker_owners (task_id, pid, program) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET pid = excluded.pid, program = excluded.program",
+            params![task_id, pid as i64, program],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a worker's process, once its run is over.
+    pub fn clear_worker_owner(&self, task_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM worker_owners WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        Ok(())
+    }
+
+    /// Every worker that's mid-run, with the process (pid, program name) running it.
+    pub fn list_worker_owners(&self) -> Result<Vec<(String, u32, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT task_id, pid, program FROM worker_owners")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?.max(0) as u32,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Withdraws a worker's unanswered tool asks, and with `questions` its open questions
+    /// too, once nothing is left to hear the answer. Returns how many were withdrawn.
+    pub fn cancel_worker_asks(&self, task_id: &str, questions: bool) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut n = conn.execute(
+            "UPDATE tool_approvals SET status = 'cancelled' WHERE task_id = ?1 AND status = 'pending'",
+            params![task_id],
+        )?;
+        if questions {
+            n += conn.execute(
+                "UPDATE decision_gates SET status = 'cancelled' WHERE task_id = ?1 AND status = 'pending'",
+                params![task_id],
+            )?;
+        }
+        Ok(n)
     }
 
     pub fn list_pending_tool_approvals(&self) -> Result<Vec<ToolApprovalRecord>> {

@@ -150,6 +150,23 @@ impl super::App {
             tx,
             super::mcp::runtime(),
         ));
+        // Workers get the browser too, with the built-in browser skill's guide unless the
+        // user turned that skill off.
+        let browser = browser_ui::agent_dispatch(cx);
+        let guide_off = cx
+            .global::<crate::settings::SettingsStore>()
+            .settings
+            .disabled_skills
+            .iter()
+            .any(|d| d.eq_ignore_ascii_case("browser"));
+        runtime.set_worker_tools(orchestrator::WorkerTools {
+            browser_guide: (browser.is_some() && !guide_off).then(|| {
+                bellona_core::skills::browser_mcp_instructions(
+                    &bellona_core::skills::builtin_skill_path("browser"),
+                )
+            }),
+            browser,
+        });
         store::install(store.with_runtime(runtime.clone()), cx);
         self.core_runtime = Some(runtime.clone());
 

@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mcp_registry;
 pub mod migration;
 pub mod multi_project;
+pub mod orphans;
 pub mod permission;
 pub mod project_config;
 pub mod rules;
@@ -65,7 +66,10 @@ pub use ledger::{
     BudgetCheckOutcome, BudgetPolicy, NamedSpend, ProjectSpendSummary, UnitSpendSummary,
     estimate_turn_cost_usd,
 };
-pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};
+pub use mcp::{
+    JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, WorkerScope, bridge_stdio_to_unix,
+    bridge_stdio_to_unix_as,
+};
 pub use mcp_registry::{
     McpServerEntry, build_role_mcp_config_json, discover_mcp_servers, parse_mcp_json_str,
     save_mcp_server_to_file,

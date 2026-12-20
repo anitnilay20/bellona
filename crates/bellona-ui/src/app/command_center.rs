@@ -281,10 +281,11 @@ impl super::App {
             window,
             |this, view, event: &CommandCenterEvent, window, cx| match event {
                 CommandCenterEvent::OpenSettings => orchestrator_ui::open_settings_window(cx),
-                // Bellona's chat isn't per worker yet: open the project's chat.
-                CommandCenterEvent::OpenWorkerChat { .. } => {
-                    cx.update_global::<Router, _>(|r, _| r.push(Route::Chats));
-                }
+                // The worker's screen shows its chat.
+                CommandCenterEvent::OpenWorkerChat {
+                    coordinator,
+                    worker,
+                } => this.open_worker_chat(view, coordinator, worker, window, cx),
                 CommandCenterEvent::NeedsCountChanged(count) => {
                     this.needs_count = *count;
                     // The Dock badge is the open waiting-item count.
@@ -352,6 +353,48 @@ fn request_link(project: &str) -> anyhow::Result<()> {
 impl super::App {
     /// Picks a folder and links it as another workspace of this orchestrator; its
     /// projects then show up as linked (and can be onboarded from a cross-project card).
+    /// Shows a worker's chat on its screen: the normal chat, attached to the worker (its
+    /// agent's conversation, and what's typed goes to the worker), in its worktree.
+    fn open_worker_chat(
+        &mut self,
+        view: &Entity<CommandCenter>,
+        coordinator: &str,
+        worker: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(runtime) = self.core_runtime.clone() else {
+            return;
+        };
+        let Some((cwd, attach)) = runtime.worker_chat(coordinator, worker) else {
+            return;
+        };
+        let mut options = chat_ui::ChatOptions::new(cwd);
+        options.agent.kind = chat_ui::chat_core::AgentKind::Cli;
+        options.agent.name = Some(worker.to_string());
+        options.attach = Some(attach);
+        options.file_links = true;
+        options.conversations = false;
+        options.project_picker = false;
+        options.show_sidebar = false;
+        // The Command Center tells about workers itself.
+        options.notifications = false;
+        let chat = chat_ui::panel(options, window, cx);
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this, _, event: &chat_ui::ChatEvent, window, cx| {
+                if let chat_ui::ChatEvent::OpenFile { path, line } = event {
+                    this.open_in_ide(path.clone(), *line, window, cx);
+                }
+            },
+        )
+        .detach();
+        view.update(cx, |cc, cx| {
+            cc.set_worker_chat(coordinator, worker, chat.into(), cx)
+        });
+    }
+
     fn link_orchestrator(
         &mut self,
         view: &Entity<CommandCenter>,

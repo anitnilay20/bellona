@@ -9,8 +9,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use crate::broker::CoreEngine;
-use crate::hierarchy::{Domain, HierarchyEvent, WorkerStatus};
-use crate::state::DependencyContractRecord;
+use crate::hierarchy::{Domain, HierarchyEvent};
+use crate::state::{DependencyContractRecord, WorkerTimelineRecord};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -102,10 +102,16 @@ These tools report to the user's Command Center; your task and area are filled i
 - bellona_submit_evidence: once you've run the tests or checks, whether they passed and what you ran.\n\
 - bellona_request_lease: before you must change a file outside your area.\n\
 - bellona_request_dependency: when another area has to change something for you.\n\
-- bellona_ask_decision: when only the user can choose. The question goes to their Inbox; \
-end your turn saying what you're waiting for instead of guessing."
+- bellona_ask_decision: when only the user can choose, instead of guessing. The question \
+goes to their Inbox; end your turn saying what you're waiting for, and their answer comes \
+back as your next message."
     )
 }
+
+/// What a worker is told once its question is in the Inbox.
+const WORKER_ASKED: &str = "Your question is in the user's Inbox. End your turn now, saying \
+what you're waiting for. Their answer comes back as your next message, and you continue \
+from there.";
 
 impl McpServer {
     pub fn new(engine: Arc<CoreEngine>) -> Self {
@@ -435,6 +441,39 @@ impl McpServer {
                             args[key] = json!(worker.domain);
                         }
                     }
+                    // A worker's question pauses it: the answer comes back as its next message.
+                    if name == "bellona_ask_decision" {
+                        let question = args
+                            .get("question")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if question.is_empty() {
+                            return ok(tool_error("Ask something: `question` is empty."));
+                        }
+                        let options: Vec<String> = args
+                            .get("options")
+                            .and_then(Value::as_array)
+                            .map(|o| {
+                                o.iter()
+                                    .filter_map(|x| x.as_str().map(String::from))
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let domain = args["domain"].as_str().unwrap_or(&worker.domain);
+                        return match self.engine.raise_decision_gate(
+                            &worker.task_id,
+                            domain,
+                            &question,
+                            options,
+                        ) {
+                            Ok(_) => {
+                                ok(json!({ "content": [{ "type": "text", "text": WORKER_ASKED }] }))
+                            }
+                            Err(e) => ok(tool_error(format!("Bellona couldn't ask: {e}"))),
+                        };
+                    }
                 }
                 self.handle_tool_call(id, Some(&params))
             }
@@ -447,6 +486,54 @@ impl McpServer {
                     json!({ "code": -32601, "message": format!("Method not found: {other}") }),
                 ),
             },
+        }
+    }
+
+    /// Records what a worker reported: under its own quest, on its own timeline, and to
+    /// the Command Center as it happens.
+    fn worker_report(
+        &self,
+        task_id: &str,
+        kind: &str,
+        payload: Value,
+        summary: &str,
+        passed: Option<bool>,
+    ) {
+        let store = &self.engine.store;
+        let worker = store
+            .list_workers()
+            .ok()
+            .and_then(|ws| ws.into_iter().find(|w| w.task_id == task_id));
+        let epic = worker
+            .as_ref()
+            .map_or(self.engine.active_epic_id.clone(), |w| w.epic_id.clone());
+        let _ = store.record_event(
+            &epic,
+            &Uuid::new_v4().to_string(),
+            kind,
+            &payload.to_string(),
+        );
+        let Some(worker) = worker else {
+            return;
+        };
+        let _ = store.append_worker_timeline(&WorkerTimelineRecord {
+            task_id: task_id.to_string(),
+            domain: worker.coordinator_id.clone(),
+            backend: "worker".into(),
+            kind: match passed {
+                None => "progress",
+                Some(true) => "checks_passed",
+                Some(false) => "checks_failed",
+            }
+            .into(),
+            message: summary.to_string(),
+        });
+        if let Ok(task_id) = Uuid::parse_str(task_id) {
+            self.engine.bus.publish(HierarchyEvent::WorkerReported {
+                task_id,
+                summary: summary.to_string(),
+                passed,
+            });
         }
     }
 
@@ -481,11 +568,12 @@ impl McpServer {
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
                 let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                let _ = self.engine.store.record_event(
-                    &self.engine.active_epic_id,
-                    &Uuid::new_v4().to_string(),
+                self.worker_report(
+                    task_id,
                     "McpHeartbeat",
-                    &json!({ "task_id": task_id, "summary": summary }).to_string(),
+                    json!({ "task_id": task_id, "summary": summary }),
+                    summary,
+                    None,
                 );
                 ok_tool_result(id, format!("Heartbeat recorded for {task_id}"))
             }
@@ -619,25 +707,14 @@ impl McpServer {
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
                 let summary = args.get("summary").and_then(|v| v.as_str()).unwrap_or("");
-                let _ = self.engine.store.record_event(
-                    &self.engine.active_epic_id,
-                    &Uuid::new_v4().to_string(),
+                // The checks show on the worker; its run's end, not this, sets its status.
+                self.worker_report(
+                    task_id,
                     "EvidenceSubmitted",
-                    &json!({ "task_id": task_id, "passed": passed, "summary": summary })
-                        .to_string(),
+                    json!({ "task_id": task_id, "passed": passed, "summary": summary }),
+                    summary,
+                    Some(passed),
                 );
-                if let Ok(uuid) = Uuid::parse_str(task_id) {
-                    self.engine
-                        .bus
-                        .publish(HierarchyEvent::WorkerStatusChanged {
-                            task_id: uuid,
-                            status: if passed {
-                                WorkerStatus::WaitingApproval
-                            } else {
-                                WorkerStatus::ConflictDetected
-                            },
-                        });
-                }
                 ok_tool_result(
                     id,
                     format!("Evidence recorded for {task_id} (passed={passed})"),
@@ -1134,6 +1211,99 @@ mod tests {
         .await;
         assert_eq!(out["result"]["isError"], true);
         assert!(out.to_string().contains("isn't available to workers"));
+
+        // Its question waits in the Inbox, and it's told to end its turn for the answer.
+        let out = ask(json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{
+            "name":"bellona_ask_decision","arguments":{"question":"Which port?","options":["3000","8080"]}}}))
+        .await;
+        assert!(out.to_string().contains("End your turn now"), "{out}");
+        let gates = engine.store.list_open_decision_gates().unwrap();
+        assert_eq!(gates.len(), 1);
+        assert_eq!(
+            (gates[0].task_id.as_str(), gates[0].domain.as_str()),
+            ("task-7", "api")
+        );
+        assert_eq!(gates[0].options, vec!["3000", "8080"]);
+    }
+
+    #[test]
+    fn a_workers_reports_land_on_its_own_task_and_reach_the_command_center() {
+        use crate::state::WorkerRecord;
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let task = Uuid::new_v4().to_string();
+        engine
+            .store
+            .upsert_worker(&WorkerRecord {
+                task_id: task.clone(),
+                epic_id: "epic-login".into(),
+                coordinator_id: "web".into(),
+                code: "worker-1".into(),
+                title: "Login".into(),
+                backend: "fake".into(),
+                model: "default".into(),
+                worktree_path: "/wt".into(),
+                status: "running".into(),
+                is_conflict: false,
+                additions: 0,
+                deletions: 0,
+            })
+            .unwrap();
+        let mut bus = engine.bus.subscribe();
+        let server = McpServer::new(engine.clone()).for_workers();
+        let scope = WorkerScope {
+            task_id: task.clone(),
+            domain: "web".into(),
+        };
+        let call = |name: &str, arguments: Value| {
+            server.handle_request_as(
+                &JsonRpcRequest {
+                    jsonrpc: "2.0".into(),
+                    id: Some(json!(1)),
+                    method: "tools/call".into(),
+                    params: Some(json!({ "name": name, "arguments": arguments })),
+                },
+                Some(&scope),
+            )
+        };
+        call("bellona_heartbeat", json!({ "summary": "Form wired" }));
+        call(
+            "bellona_submit_evidence",
+            json!({ "tests_passed": true, "summary": "npm test: 41 passed" }),
+        );
+        call(
+            "bellona_heartbeat",
+            json!({ "summary": "Polishing errors" }),
+        );
+
+        let (progress, checks) = engine.store.latest_worker_reports(&task).unwrap();
+        assert_eq!(progress.as_deref(), Some("Polishing errors"));
+        assert_eq!(checks, Some((true, "npm test: 41 passed".into())));
+        let mut seen = Vec::new();
+        while let Ok(event) = bus.try_recv() {
+            if let HierarchyEvent::WorkerReported {
+                summary, passed, ..
+            } = event
+            {
+                seen.push((summary, passed));
+            }
+        }
+        assert_eq!(
+            seen,
+            vec![
+                ("Form wired".into(), None),
+                ("npm test: 41 passed".into(), Some(true)),
+                ("Polishing errors".into(), None),
+            ]
+        );
+        // Not a status change: the run's end decides that.
+        assert!(
+            engine
+                .store
+                .list_workers()
+                .unwrap()
+                .iter()
+                .all(|w| w.status == "running")
+        );
     }
 
     #[test]

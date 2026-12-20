@@ -29,6 +29,15 @@ pub enum Token {
     Info,
 }
 
+/// The pill for a worker's last checks.
+pub fn checks_pill(checks: &Checks) -> (&'static str, Token) {
+    if checks.passed {
+        ("Checks passed", Token::Ok)
+    } else {
+        ("Checks failed", Token::Bad)
+    }
+}
+
 /// A worker's status as the user should see it: running workers of a paused workspace,
 /// project or quest read as [`WorkerStatus::PausedByUser`].
 pub fn effective_status(s: &Snapshot, c: &Coordinator, w: &Worker) -> WorkerStatus {

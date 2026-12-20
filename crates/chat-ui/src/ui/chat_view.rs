@@ -128,6 +128,30 @@ pub struct ConfiguredEnvironment {
     pub environment: Environment,
 }
 
+/// Starts the agent of an [`AttachedAgent`] (again after a reconnect).
+pub type ConnectAgent =
+    Arc<dyn Fn() -> anyhow::Result<(Arc<dyn Agent>, agent::Updates)> + Send + Sync>;
+
+/// An agent the host runs, that the chat shows and writes to instead of starting its
+/// own (a Bellona worker): `connect` gives its updates from the start, and what the
+/// chat can offer for it. Nothing is saved as a conversation of the chat's own.
+#[derive(Clone)]
+pub struct AttachedAgent {
+    pub connect: ConnectAgent,
+    pub capabilities: Capabilities,
+    /// The message box's hint.
+    pub placeholder: String,
+}
+
+impl std::fmt::Debug for AttachedAgent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AttachedAgent")
+            .field("capabilities", &self.capabilities)
+            .field("placeholder", &self.placeholder)
+            .finish_non_exhaustive()
+    }
+}
+
 /// How to open a chat.
 #[derive(Clone, Debug)]
 pub struct ChatOptions {
@@ -161,6 +185,8 @@ pub struct ChatOptions {
     pub available_providers: Vec<ProviderModels>,
     /// The ID of the currently selected provider in `available_providers`.
     pub active_provider_id: Option<String>,
+    /// Shows an agent the host runs instead of starting one (see [`AttachedAgent`]).
+    pub attach: Option<AttachedAgent>,
 }
 
 impl ChatOptions {
@@ -180,8 +206,33 @@ impl ChatOptions {
             configured_environments: None,
             available_providers: Vec::new(),
             active_provider_id: None,
+            attach: None,
         }
     }
+}
+
+/// The text of a message the user wrote, as an attached agent reports it (not a tool
+/// result, a subagent's prompt or an echo).
+fn sent_by_user(event: &AgentEvent) -> Option<String> {
+    let AgentEvent::UserMessage {
+        blocks,
+        parent: None,
+        meta: false,
+        replay: false,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let mut texts = Vec::new();
+    for block in blocks {
+        match block {
+            crate::chat_core::agent::UserBlock::Text(t) => texts.push(t.as_str()),
+            _ => return None,
+        }
+    }
+    let text = texts.join("\n");
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// The permission modes, in ⇧Tab order. Bypass is in the menu only.
@@ -328,6 +379,8 @@ pub struct ChatView {
     /// Tool calls and replies already searched for local addresses.
     pub(crate) host_scanned: HashSet<String>,
     pub(crate) host_urls: HashSet<String>,
+    /// The host's agent this chat shows ([`ChatOptions::attach`]).
+    attached: Option<AttachedAgent>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -346,7 +399,10 @@ impl ChatView {
             TextareaState::new(window, cx)
                 .auto_grow(1, super::markdown_entry::AUTO_ROWS)
                 .submit_on_enter(true)
-                .placeholder("Ask for a fix, a feature or an explanation…  (/ for commands)")
+                .placeholder(options.attach.as_ref().map_or(
+                    "Ask for a fix, a feature or an explanation…  (/ for commands)".to_string(),
+                    |a| a.placeholder.clone(),
+                ))
         });
         let subscriptions = vec![cx.subscribe_in(
             &composer,
@@ -498,9 +554,14 @@ impl ChatView {
             host_commands: HashMap::new(),
             host_scanned: HashSet::new(),
             host_urls: HashSet::new(),
+            attached: options.attach,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         };
+        if this.attached.is_some() {
+            this.start(None, cx);
+            return this;
+        }
         this.refresh_sessions(cx);
         this.refresh_places(cx);
         this.refresh_plugins(cx);
@@ -534,7 +595,15 @@ impl ChatView {
 
     /// What the current agent can do; the chat shows only those controls.
     pub fn capabilities(&self) -> Capabilities {
-        self.template.kind.capabilities()
+        match &self.attached {
+            Some(attached) => attached.capabilities,
+            None => self.template.kind.capabilities(),
+        }
+    }
+
+    /// It shows an agent the host runs ([`ChatOptions::attach`]).
+    pub fn is_attached(&self) -> bool {
+        self.attached.is_some()
     }
 
     /// What to call the agent on screen.
@@ -677,10 +746,16 @@ impl ChatView {
         self.startup_error = None;
         self.stderr.clear();
         cx.notify();
+        let connect = self.attached.as_ref().map(|a| a.connect.clone());
         self._pump = Some(cx.spawn(async move |this, cx| {
             // Finding `claude` may run the login shell: off the main thread.
             let spawned = cx
-                .background_spawn(async move { agent::spawn(&options) })
+                .background_spawn(async move {
+                    match connect {
+                        Some(connect) => connect(),
+                        None => agent::spawn(&options),
+                    }
+                })
                 .await;
             let mut events = match spawned {
                 Ok((process, events)) => {
@@ -852,6 +927,7 @@ impl ChatView {
                         AgentEvent::TurnEnd(result) => {
                             self.turn_started = None;
                             if self.template.kind != AgentKind::Claude
+                                && self.attached.is_none()
                                 && let Some(sid) = self.session_id.clone()
                             {
                                 let reply_text = result
@@ -909,6 +985,11 @@ impl ChatView {
                         }
                         _ => {}
                     }
+                    // An attached agent's own messages from the user are the user's.
+                    if let Some(text) = self.attached.as_ref().and(sent_by_user(&event)) {
+                        self.transcript.push_user_sent(text);
+                        continue;
+                    }
                     self.transcript.apply(event);
                 }
                 AgentUpdate::Stderr(line) => {
@@ -959,6 +1040,10 @@ impl ChatView {
                     }
                 }
             }
+        }
+        // A turn the attached agent began (not from here) counts too.
+        if self.transcript.is_busy() && self.turn_started.is_none() {
+            self.start_ticker(cx);
         }
         self.sync_scroller(cx);
         self.report_to_host(cx);
@@ -1111,7 +1196,7 @@ impl ChatView {
         if self.attachments.is_empty() && self.run_app_command(&text, window, cx) {
             return;
         }
-        if self.template.kind != AgentKind::Claude {
+        if self.template.kind != AgentKind::Claude && self.attached.is_none() {
             let sid = self.session_id.get_or_insert_with(|| {
                 let ms = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)

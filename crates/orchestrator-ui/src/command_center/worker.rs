@@ -1,15 +1,23 @@
-//! The standalone window's stand-in for a worker's chat (§6F): the coordinator's workers on
-//! the left, then the pieces a host places around its own chat, from
-//! [`crate::worker_header`]. In Bellona the real chat sits where the placeholder is.
+//! A worker's screen (§6F): the coordinator's workers on the left, then its header and
+//! the host's chat for it, with its brief and what it last reported beside the chat.
+//! Without a chat from the host: its brief, what it last reported and its history from
+//! the runtime (what it wrote and reported, and what happened to it), and a composer
+//! that writes to it.
 
 use std::rc::Rc;
 
-use gpui_kit::component::{Theme, h_flex, v_flex};
+use gpui_kit::component::{Theme, h_flex, input::Input, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use orchestrator_core::model::Snapshot;
+use orchestrator_core::{
+    derive::{self, Token},
+    model::{Snapshot, UnixSecs, WorkerLine, WorkerLineKind},
+    screens, text,
+};
 
 use super::{CommandCenter, quest::missing};
-use crate::worker_header::{WorkerList, composer_note, thread_label, worker_header};
+use crate::components::{color, pill};
+use crate::worker_header::{WorkerList, thread_label, worker_header};
 
 impl CommandCenter {
     pub(super) fn worker_view(
@@ -17,17 +25,61 @@ impl CommandCenter {
         s: &Snapshot,
         coordinator: &str,
         worker: &str,
+        now: UnixSecs,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(header) = worker_header(coordinator, worker, cx) else {
             return missing("This worker is gone.", theme);
         };
-        let quest = s
+        let found = s
             .coordinator(coordinator)
-            .and_then(|c| c.workers.iter().find(|w| w.slug == worker))
+            .and_then(|c| c.workers.iter().find(|w| w.slug == worker));
+        let quest = found
             .and_then(|w| w.quest.as_deref())
             .and_then(|id| s.quest(id));
+        // What it last reported: its progress line and its checks.
+        let report = found
+            .filter(|w| w.progress.is_some() || w.checks.is_some())
+            .map(|w| {
+                v_flex()
+                    .max_w(px(560.))
+                    .gap_1p5()
+                    .p_3()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_sm()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Latest from this worker")
+                            .when_some(w.last_activity_at, |el, at| {
+                                el.child(screens::ago(at, now))
+                            }),
+                    )
+                    .when_some(w.progress.clone(), |el, progress| el.child(progress))
+                    .when_some(w.checks.as_ref(), |el, checks| {
+                        let (label, tone) = derive::checks_pill(checks);
+                        el.child(
+                            h_flex()
+                                .gap_2()
+                                .items_start()
+                                .child(pill(label, tone, theme))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(checks.summary.clone()),
+                                ),
+                        )
+                    })
+            });
         let started = quest
             .and_then(|q| q.events.iter().map(|e| e.at).min())
             .unwrap_or_default();
@@ -51,23 +103,76 @@ impl CommandCenter {
                 });
             }
         };
+        let list = v_flex()
+            .w(px(240.))
+            .h_full()
+            .flex_none()
+            .p_2()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(
+                WorkerList::new(coordinator)
+                    .selected(worker)
+                    .on_select(select),
+            );
+        if let Some(chat) = self.chat_for(coordinator, worker) {
+            // Its chat, with what it's for and its latest report beside.
+            let about = v_flex()
+                .id("worker-about")
+                .w(px(300.))
+                .h_full()
+                .flex_none()
+                .overflow_y_scroll()
+                .p_3()
+                .gap_2()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(thread_label(coordinator, started, cx))
+                .when(!brief.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .p_3()
+                            .rounded(px(12.))
+                            .bg(theme.muted)
+                            .text_sm()
+                            .child(brief.clone()),
+                    )
+                })
+                .children(report.map(|r| r.max_w_full()))
+                .when(
+                    found.is_some_and(|w| w.progress.is_none() && w.checks.is_none()),
+                    |el| {
+                        el.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("It hasn't reported progress or checks yet."),
+                        )
+                    },
+                );
+            return h_flex()
+                .size_full()
+                .child(list)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .child(header.on_ask_coordinator(ask))
+                        .child(
+                            h_flex()
+                                .flex_1()
+                                .min_h_0()
+                                .child(div().flex_1().min_w_0().h_full().child(chat))
+                                .child(about),
+                        ),
+                )
+                .into_any_element();
+        }
         h_flex()
             .size_full()
-            .child(
-                v_flex()
-                    .w(px(240.))
-                    .h_full()
-                    .flex_none()
-                    .p_2()
-                    .bg(theme.sidebar)
-                    .border_r_1()
-                    .border_color(theme.border)
-                    .child(
-                        WorkerList::new(coordinator)
-                            .selected(worker)
-                            .on_select(select),
-                    ),
-            )
+            .child(list)
             .child(
                 v_flex()
                     .flex_1()
@@ -76,8 +181,10 @@ impl CommandCenter {
                     .child(header.on_ask_coordinator(ask))
                     .child(
                         v_flex()
+                            .id("worker-thread")
                             .flex_1()
                             .min_h_0()
+                            .overflow_y_scroll()
                             .p_4()
                             .gap_2()
                             .child(thread_label(coordinator, started, cx))
@@ -90,31 +197,97 @@ impl CommandCenter {
                                     .text_sm()
                                     .child(brief),
                             )
+                            .children(report)
                             .child(
                                 div()
                                     .pt_4()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("The app's chat with this worker continues here."),
+                                    .child("History, newest first"),
+                            )
+                            .when(self.worker_history.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child("Nothing from this worker yet."),
+                                )
+                            })
+                            .children(
+                                self.worker_history
+                                    .iter()
+                                    .rev()
+                                    .map(|line| history_line(line, theme)),
                             ),
                     )
-                    .child(composer_note(cx))
+                    .when_some(self.error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .mx_3()
+                                .mb_1()
+                                .text_xs()
+                                .text_color(color(Token::Bad, theme))
+                                .child(error),
+                        )
+                    })
                     .child(
-                        div()
+                        v_flex()
                             .mx_3()
                             .mb_3()
-                            .h(px(40.))
                             .px_3()
-                            .flex()
-                            .items_center()
+                            .py_2()
+                            .gap_1()
                             .rounded(px(12.))
                             .border_1()
                             .border_color(theme.border)
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("Message {worker}…")),
+                            .child(
+                                Input::new(&self.worker_input)
+                                    .appearance(false)
+                                    .aria_label(format!("Message {worker}")),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                "A running worker gets it when its turn ends; a \
+                                         finished one picks up again in its worktree.",
+                            )),
                     ),
             )
             .into_any_element()
     }
+}
+
+/// One entry of a worker's history: when, and what it was.
+fn history_line(line: &WorkerLine, theme: &Theme) -> Div {
+    let tag = |label: &'static str, tone: Token| Some(pill(label, tone, theme));
+    let (tag, muted) = match line.kind {
+        WorkerLineKind::Output => (None, false),
+        WorkerLineKind::Progress => (tag("Progress", Token::Info), false),
+        WorkerLineKind::ChecksPassed => (tag("Checks passed", Token::Ok), false),
+        WorkerLineKind::ChecksFailed => (tag("Checks failed", Token::Bad), false),
+        WorkerLineKind::Answer => (tag("You answered", Token::Warn), false),
+        WorkerLineKind::User => (tag("You", Token::Foreground), false),
+        WorkerLineKind::Failed => (tag("Failed", Token::Bad), false),
+        WorkerLineKind::Started | WorkerLineKind::Finished | WorkerLineKind::Note => (None, true),
+    };
+    h_flex()
+        .max_w(px(720.))
+        .gap_2()
+        .items_start()
+        .text_sm()
+        .child(
+            div()
+                .w(px(44.))
+                .flex_none()
+                .pt(px(2.))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text::clock(line.at)),
+        )
+        .children(tag)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when(muted, |el| el.text_color(theme.muted_foreground))
+                .child(line.text.clone()),
+        )
 }

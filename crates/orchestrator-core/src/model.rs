@@ -266,6 +266,48 @@ pub struct Worker {
     /// Spent by this worker so far, in USD.
     #[serde(default)]
     pub spend_usd: f64,
+    /// Its latest progress line, as it reported it.
+    #[serde(default)]
+    pub progress: Option<String>,
+    /// The checks it last reported running.
+    #[serde(default)]
+    pub checks: Option<Checks>,
+}
+
+/// One entry in a worker's history, oldest first: what it printed and reported, and what
+/// happened to it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerLine {
+    pub at: UnixSecs,
+    pub kind: WorkerLineKind,
+    pub text: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerLineKind {
+    Started,
+    /// What the agent wrote.
+    Output,
+    Progress,
+    ChecksPassed,
+    ChecksFailed,
+    /// The user's answer to its question.
+    Answer,
+    /// A message the user wrote to it.
+    User,
+    Finished,
+    Failed,
+    /// Anything else Bellona noted.
+    Note,
+}
+
+/// Checks a worker ran (tests, builds, linters) and said how they went.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checks {
+    pub passed: bool,
+    /// What it ran and what happened, in its words.
+    pub summary: String,
 }
 
 /// Where a quest is. Ordered, so `stage <= Stage::Planning` means "still being routed".

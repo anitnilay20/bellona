@@ -35,7 +35,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
     derive,
-    model::{Actor, Need, NeedAnswer, PauseMode, Snapshot, UnixSecs},
+    model::{Actor, Need, NeedAnswer, PauseMode, Snapshot, UnixSecs, WorkerLine},
     notify::{Seen, ToastAction},
     runtime::PauseScope,
     screens::{CoordinatorTab, InboxFilter},
@@ -71,8 +71,9 @@ pub enum CommandCenterEvent {
     NeedsCountChanged(usize),
     /// The screen changed (the host may follow it in its title or route).
     Navigated(Screen),
-    /// Open a worker's chat. The host shows its chat with
-    /// [`crate::worker_header::worker_header`] on top; the standalone window shows a preview.
+    /// A worker's screen opened. The host may give its chat for the worker
+    /// ([`CommandCenter::set_worker_chat`]); without one, the screen shows the worker's
+    /// history and a composer.
     OpenWorkerChat { coordinator: String, worker: String },
     /// Open the project rules editor ([`crate::RulesView`]).
     OpenRules,
@@ -116,6 +117,9 @@ impl Screen {
         }
     }
 }
+
+/// How much of a worker's history its screen shows.
+const HISTORY_LINES: usize = 200;
 
 /// Builds the side chat with a coordinator (Coordinator view's right island). The host
 /// provides it; `orchestrator-ui` doesn't depend on the chat.
@@ -187,6 +191,15 @@ pub struct CommandCenter {
     coordinator_tab: CoordinatorTab,
     chat_factory: Option<ChatFactory>,
     chats: HashMap<String, AnyView>,
+    /// The open worker's history, newest last, refreshed while its screen shows.
+    worker_history: Vec<WorkerLine>,
+    /// Bumped each time a worker opens, so an older refresh loop stops.
+    history_epoch: u64,
+    /// The host's chat for a worker (coordinator, worker), shown on its screen in place
+    /// of the history and composer.
+    worker_chat: Option<(String, String, AnyView)>,
+    /// What the user writes to the open worker.
+    worker_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     #[cfg(feature = "fixtures")]
     simulate: Option<Simulation>,
@@ -229,6 +242,18 @@ impl CommandCenter {
                     this.send_reply(window, cx);
                 }
             });
+        let worker_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Message this worker… (enter sends)")
+        });
+        let worker_events = cx.subscribe_in(
+            &worker_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.send_worker_message(window, cx);
+                }
+            },
+        );
         Self {
             focus_handle: cx.focus_handle(),
             needs_focus: cx.focus_handle(),
@@ -263,7 +288,11 @@ impl CommandCenter {
             coordinator_tab: CoordinatorTab::default(),
             chat_factory: None,
             chats: HashMap::new(),
-            _subscriptions: vec![activation, enter, reply_events],
+            worker_history: Vec::new(),
+            history_epoch: 0,
+            worker_chat: None,
+            worker_input,
+            _subscriptions: vec![activation, enter, reply_events, worker_events],
             #[cfg(feature = "fixtures")]
             simulate: None,
         }
@@ -566,7 +595,8 @@ impl CommandCenter {
         self.navigate(Screen::Coordinator(id.into()), cx);
     }
 
-    /// Asks the host for a worker's chat; the standalone window shows the preview.
+    /// Opens a worker's screen (its history from the runtime, kept current while it shows)
+    /// and tells the host, which may show its own chat for it too.
     pub fn open_worker(
         &mut self,
         coordinator: impl Into<String>,
@@ -574,18 +604,84 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) {
         let (coordinator, worker) = (coordinator.into(), worker.into());
+        self.worker_chat = None;
         cx.emit(CommandCenterEvent::OpenWorkerChat {
             coordinator: coordinator.clone(),
             worker: worker.clone(),
         });
-        if self.standalone {
-            self.navigate(
-                Screen::Worker {
-                    coordinator,
-                    worker,
-                },
-                cx,
-            );
+        let screen = Screen::Worker {
+            coordinator: coordinator.clone(),
+            worker: worker.clone(),
+        };
+        self.navigate(screen.clone(), cx);
+        self.worker_history.clear();
+        self.history_epoch += 1;
+        let epoch = self.history_epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let open = this.update(cx, |this, cx| {
+                    if this.history_epoch != epoch || this.screens.last() != Some(&screen) {
+                        return false;
+                    }
+                    let history = Self::store(cx)
+                        .and_then(|s| s.runtime())
+                        .map(|r| r.worker_history(&coordinator, &worker, HISTORY_LINES))
+                        .unwrap_or_default();
+                    if history != this.worker_history {
+                        this.worker_history = history;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(open, Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
+    }
+
+    /// Shows the host's chat for a worker on its screen.
+    pub fn set_worker_chat(
+        &mut self,
+        coordinator: impl Into<String>,
+        worker: impl Into<String>,
+        chat: AnyView,
+        cx: &mut Context<Self>,
+    ) {
+        self.worker_chat = Some((coordinator.into(), worker.into(), chat));
+        cx.notify();
+    }
+
+    /// The host's chat for this worker, if it gave one.
+    pub(super) fn chat_for(&self, coordinator: &str, worker: &str) -> Option<AnyView> {
+        self.worker_chat
+            .as_ref()
+            .filter(|(c, w, _)| c == coordinator && w == worker)
+            .map(|(_, _, chat)| chat.clone())
+    }
+
+    /// Sends what's in the worker screen's composer to that worker.
+    fn send_worker_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Screen::Worker {
+            coordinator,
+            worker,
+        }) = self.screens.last().cloned()
+        else {
+            return;
+        };
+        let text = self.worker_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        if self.run(cx, |rt| rt.message_worker(&coordinator, &worker, &text)) {
+            self.worker_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            if let Some(runtime) = Self::store(cx).and_then(|s| s.runtime()) {
+                self.worker_history = runtime.worker_history(&coordinator, &worker, HISTORY_LINES);
+            }
+            self.show_toast(format!("Sent to {worker}"), cx);
         }
     }
 
@@ -1666,7 +1762,7 @@ impl Render for CommandCenter {
                 Screen::Worker {
                     coordinator,
                     worker,
-                } => self.worker_view(&s, coordinator, worker, &theme, cx),
+                } => self.worker_view(&s, coordinator, worker, now, &theme, cx),
                 Screen::Recap => {
                     let held = OrchestratorSettings::get(cx).levels.held.clone();
                     self.recap_view(&s, now, gates, &held, &theme)

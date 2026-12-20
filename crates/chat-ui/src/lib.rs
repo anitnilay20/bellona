@@ -23,8 +23,8 @@ use gpui_kit::*;
 pub use chat_core::AgentOptions;
 pub use settings::{ChatSettings, update_settings};
 pub use ui::{
-    ChatEvent, ChatOptions, ChatView, ConfiguredEnvironment, ContextUsage, ProviderModels,
-    default_models_for,
+    AttachedAgent, ChatEvent, ChatOptions, ChatView, ConfiguredEnvironment, ConnectAgent,
+    ContextUsage, ProviderModels, default_models_for,
 };
 
 #[derive(Clone, Debug)]

@@ -500,7 +500,80 @@ impl CoreEngine {
             additions: 0,
             deletions: 0,
         })?;
+        self.drive_worker(
+            task_id,
+            epic_id,
+            worktree_path,
+            branch_name,
+            claim,
+            req,
+            tx,
+            "Worker started",
+        )
+        .await
+    }
 
+    /// Runs a finished worker again on `req.prompt`, in its own worktree and under its own
+    /// task (the user wrote to it after its run ended). Its area and quest stay as they
+    /// were; `req.domain` and `req.epic_id` are ignored.
+    pub async fn continue_worker(
+        &self,
+        task_id: &str,
+        req: SpawnWorkerRequest,
+        tx: mpsc::Sender<WorkerEvent>,
+    ) -> Result<WorkerRunOutcome> {
+        let record = self
+            .store
+            .list_workers()?
+            .into_iter()
+            .find(|w| w.task_id == task_id)
+            .ok_or_else(|| anyhow::anyhow!("That worker is gone."))?;
+        if crate::orphans::is_live(task_id) {
+            anyhow::bail!("It's still running; it gets your message when its turn ends.");
+        }
+        let worktree_path = PathBuf::from(&record.worktree_path);
+        if !worktree_path.is_dir() {
+            anyhow::bail!("Its worktree is gone: it was merged or cleaned up.");
+        }
+        let uuid = Uuid::parse_str(task_id)?;
+        let claim =
+            crate::orphans::WorkerClaim::claim(&self.store, task_id, &record.coordinator_id)?;
+        self.store.update_worker_status(task_id, "running", false)?;
+        let branch_name = format!("bellona/{}/{}", record.coordinator_id, task_id);
+        let req = SpawnWorkerRequest {
+            domain: record.coordinator_id,
+            epic_id: Some(record.epic_id.clone()),
+            ..req
+        };
+        self.drive_worker(
+            uuid,
+            record.epic_id,
+            worktree_path,
+            branch_name,
+            claim,
+            req,
+            tx,
+            "Continuing with your message",
+        )
+        .await
+    }
+
+    /// Runs `req.backend` for the claimed worker `task_id` in its worktree, records what
+    /// it does, and checks what it changed against its area when it's done.
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_worker(
+        &self,
+        task_id: Uuid,
+        epic_id: String,
+        worktree_path: PathBuf,
+        branch_name: String,
+        claim: crate::orphans::WorkerClaim<'_>,
+        req: SpawnWorkerRequest,
+        tx: mpsc::Sender<WorkerEvent>,
+        started: &str,
+    ) -> Result<WorkerRunOutcome> {
+        let task_id_str = task_id.to_string();
+        let wt_mgr = WorktreeManager::new(&self.repo_root);
         self.bus.publish(HierarchyEvent::WorkerStatusChanged {
             task_id,
             status: WorkerStatus::Running,
@@ -536,9 +609,7 @@ impl CoreEngine {
                         domain: req.domain.clone(),
                         backend: format!("{backend:?}"),
                         kind: "started".into(),
-                        message: external_id
-                            .clone()
-                            .unwrap_or_else(|| "Worker started".into()),
+                        message: external_id.clone().unwrap_or_else(|| started.into()),
                     });
                     if let Some(ext) = external_id {
                         let _ = self.store.record_cloud_receipt(
@@ -961,6 +1032,119 @@ mod tests {
         git(&["add", "."]);
         git(&["commit", "-m", "initial commit"]);
         dir
+    }
+
+    use crate::backends::{BackendKind, BoxFuture};
+
+    /// A backend that records each run's task, worktree and prompt, and finishes.
+    struct Recorder(std::sync::Mutex<Vec<(Uuid, PathBuf, String)>>);
+
+    impl WorkerBackend for Recorder {
+        fn kind(&self) -> BackendKind {
+            BackendKind::LocalCli
+        }
+
+        fn label(&self) -> String {
+            "recorder".into()
+        }
+
+        fn run_task<'a>(
+            &'a self,
+            spec: WorkerTaskSpec,
+            tx: mpsc::Sender<WorkerEvent>,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((spec.task_id, spec.worktree_path, spec.prompt));
+                let _ = tx
+                    .send(WorkerEvent::Started {
+                        backend: BackendKind::LocalCli,
+                        external_id: None,
+                    })
+                    .await;
+                let _ = tx
+                    .send(WorkerEvent::Completed {
+                        summary: "done".into(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_worker_continues_in_its_own_worktree_and_task() {
+        let dir = init_temp_git_repo();
+        let engine = CoreEngine::open_workspace(&dir).unwrap();
+        let recorder = Arc::new(Recorder(Default::default()));
+        let request = |prompt: &str| SpawnWorkerRequest {
+            epic_id: Some("epic-7".into()),
+            domain: "core".into(),
+            domain_globs: vec!["crates/core/**".into()],
+            prompt: prompt.into(),
+            base_ref: "HEAD".into(),
+            command_override: None,
+            use_sandbox: false,
+            backend: recorder.clone(),
+        };
+        let (tx, rx) = mpsc::channel(8);
+        drop(rx);
+        let first = engine
+            .run_worker_in_worktree(request("Add a health check"), tx.clone())
+            .await
+            .unwrap();
+        let task = first.task_id.to_string();
+        let again = engine
+            .continue_worker(&task, request("Use port 8080"), tx.clone())
+            .await
+            .unwrap();
+        assert_eq!(again.task_id, first.task_id);
+        assert_eq!(again.worktree_path, first.worktree_path);
+        let runs = recorder.0.lock().unwrap().clone();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[1],
+            (
+                first.task_id,
+                first.worktree_path.clone(),
+                "Use port 8080".into()
+            )
+        );
+        let record = engine
+            .store
+            .list_workers()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task_id == task)
+            .unwrap();
+        assert_eq!(record.epic_id, "epic-7");
+        assert_eq!(record.title, "Add a health check");
+        assert_eq!(record.status, "waiting_approval");
+        assert!(
+            engine
+                .store
+                .list_worker_timeline(&task)
+                .unwrap()
+                .iter()
+                .any(|e| e.message == "Continuing with your message")
+        );
+
+        // Nothing to continue in once its worktree is gone, or for a worker that isn't.
+        std::fs::remove_dir_all(&first.worktree_path).unwrap();
+        let gone = engine
+            .continue_worker(&task, request("Again"), tx.clone())
+            .await
+            .unwrap_err();
+        assert!(gone.to_string().contains("worktree is gone"), "{gone}");
+        assert!(
+            engine
+                .continue_worker("no-such-task", request("Hi"), tx)
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

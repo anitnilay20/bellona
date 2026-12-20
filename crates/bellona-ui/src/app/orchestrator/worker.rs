@@ -10,12 +10,14 @@
 //! Agents that can't ask are held back by what their own settings allow: Codex runs
 //! read-only unless the mode allows edits, and a plain program runs only on full access.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use bellona_core::ApprovalMode;
 use bellona_core::backends::{BackendKind, BoxFuture, WorkerBackend, WorkerEvent, WorkerTaskSpec};
 use bellona_core::permission::{Decision, PermissionGate};
+use bellona_core::{ApprovalMode, DecisionGateRecord};
 use chat_ui::chat_core::agent::{
     self as chat_agent, AgentEvent, AgentKind, AgentUpdate, Block, Delta,
 };
@@ -111,6 +113,83 @@ pub(crate) fn agent_mode(
     }
 }
 
+/// Where a worker stands on the questions it asked, once its turn ends.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Answers {
+    /// The user hasn't answered one yet.
+    Waiting,
+    /// Nothing new to tell it: the worker is done.
+    None,
+    /// The user's answers, as the worker's next message.
+    Message(String),
+}
+
+/// The worker `task`'s questions among `gates`, and what it hasn't been `told` yet.
+pub(crate) fn answers_for(
+    gates: &[DecisionGateRecord],
+    task: &str,
+    told: &mut HashSet<String>,
+) -> Answers {
+    let mine: Vec<_> = gates.iter().filter(|g| g.task_id == task).collect();
+    if mine.iter().any(|g| g.status == "pending") {
+        return Answers::Waiting;
+    }
+    // Oldest first: the store lists the newest first.
+    let new: Vec<_> = mine
+        .into_iter()
+        .rev()
+        .filter(|g| g.status == "answered" && told.insert(g.gate_id.clone()))
+        .collect();
+    let answer = |g: &DecisionGateRecord| g.answer.clone().unwrap_or_default();
+    match new.as_slice() {
+        [] => Answers::None,
+        [g] => Answers::Message(format!(
+            "The user answered your question \"{}\": {}\n\nContinue the task with that.",
+            g.question,
+            answer(g)
+        )),
+        all => {
+            let mut message = String::from("The user answered your questions:\n");
+            for g in all {
+                message.push_str(&format!("- \"{}\": {}\n", g.question, answer(g)));
+            }
+            message.push_str("\nContinue the task with those.");
+            Answers::Message(message)
+        }
+    }
+}
+
+/// What a worker hears when its turn ends: the user's messages (which reach it even while
+/// a question waits) and its answers ([`answers_for`]).
+pub(crate) fn follow_up(
+    gates: &[DecisionGateRecord],
+    task: &str,
+    told: &mut HashSet<String>,
+    messages: &[String],
+) -> Answers {
+    let answers = answers_for(gates, task, told);
+    if messages.is_empty() {
+        return answers;
+    }
+    let wrote = format!(
+        "The user wrote to you in Bellona:\n\n{}",
+        messages.join("\n\n")
+    );
+    Answers::Message(match answers {
+        Answers::Message(answers) => format!("{wrote}\n\n{answers}"),
+        Answers::Waiting | Answers::None => {
+            format!("{wrote}\n\nContinue the task with that in mind.")
+        }
+    })
+}
+
+/// Whether the worker `task` still has a question waiting in the Inbox.
+fn asking(gate: &PermissionGate, task: &str) -> bool {
+    gate.store
+        .list_open_decision_gates()
+        .is_ok_and(|gates| gates.iter().any(|g| g.task_id == task))
+}
+
 impl WorkerBackend for AgentWorker {
     fn kind(&self) -> BackendKind {
         BackendKind::LocalCli
@@ -167,11 +246,48 @@ impl WorkerBackend for AgentWorker {
             )?);
 
             let (agent, mut updates) = chat_agent::spawn(&options)?;
+            let task = spec.task_id.to_string();
+            // Its chat shows the run as it goes.
+            super::worker_chat::began(&task, agent.clone(), &spec.prompt);
             agent.send_user(&spec.prompt, &[])?;
             let mut end = None;
             // Text streams in pieces; it goes out a line at a time.
             let mut text = Lines::default();
-            while let Some(update) = updates.next().await {
+            // After a turn, the worker waits for the user to answer what it asked, then
+            // goes on in the same session with their answers. `told` is what it has.
+            let mut told = HashSet::new();
+            let mut waiting: Option<Duration> = None;
+            loop {
+                let update = match waiting {
+                    None => updates.next().await,
+                    Some(delay) => tokio::select! {
+                        update = updates.next() => update,
+                        _ = tokio::time::sleep(delay) => {
+                            let gates = gate.store.list_all_decision_gates().unwrap_or_default();
+                            let messages =
+                                gate.store.take_worker_messages(&task).unwrap_or_default();
+                            match follow_up(&gates, &task, &mut told, &messages) {
+                                Answers::Waiting => waiting = Some(gate.poll),
+                                Answers::None => break,
+                                Answers::Message(message) => {
+                                    let note = if messages.is_empty() {
+                                        "Continuing with the user's answer."
+                                    } else {
+                                        "Continuing with the user's message."
+                                    };
+                                    let _ = tx.send(WorkerEvent::PtyLine(note.into())).await;
+                                    super::worker_chat::note(&task, note);
+                                    agent.send_user(&message, &[])?;
+                                    end = None;
+                                    waiting = None;
+                                }
+                            }
+                            continue;
+                        }
+                    },
+                };
+                let Some(update) = update else { break };
+                super::worker_chat::update(&task, &update);
                 match update {
                     AgentUpdate::Event(AgentEvent::BlockStart {
                         message_id,
@@ -216,12 +332,21 @@ impl WorkerBackend for AgentWorker {
                         });
                     }
                     AgentUpdate::Event(AgentEvent::TurnEnd(result)) => {
-                        end = Some(result);
                         text.flush();
-                        break;
+                        let failed = result.is_error;
+                        end = Some(result);
+                        if failed {
+                            break;
+                        }
+                        waiting = Some(Duration::ZERO);
                     }
                     AgentUpdate::Stderr(line) => {
                         let _ = tx.send(WorkerEvent::PtyLine(line)).await;
+                    }
+                    // Gone while it waited for an answer: it can't take it.
+                    AgentUpdate::Exited(_) if waiting.is_some() && asking(&gate, &task) => {
+                        end = None;
+                        break;
                     }
                     AgentUpdate::Exited(_) => break,
                     AgentUpdate::Event(_) => {}
@@ -235,6 +360,8 @@ impl WorkerBackend for AgentWorker {
                 let _ = tx.send(WorkerEvent::PtyLine(line)).await;
             }
             agent.kill();
+            // A question left when the run ends can't reach the worker any more.
+            let _ = gate.store.cancel_worker_asks(&task, true);
             let event = match end {
                 Some(r) if !r.is_error => WorkerEvent::Completed {
                     summary: r.result.unwrap_or_else(|| format!("{name} finished")),
@@ -248,6 +375,13 @@ impl WorkerBackend for AgentWorker {
                     error: format!("{name} exited before finishing"),
                 },
             };
+            super::worker_chat::ended(
+                &task,
+                match &event {
+                    WorkerEvent::Failed { error } => Err(error.clone()),
+                    _ => Ok(()),
+                },
+            );
             let _ = tx.send(event).await;
             Ok(())
         })
@@ -442,6 +576,230 @@ while True:
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "reject");
         let store = StateStore::open(dir.join("bellona.db")).unwrap();
         assert!(store.list_pending_tool_approvals().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn gate(
+        id: &str,
+        task: &str,
+        question: &str,
+        status: &str,
+        answer: Option<&str>,
+    ) -> DecisionGateRecord {
+        DecisionGateRecord {
+            gate_id: id.into(),
+            task_id: task.into(),
+            domain: "api".into(),
+            question: question.into(),
+            options: Vec::new(),
+            answer: answer.map(String::from),
+            answered_by: answer.map(|_| "user".into()),
+            status: status.into(),
+        }
+    }
+
+    #[test]
+    fn a_worker_hears_each_answer_once_after_all_its_questions_are_answered() {
+        let mut told = HashSet::new();
+        // Newest first, as the store lists them.
+        let mut gates = vec![
+            gate("g2", "t1", "Which port?", "pending", None),
+            gate("g1", "t1", "Keep the old API?", "answered", Some("No")),
+            gate("g0", "t2", "Someone else's", "pending", None),
+        ];
+        assert_eq!(answers_for(&gates, "t1", &mut told), Answers::Waiting);
+        gates[0] = gate("g2", "t1", "Which port?", "answered", Some("8080"));
+        let Answers::Message(message) = answers_for(&gates, "t1", &mut told) else {
+            panic!("expected the answers");
+        };
+        let old = message.find("Keep the old API?").unwrap();
+        assert!(
+            old < message.find("\"Which port?\": 8080").unwrap(),
+            "{message}"
+        );
+        assert_eq!(answers_for(&gates, "t1", &mut told), Answers::None);
+        // A withdrawn question has nothing to tell.
+        let gates = vec![gate("g3", "t3", "Ship it?", "cancelled", None)];
+        assert_eq!(answers_for(&gates, "t3", &mut told), Answers::None);
+        let gates = vec![gate("g4", "t4", "Ship it?", "answered", Some("Yes"))];
+        assert_eq!(
+            answers_for(&gates, "t4", &mut told),
+            Answers::Message(
+                "The user answered your question \"Ship it?\": Yes\n\nContinue the task with that."
+                    .into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_workers_messages_reach_it_even_while_a_question_waits() {
+        let mut told = HashSet::new();
+        let waiting = vec![gate("g1", "t1", "Which port?", "pending", None)];
+        let message = |m: Answers| match m {
+            Answers::Message(m) => m,
+            other => panic!("{other:?}"),
+        };
+        let wrote = message(follow_up(
+            &waiting,
+            "t1",
+            &mut told,
+            &["Keep it small".into()],
+        ));
+        assert_eq!(
+            wrote,
+            "The user wrote to you in Bellona:\n\nKeep it small\n\nContinue the task with that in mind."
+        );
+        // Answered too: both, the message first.
+        let answered = vec![gate("g1", "t1", "Which port?", "answered", Some("8080"))];
+        let both = message(follow_up(&answered, "t1", &mut told, &["Thanks".into()]));
+        assert!(both.starts_with("The user wrote to you in Bellona:\n\nThanks\n\n"));
+        assert!(both.contains("\"Which port?\": 8080"), "{both}");
+        // No messages: just the answers, as before.
+        assert_eq!(follow_up(&answered, "t1", &mut told, &[]), Answers::None);
+    }
+
+    /// An ACP agent whose first turn ends waiting on a question, and whose next message
+    /// (the answer) it writes to `log`.
+    const ASKING_ACP: &str = r#"
+import json, sys
+log = sys.argv[1]
+turns = 0
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        turns += 1
+        if turns > 1:
+            open(log, "w").write(m["params"]["prompt"][0]["text"])
+        text = "Waiting on the port" if turns == 1 else "Done"
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+    elif "id" in m:
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+"#;
+
+    #[test]
+    fn a_worker_waits_for_the_inbox_answer_and_continues_in_the_same_session() {
+        use bellona_core::StateStore;
+        use std::time::Duration;
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: no python3 for the fake ACP agent");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bellona-ask-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("asking_acp.py");
+        std::fs::write(&script, ASKING_ACP).unwrap();
+        let log = dir.join("answer.txt");
+        let db = dir.join("bellona.db");
+        let worker = AgentWorker {
+            options: AgentOptions {
+                kind: AgentKind::Acp,
+                name: Some("Fake ACP".into()),
+                program: Some("python3".into()),
+                extra_args: vec![script.display().to_string(), log.display().to_string()],
+                ..AgentOptions::default()
+            },
+            store: db.clone(),
+            globs: vec!["api/**".into()],
+            mcp: None,
+        };
+        let run = |task: uuid::Uuid| {
+            let spec = WorkerTaskSpec {
+                task_id: task,
+                epic_id: "e1".into(),
+                domain: "api".into(),
+                worktree_path: dir.clone(),
+                prompt: "Serve the API".into(),
+                command_override: None,
+                use_sandbox: false,
+                approval: ApprovalMode::FullAccess,
+            };
+            tokio::runtime::Runtime::new().unwrap().block_on(async {
+                let (tx, mut rx) = mpsc::channel(64);
+                let task = worker.run_task(spec, tx);
+                let collect = async {
+                    let mut events = Vec::new();
+                    while let Some(e) = rx.recv().await {
+                        events.push(e);
+                    }
+                    events
+                };
+                let (result, events) = tokio::join!(task, collect);
+                result.unwrap();
+                events
+            })
+        };
+        let store = StateStore::open(&db).unwrap();
+        let ask = |task: uuid::Uuid, id: &str| {
+            store
+                .upsert_decision_gate(&gate(id, &task.to_string(), "Which port?", "pending", None))
+                .unwrap();
+        };
+
+        // Answered in the Inbox: the worker's next message carries it.
+        let task = uuid::Uuid::new_v4();
+        ask(task, "g1");
+        let inbox = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                StateStore::open(&db)
+                    .unwrap()
+                    .answer_decision_gate("g1", "8080", "user")
+                    .unwrap();
+            })
+        };
+        let events = run(task);
+        inbox.join().unwrap();
+        let told = std::fs::read_to_string(&log).unwrap();
+        assert!(told.contains("\"Which port?\": 8080"), "{told}");
+        let lines: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                WorkerEvent::PtyLine(l) => Some(l.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Waiting on the port",
+                "Continuing with the user's answer.",
+                "Done"
+            ]
+        );
+        assert!(matches!(events.last(), Some(WorkerEvent::Completed { .. })));
+
+        // Withdrawn instead: the worker finishes without another turn.
+        std::fs::remove_file(&log).unwrap();
+        let task = uuid::Uuid::new_v4();
+        ask(task, "g2");
+        let withdraw = {
+            let db = db.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                StateStore::open(&db)
+                    .unwrap()
+                    .cancel_worker_asks(&task.to_string(), true)
+                    .unwrap();
+            })
+        };
+        let events = run(task);
+        withdraw.join().unwrap();
+        assert!(!log.exists());
+        assert!(matches!(events.last(), Some(WorkerEvent::Completed { .. })));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -166,7 +166,21 @@ impl RenderOnce for WorkerHeader {
             .border_color(theme.border)
             .text_sm()
             .child(div().flex_1().min_w_0().child(header))
-            .when_some(self.worktree, |el, wt| el.child(mono_chip(wt, &theme)))
+            // Worktrees live deep in the project: show from the worktrees folder on, and let
+            // the rest of the header keep its room.
+            .when_some(self.worktree, |el, wt| {
+                let short = wt
+                    .split_once("/worktrees/")
+                    .map_or(wt.as_str(), |(_, rest)| rest)
+                    .to_string();
+                el.child(
+                    mono_chip(short, &theme)
+                        .flex_shrink(1.)
+                        .min_w_0()
+                        .max_w(px(280.))
+                        .truncate(),
+                )
+            })
             .child(
                 h_flex()
                     .flex_none()

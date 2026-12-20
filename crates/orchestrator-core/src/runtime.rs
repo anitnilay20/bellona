@@ -36,6 +36,17 @@ pub trait Runtime: Send + Sync {
         let _ = (project, rule);
         anyhow::bail!("This runtime can't remove rules yet.")
     }
+    /// Writes to a worker. A running one gets it when its turn ends; a finished one runs
+    /// again in its worktree to pick it up.
+    fn message_worker(&self, coordinator: &str, worker: &str, text: &str) -> anyhow::Result<()> {
+        let _ = (coordinator, worker, text);
+        anyhow::bail!("This runtime can't message workers.")
+    }
+    /// A worker's history, oldest first: the newest `limit` entries.
+    fn worker_history(&self, coordinator: &str, worker: &str, limit: usize) -> Vec<WorkerLine> {
+        let _ = (coordinator, worker, limit);
+        Vec::new()
+    }
     /// Replaces a project's policy (approval, budgets, limits, accounts).
     fn set_policy(&self, policy: ProjectPolicy) -> anyhow::Result<()> {
         let _ = policy;
@@ -107,6 +118,14 @@ pub enum Event {
         coordinator: CoordinatorId,
         worker: String,
         status: WorkerStatus,
+    },
+    /// A worker reported progress or checks; either one left out stays as it was.
+    WorkerReported {
+        coordinator: CoordinatorId,
+        worker: String,
+        progress: Option<String>,
+        checks: Option<Checks>,
+        at: UnixSecs,
     },
     /// Adds or replaces a quest (matched by id).
     QuestUpdated(Box<Quest>),
@@ -199,6 +218,28 @@ impl Snapshot {
                     .and_then(|c| c.workers.iter_mut().find(|w| w.slug == worker))
                 {
                     w.status = status;
+                }
+            }
+            Event::WorkerReported {
+                coordinator,
+                worker,
+                progress,
+                checks,
+                at,
+            } => {
+                if let Some(w) = self
+                    .coordinators
+                    .iter_mut()
+                    .find(|c| c.id == coordinator)
+                    .and_then(|c| c.workers.iter_mut().find(|w| w.slug == worker))
+                {
+                    if progress.is_some() {
+                        w.progress = progress;
+                    }
+                    if checks.is_some() {
+                        w.checks = checks;
+                    }
+                    w.last_activity_at = Some(at);
                 }
             }
             Event::QuestUpdated(quest) => upsert(&mut self.quests, *quest, |a, b| a.id == b.id),

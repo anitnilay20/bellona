@@ -118,6 +118,9 @@ pub struct WorkerTimelineRecord {
     pub message: String,
 }
 
+/// A worker's latest progress line and latest checks (passed, what it ran).
+pub type WorkerReports = (Option<String>, Option<(bool, String)>);
+
 pub struct StateStore {
     conn: Mutex<Connection>,
 }
@@ -306,6 +309,13 @@ impl StateStore {
                 backend TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 message TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS worker_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                delivered INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );",
         )?;
@@ -1068,6 +1078,99 @@ impl StateStore {
         Ok(())
     }
 
+    /// A worker's latest progress line, and its latest checks (whether they passed, and
+    /// what it ran), from what it reported through Bellona's tools.
+    pub fn latest_worker_reports(&self, task_id: &str) -> Result<WorkerReports> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT kind, message FROM worker_timeline
+             WHERE task_id = ?1 AND kind IN ('progress', 'checks_passed', 'checks_failed')
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let (mut progress, mut checks) = (None, None);
+        for row in rows {
+            let (kind, message) = row?;
+            match kind.as_str() {
+                "progress" if progress.is_none() => progress = Some(message),
+                "checks_passed" if checks.is_none() => checks = Some((true, message)),
+                "checks_failed" if checks.is_none() => checks = Some((false, message)),
+                _ => {}
+            }
+            if progress.is_some() && checks.is_some() {
+                break;
+            }
+        }
+        Ok((progress, checks))
+    }
+
+    /// Keeps the user's message for the worker `task_id` until it can take it.
+    pub fn queue_worker_message(&self, task_id: &str, text: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO worker_messages (task_id, text) VALUES (?1, ?2)",
+            params![task_id, text],
+        )?;
+        Ok(())
+    }
+
+    /// The user's messages for `task_id` it hasn't had yet, oldest first, marked as
+    /// delivered.
+    pub fn take_worker_messages(&self, task_id: &str) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT id, text FROM worker_messages
+                 WHERE task_id = ?1 AND delivered = 0 ORDER BY id",
+            )?;
+            stmt.query_map(params![task_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, _) in &rows {
+            tx.execute(
+                "UPDATE worker_messages SET delivered = 1 WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(rows.into_iter().map(|(_, text)| text).collect())
+    }
+
+    /// A worker's newest `limit` timeline entries, oldest first, each with when it was
+    /// added (Unix seconds).
+    pub fn worker_history(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, WorkerTimelineRecord)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT CAST(strftime('%s', created_at) AS INTEGER), task_id, domain, backend, kind,
+                    message
+             FROM worker_timeline WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let mut rows = stmt
+            .query_map(params![task_id, limit as i64], |r| {
+                Ok((
+                    r.get::<_, Option<i64>>(0)?.unwrap_or_default(),
+                    WorkerTimelineRecord {
+                        task_id: r.get(1)?,
+                        domain: r.get(2)?,
+                        backend: r.get(3)?,
+                        kind: r.get(4)?,
+                        message: r.get(5)?,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
+    }
+
     pub fn list_worker_timeline(&self, task_or_domain: &str) -> Result<Vec<WorkerTimelineRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -1281,6 +1384,23 @@ impl StateStore {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_workers_messages_are_handed_over_once_in_order() {
+        let store = StateStore::open_in_memory().unwrap();
+        store.queue_worker_message("t1", "Use port 8080").unwrap();
+        store.queue_worker_message("t2", "Not yours").unwrap();
+        store
+            .queue_worker_message("t1", "And keep the old route")
+            .unwrap();
+        assert_eq!(
+            store.take_worker_messages("t1").unwrap(),
+            ["Use port 8080", "And keep the old route"]
+        );
+        assert!(store.take_worker_messages("t1").unwrap().is_empty());
+        assert_eq!(store.take_worker_messages("t2").unwrap(), ["Not yours"]);
+    }
+
     use super::*;
 
     #[test]

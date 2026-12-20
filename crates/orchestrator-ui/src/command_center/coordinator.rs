@@ -266,11 +266,8 @@ impl CommandCenter {
                 let ctx_warn = w.ctx_pct >= 80
                     && !matches!(status, WorkerStatus::Completed | WorkerStatus::Terminated);
                 let (coordinator, worker) = (c.id.clone(), w.slug.clone());
-                h_flex()
-                    .py_1p5()
+                let row = h_flex()
                     .items_center()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .text_sm()
                     .child(
                         cell(0).child(
@@ -285,7 +282,8 @@ impl CommandCenter {
                         status.label(),
                         style.ring.unwrap_or(Token::MutedForeground),
                         theme,
-                    )))
+                    )));
+                let row = row
                     .child(
                         cell(2).child(
                             h_flex()
@@ -362,7 +360,30 @@ impl CommandCenter {
                                     this.open_worker(coordinator.clone(), worker.clone(), cx)
                                 })),
                         ),
-                    )
+                    );
+                // What it last said it's doing, and how its checks went.
+                let report = (w.progress.is_some() || w.checks.is_some()).then(|| {
+                    h_flex()
+                        .px_2()
+                        .gap_2()
+                        .items_center()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .when_some(w.checks.as_ref(), |el, checks| {
+                            let (label, tone) = derive::checks_pill(checks);
+                            el.child(pill(label, tone, theme))
+                        })
+                        .when_some(w.progress.clone(), |el, progress| {
+                            el.child(div().flex_1().min_w_0().truncate().child(progress))
+                        })
+                });
+                v_flex()
+                    .py_1p5()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(row)
+                    .children(report)
             }))
     }
 

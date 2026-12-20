@@ -327,3 +327,36 @@ fn fixture_runtime_turns_calls_into_events() {
         .is_err()
     );
 }
+
+#[test]
+fn a_workers_report_keeps_what_it_left_out() {
+    let mut s = snapshot(Scenario::Normal);
+    let (coordinator, worker) = {
+        let c = &s.coordinators[0];
+        (c.id.clone(), c.workers[0].slug.clone())
+    };
+    let report =
+        |progress: Option<&str>, checks: Option<Checks>| crate::runtime::Event::WorkerReported {
+            coordinator: coordinator.clone(),
+            worker: worker.clone(),
+            progress: progress.map(String::from),
+            checks,
+            at: NOW + 5,
+        };
+    s.apply(report(Some("Wiring the login form"), None));
+    s.apply(report(
+        None,
+        Some(Checks {
+            passed: false,
+            summary: "cargo test: 2 failed".into(),
+        }),
+    ));
+    let w = &s.coordinator(&coordinator).unwrap().workers[0];
+    assert_eq!(w.progress.as_deref(), Some("Wiring the login form"));
+    assert_eq!(w.checks.as_ref().map(|c| c.passed), Some(false));
+    assert_eq!(w.last_activity_at, Some(NOW + 5));
+    assert_eq!(
+        checks_pill(w.checks.as_ref().unwrap()),
+        ("Checks failed", Token::Bad)
+    );
+}

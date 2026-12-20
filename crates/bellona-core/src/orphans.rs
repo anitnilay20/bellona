@@ -79,6 +79,13 @@ impl Drop for WorkerClaim<'_> {
     }
 }
 
+/// Whether this process is running the worker `task_id` now.
+pub fn is_live(task_id: &str) -> bool {
+    LIVE.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .contains(task_id)
+}
+
 /// Marks stopped every worker whose run died with the process running it, and withdraws
 /// the asks it left. Returns their task ids.
 pub fn reap_orphaned_workers(store: &StateStore) -> Result<Vec<String>> {

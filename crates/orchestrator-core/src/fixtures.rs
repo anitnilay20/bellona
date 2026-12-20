@@ -52,6 +52,8 @@ fn w(slug: &str, agent: &str, status: WorkerStatus, ctx: u8, quest: Option<&str>
         quest: quest.map(Into::into),
         last_activity_at: Some(NOW - 60 * ((slug.len() as i64 * 7) % 45 + 1)),
         spend_usd: 0.4 + (slug.len() % 7) as f64 * 0.35,
+        progress: None,
+        checks: None,
     }
 }
 

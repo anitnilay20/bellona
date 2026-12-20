@@ -667,7 +667,23 @@ impl CommandCenter {
                     .child(v_flex().gap_1().children(c.workers.iter().map(|w| {
                         let status = derive::effective_status(s, c, w);
                         let style = derive::unit_style(status);
-                        h_flex()
+                        // What it last reported, under its row.
+                        let report = (w.progress.is_some() || w.checks.is_some()).then(|| {
+                            h_flex()
+                                .pl(px(16.))
+                                .gap_1p5()
+                                .items_center()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .when_some(w.checks.as_ref(), |el, checks| {
+                                    let (label, tone) = derive::checks_pill(checks);
+                                    el.child(pill(label, tone, theme))
+                                })
+                                .when_some(w.progress.clone(), |el, progress| {
+                                    el.child(div().flex_1().min_w_0().truncate().child(progress))
+                                })
+                        });
+                        let row = h_flex()
                             .gap_2()
                             .items_center()
                             .text_xs()
@@ -708,7 +724,8 @@ impl CommandCenter {
                                     .text_right()
                                     .text_color(theme.muted_foreground)
                                     .child(status.label()),
-                            )
+                            );
+                        v_flex().gap(px(2.)).child(row).children(report)
                     })))
                     .when(gates.stats, |el| el.child(stat_bars(stats, theme)))
                     .child(

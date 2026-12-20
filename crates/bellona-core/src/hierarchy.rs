@@ -73,6 +73,13 @@ pub enum HierarchyEvent {
         question: String,
         options: Vec<String>,
     },
+    /// A worker's own report through Bellona's tools: a progress line, or the checks it
+    /// ran (`passed` set) and what they were.
+    WorkerReported {
+        task_id: Uuid,
+        summary: String,
+        passed: Option<bool>,
+    },
 }
 
 pub struct HierarchyBus {

@@ -16,6 +16,7 @@
 
 mod rules;
 mod worker;
+pub(crate) mod worker_chat;
 
 pub(crate) use rules::apply_personal;
 
@@ -24,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use anyhow::{Context as _, anyhow, bail};
+use bellona_core::backends::WorkerBackend;
 use bellona_core::{
     ApprovalDecision, BudgetCheckOutcome, CoreEngine, DiscoveredDomain, Domain, HierarchyEvent,
     MergeGateOutcome, ProjectConfig, RootOrchestratorConfig, StateStore, WorkerRecord,
@@ -202,8 +204,51 @@ impl Index {
                         quest: Some(quest),
                         last_activity_at: Some(now),
                         spend_usd: 0.0,
+                        progress: None,
+                        checks: None,
                     },
                 }]
+            }
+            HierarchyEvent::WorkerReported {
+                task_id,
+                summary,
+                passed,
+            } => {
+                let task = task_id.to_string();
+                let Some((coordinator, slug, quest)) = self.workers.get(&task).cloned() else {
+                    return Vec::new();
+                };
+                let checks = passed.map(|passed| Checks {
+                    passed,
+                    summary: summary.clone(),
+                });
+                let mut events = vec![Event::WorkerReported {
+                    coordinator,
+                    worker: slug.clone(),
+                    progress: passed.is_none().then(|| summary.clone()),
+                    checks: checks.clone(),
+                    at: now,
+                }];
+                // Checks also go in the quest's feed; progress lines would drown it.
+                if let Some(checks) = checks {
+                    events.push(Event::QuestEventAdded {
+                        quest,
+                        event: QuestEvent {
+                            id: format!("checks-{task}-{now}"),
+                            at: now,
+                            kind: EventKind::Ci,
+                            verb: if checks.passed {
+                                "Checks passed"
+                            } else {
+                                "Checks failed"
+                            }
+                            .into(),
+                            text: format!("{slug}: {}", checks.summary),
+                            by: Actor::new(ActorKind::Worker, slug),
+                        },
+                    });
+                }
+                events
             }
             HierarchyEvent::WorkerStatusChanged { task_id, status } => {
                 let Some((coordinator, slug, _)) = self.workers.get(&task_id.to_string()) else {
@@ -1086,6 +1131,8 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
                 q.coordinators.push(cid.clone());
             }
         }
+        // What it last reported through Bellona's tools.
+        let (progress, checks) = store.latest_worker_reports(&w.task_id).unwrap_or_default();
         if let Some(c) = coordinators.iter_mut().find(|c| c.id == cid) {
             c.workers.push(Worker {
                 slug,
@@ -1102,6 +1149,8 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
                 quest: Some(quest),
                 last_activity_at: None,
                 spend_usd: spend,
+                progress,
+                checks: checks.map(|(passed, summary)| Checks { passed, summary }),
             });
         }
     }
@@ -1557,7 +1606,7 @@ impl CoreRuntime {
         let (epic, quest, prompt) = (epic.to_string(), quest.to_string(), prompt.to_string());
         let by = Actor::new(ActorKind::Coordinator, coordinator);
         tokio.spawn(async move {
-            let backend = Arc::new(worker::AgentWorker {
+            let backend: Arc<dyn WorkerBackend> = Arc::new(worker::AgentWorker {
                 options,
                 store: root.join(".bellona").join("bellona.db"),
                 globs: globs.clone(),
@@ -1571,16 +1620,20 @@ impl CoreRuntime {
                     bellona_core::SpawnWorkerRequest {
                         epic_id: Some(epic),
                         domain,
-                        domain_globs: globs,
+                        domain_globs: globs.clone(),
                         prompt,
                         base_ref: "HEAD".into(),
                         command_override: None,
                         use_sandbox: false,
-                        backend,
+                        backend: backend.clone(),
                     },
                     tx,
                 )
                 .await;
+            // Messages that came as its run ended: it picks them up in a run of its own.
+            if let Ok(outcome) = &result {
+                follow_ups(engine.clone(), outcome.task_id.to_string(), backend, globs).await;
+            }
             let error = match result {
                 Err(e) => Some(format!("{e:#}")),
                 Ok(outcome) if !outcome.passed && outcome.glob_violations.is_empty() => {
@@ -1820,7 +1873,225 @@ impl CoreRuntime {
     }
 }
 
+/// Runs the finished worker `task` again, in its worktree, for each batch of the user's
+/// messages it hasn't had, until none are left. One loop per worker at a time: a message
+/// that comes while one runs is picked up by it.
+async fn follow_ups(
+    engine: Arc<CoreEngine>,
+    task: String,
+    backend: Arc<dyn WorkerBackend>,
+    globs: Vec<String>,
+) {
+    static BUSY: std::sync::LazyLock<Mutex<std::collections::HashSet<String>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !BUSY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(task.clone())
+    {
+        return;
+    }
+    loop {
+        let messages = engine.store.take_worker_messages(&task).unwrap_or_default();
+        if messages.is_empty() {
+            break;
+        }
+        let record = engine
+            .store
+            .list_workers()
+            .ok()
+            .and_then(|ws| ws.into_iter().find(|w| w.task_id == task));
+        let title = record.as_ref().map_or("", |w| w.title.as_str());
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        let request = bellona_core::SpawnWorkerRequest {
+            epic_id: None,
+            domain: String::new(),
+            domain_globs: globs.clone(),
+            prompt: continuation_prompt(title, &messages),
+            base_ref: "HEAD".into(),
+            command_override: None,
+            use_sandbox: false,
+            backend: backend.clone(),
+        };
+        if let Err(e) = engine.continue_worker(&task, request, tx).await {
+            let _ = engine
+                .store
+                .append_worker_timeline(&bellona_core::WorkerTimelineRecord {
+                    task_id: task.clone(),
+                    domain: record.map(|w| w.coordinator_id).unwrap_or_default(),
+                    backend: "bellona".into(),
+                    kind: "failed".into(),
+                    message: format!("Couldn't pass on your message: {e:#}"),
+                });
+            break;
+        }
+    }
+    BUSY.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&task);
+}
+
+/// What a finished worker is told when the user writes to it.
+fn continuation_prompt(title: &str, messages: &[String]) -> String {
+    format!(
+        "You worked on this task before, in this same worktree: \"{title}\". What you \
+         changed is still here (see git status and git diff). The user wrote to you in \
+         Bellona:\n\n{}\n\nPick up from where you left off.",
+        messages.join("\n\n")
+    )
+}
+
+/// How a timeline entry reads in the worker's history.
+fn line_kind(kind: &str) -> WorkerLineKind {
+    match kind {
+        "started" => WorkerLineKind::Started,
+        "output" => WorkerLineKind::Output,
+        "progress" => WorkerLineKind::Progress,
+        "checks_passed" => WorkerLineKind::ChecksPassed,
+        "checks_failed" => WorkerLineKind::ChecksFailed,
+        "decision_reply" => WorkerLineKind::Answer,
+        "user_message" => WorkerLineKind::User,
+        "completed" => WorkerLineKind::Finished,
+        "failed" => WorkerLineKind::Failed,
+        _ => WorkerLineKind::Note,
+    }
+}
+
+impl CoreRuntime {
+    /// The task id and project of `worker` under `coordinator`.
+    fn find_worker(&self, coordinator: &str, worker: &str) -> Option<(String, ProjectId)> {
+        let ix = self.index();
+        ix.workers
+            .iter()
+            .find(|(_, (c, slug, _))| c == coordinator && slug == worker)
+            .map(|(task, _)| task.clone())
+            .zip(ix.project_of(coordinator))
+    }
+
+    /// A worker's chat: its worktree (where it works), and the line to it: what its agent
+    /// said (see [`worker_chat`]), with what the user writes going to the worker.
+    pub(crate) fn worker_chat(
+        self: &Arc<Self>,
+        coordinator: &str,
+        worker: &str,
+    ) -> Option<(PathBuf, chat_ui::AttachedAgent)> {
+        let (task, project) = self.find_worker(coordinator, worker)?;
+        let record = self
+            .engine(&project)
+            .ok()?
+            .store
+            .list_workers()
+            .ok()?
+            .into_iter()
+            .find(|w| w.task_id == task)?;
+        let placeholder = format!("Message {worker}…");
+        let (runtime, coordinator, worker) =
+            (self.clone(), coordinator.to_string(), worker.to_string());
+        let connect: chat_ui::ConnectAgent = Arc::new(move || {
+            let send: worker_chat::SendToWorker = {
+                let (runtime, coordinator, worker) =
+                    (runtime.clone(), coordinator.clone(), worker.clone());
+                Arc::new(move |text: &str| runtime.message_worker(&coordinator, &worker, text))
+            };
+            let earlier =
+                || worker_chat::from_history(&runtime.worker_history(&coordinator, &worker, 500));
+            Ok(worker_chat::connect(&task, earlier, send))
+        });
+        Some((
+            PathBuf::from(record.worktree_path),
+            chat_ui::AttachedAgent {
+                connect,
+                capabilities: worker_chat::capabilities(),
+                placeholder,
+            },
+        ))
+    }
+}
+
 impl Runtime for CoreRuntime {
+    fn message_worker(&self, coordinator: &str, worker: &str, text: &str) -> anyhow::Result<()> {
+        let text = text.trim();
+        if text.is_empty() {
+            bail!("Write something first.");
+        }
+        let (task, project) = self
+            .find_worker(coordinator, worker)
+            .ok_or_else(|| anyhow!("That worker is gone."))?;
+        let engine = self.engine(&project)?;
+        // Running: it gets the message when its turn ends. Finished: it runs again.
+        let live = bellona_core::orphans::is_live(&task);
+        let rerun = if live {
+            None
+        } else {
+            let record = engine
+                .store
+                .list_workers()?
+                .into_iter()
+                .find(|w| w.task_id == task)
+                .ok_or_else(|| anyhow!("That worker is gone."))?;
+            if !Path::new(&record.worktree_path).is_dir() {
+                bail!(
+                    "{worker}'s worktree is gone (merged or cleaned up), so it can't pick this up."
+                );
+            }
+            if self.paused(&project) {
+                bail!("This project is paused. Resume it to message its workers.");
+            }
+            let tokio = self
+                .tokio
+                .ok_or_else(|| anyhow!("The background runtime isn't running."))?;
+            Some((self.plan_worker(&project, coordinator)?, tokio))
+        };
+        engine.store.queue_worker_message(&task, text)?;
+        engine
+            .store
+            .append_worker_timeline(&bellona_core::WorkerTimelineRecord {
+                task_id: task.clone(),
+                domain: coordinator.to_string(),
+                backend: "user".into(),
+                kind: "user_message".into(),
+                message: text.to_string(),
+            })?;
+        if let Some((plan, tokio)) = rerun {
+            let globs = self
+                .snapshot
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .coordinator(coordinator)
+                .map(|c| c.scope.clone())
+                .unwrap_or_default();
+            let backend: Arc<dyn WorkerBackend> = Arc::new(worker::AgentWorker {
+                options: plan.options,
+                store: plan.root.join(".bellona").join("bellona.db"),
+                globs: globs.clone(),
+                mcp: self.worker_socket(&project, &engine),
+            });
+            tokio.spawn(follow_ups(engine, task, backend, globs));
+        }
+        Ok(())
+    }
+
+    fn worker_history(&self, coordinator: &str, worker: &str, limit: usize) -> Vec<WorkerLine> {
+        let Some((task, project)) = self.find_worker(coordinator, worker) else {
+            return Vec::new();
+        };
+        let Ok(engine) = self.engine(&project) else {
+            return Vec::new();
+        };
+        engine
+            .store
+            .worker_history(&task, limit)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(at, e)| WorkerLine {
+                at,
+                kind: line_kind(&e.kind),
+                text: e.message,
+            })
+            .collect()
+    }
+
     fn dispatch(&self, request: DispatchRequest) -> anyhow::Result<()> {
         let text = request.text.trim();
         if text.is_empty() {
@@ -2155,6 +2426,46 @@ mod tests {
             }]
         ));
 
+        // Its reports: progress on its card, checks on its card and in the quest's feed.
+        let progress = ix.convert(
+            "p1",
+            &HierarchyEvent::WorkerReported {
+                task_id: task,
+                summary: "Token refresh wired".into(),
+                passed: None,
+            },
+            102,
+        );
+        assert!(matches!(
+            progress.as_slice(),
+            [Event::WorkerReported { progress: Some(p), checks: None, at: 102, .. }]
+                if p == "Token refresh wired"
+        ));
+        let checks = ix.convert(
+            "p1",
+            &HierarchyEvent::WorkerReported {
+                task_id: task,
+                summary: "cargo test: 3 failed".into(),
+                passed: Some(false),
+            },
+            103,
+        );
+        let [
+            Event::WorkerReported {
+                progress: None,
+                checks: Some(c),
+                ..
+            },
+            Event::QuestEventAdded { quest, event },
+        ] = checks.as_slice()
+        else {
+            panic!("{checks:?}");
+        };
+        assert!(!c.passed);
+        assert_eq!(quest, "p1:epic-cow-worktrees");
+        assert_eq!(event.verb, "Checks failed");
+        assert!(event.text.ends_with("cargo test: 3 failed"));
+
         let gate = ix.convert(
             "p1",
             &HierarchyEvent::DecisionGateRaised {
@@ -2463,6 +2774,8 @@ mod tests {
                 quest: None,
                 last_activity_at: None,
                 spend_usd: 0.0,
+                progress: None,
+                checks: None,
             });
         }
         let err = rt.dispatch(ask("One more")).unwrap_err();
@@ -2673,6 +2986,77 @@ mod tests {
             ix.conflicts.get("conflict:t2").map(String::as_str),
             Some("t2")
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_workers_screen_reads_its_own_history_oldest_first() {
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".bellona")).unwrap();
+        let store = StateStore::open(dir.join(".bellona").join("bellona.db")).unwrap();
+        for (task, code) in [("t1", "w-t1"), ("t2", "w-t2")] {
+            store
+                .upsert_worker(&WorkerRecord {
+                    task_id: task.into(),
+                    epic_id: DEFAULT_EPIC.into(),
+                    coordinator_id: "api".into(),
+                    code: code.into(),
+                    title: "worker".into(),
+                    backend: "claude".into(),
+                    model: "default".into(),
+                    worktree_path: "/wt".into(),
+                    status: "running".into(),
+                    is_conflict: false,
+                    additions: 0,
+                    deletions: 0,
+                })
+                .unwrap();
+        }
+        let note = |task: &str, kind: &str, message: &str| {
+            store
+                .append_worker_timeline(&bellona_core::WorkerTimelineRecord {
+                    task_id: task.into(),
+                    domain: "api".into(),
+                    backend: "worker".into(),
+                    kind: kind.into(),
+                    message: message.into(),
+                })
+                .unwrap();
+        };
+        note("t1", "started", "Worker started");
+        note("t1", "output", "Reading the routes");
+        note("t2", "output", "Someone else's line");
+        note("t1", "checks_failed", "cargo test: 1 failed");
+        note("t1", "decision_reply", "Answered `Which port?` -> 8080");
+        drop(store);
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            ..Default::default()
+        };
+        let (s, ix) = load(&[project], &[], Vec::new(), 50);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rt = CoreRuntime::new(Arc::new(RwLock::new(s)), ix, tx, None);
+
+        let history = rt.worker_history("api", "w-t1", 3);
+        let lines: Vec<_> = history.iter().map(|l| (l.kind, l.text.as_str())).collect();
+        assert_eq!(
+            lines,
+            [
+                (WorkerLineKind::Output, "Reading the routes"),
+                (WorkerLineKind::ChecksFailed, "cargo test: 1 failed"),
+                (WorkerLineKind::Answer, "Answered `Which port?` -> 8080"),
+            ]
+        );
+        assert!(history.iter().all(|l| l.at > 1_700_000_000));
+        assert!(rt.worker_history("api", "w-gone", 10).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

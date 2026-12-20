@@ -51,7 +51,7 @@ impl NavRail {
                 RailItem {
                     id: "rail-orchestrator".into(),
                     icon: RailIcon::Kit(IconName::Bot),
-                    tooltip: "Home · Command Map".into(),
+                    tooltip: "Home · Command Center".into(),
                     route: Route::Orchestrator,
                 },
                 RailItem {

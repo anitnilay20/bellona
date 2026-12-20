@@ -153,6 +153,7 @@ impl McpRegistrySettingsPage {
                 custom_svg_paths: RoleSvgPaths::default(),
                 approval_policy: RoleApprovalPolicy::default(),
                 role_capabilities: self.bindings.clone(),
+                rules: Vec::new(),
             });
             cfg.role_capabilities = self.bindings.clone();
             let _ = cfg.save(&root);

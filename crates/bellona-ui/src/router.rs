@@ -2,6 +2,8 @@
 pub enum SettingRoutes {
     AgentOnboarding,
     ProjectOnboarding,
+    /// The Command Center's rules for the active project.
+    Rules,
     Environments,
     Skills,
     McpRegistry,
@@ -27,10 +29,11 @@ impl Route {
     pub fn title(self) -> &'static str {
         match self {
             Self::Chats => "Chat & Threads",
-            Self::Orchestrator => "Command Map",
+            Self::Orchestrator => "Command Center",
             Self::Ide => "Workspace IDE",
             Self::Settings(SettingRoutes::AgentOnboarding) => "Agent Onboarding",
             Self::Settings(SettingRoutes::ProjectOnboarding) => "Project Onboarding",
+            Self::Settings(SettingRoutes::Rules) => "Project Rules",
             Self::Settings(SettingRoutes::Environments) => "Environments",
             Self::Settings(SettingRoutes::Skills) => "Skills",
             Self::Settings(SettingRoutes::McpRegistry) => "MCP & Role Bindings",
@@ -51,6 +54,7 @@ impl Route {
             Self::Ide => "ide",
             Self::Settings(SettingRoutes::AgentOnboarding) => "settings/agent-onboarding",
             Self::Settings(SettingRoutes::ProjectOnboarding) => "settings/project-onboarding",
+            Self::Settings(SettingRoutes::Rules) => "settings/project-rules",
             Self::Settings(SettingRoutes::Environments) => "settings/environments",
             Self::Settings(SettingRoutes::Skills) => "settings/skills",
             Self::Settings(SettingRoutes::McpRegistry) => "settings/mcp-registry",
@@ -66,10 +70,12 @@ impl Route {
 
     pub fn from_path(path: &str) -> Self {
         match path {
-            "orchestrator" => Self::Orchestrator,
+            // "command-map" is the old name.
+            "orchestrator" | "command-center" | "command-map" => Self::Orchestrator,
             "ide" => Self::Ide,
             "settings/agent-onboarding" => Self::Settings(SettingRoutes::AgentOnboarding),
             "settings/project-onboarding" => Self::Settings(SettingRoutes::ProjectOnboarding),
+            "settings/project-rules" => Self::Settings(SettingRoutes::Rules),
             "settings/environments" => Self::Settings(SettingRoutes::Environments),
             "settings/skills" => Self::Settings(SettingRoutes::Skills),
             "settings/mcp-registry" => Self::Settings(SettingRoutes::McpRegistry),
@@ -204,5 +210,7 @@ mod tests {
             assert_eq!(Route::from_path(route.to_path()), route);
         }
         assert_eq!(Route::from_path("unknown/route"), Route::Chats);
+        assert_eq!(Route::from_path("command-map"), Route::Orchestrator);
+        assert_eq!(Route::Orchestrator.title(), "Command Center");
     }
 }

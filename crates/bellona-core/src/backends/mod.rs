@@ -33,6 +33,8 @@ pub struct WorkerTaskSpec {
     pub prompt: String,
     pub command_override: Option<Vec<String>>,
     pub use_sandbox: bool,
+    /// How far an agent CLI may go without asking; becomes its permission flags.
+    pub approval: crate::gates::ApprovalMode,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +65,11 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// Pluggable execution backend for Bellona Workers (`LocalCli`, `NativeRust`, `CodeRabbitCloud`, `SshRemote`).
 pub trait WorkerBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
+
+    /// What a worker record shows as its backend: the agent's program where there is one.
+    fn label(&self) -> String {
+        format!("{:?}", self.kind())
+    }
 
     fn run_task<'a>(
         &'a self,

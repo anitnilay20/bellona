@@ -449,6 +449,42 @@ pub struct ProjectSettings {
     pub roles: RoleNames,
     #[serde(default)]
     pub custom_svg_paths: RoleSvgPaths,
+    /// The user's own orchestrator settings for this project (Rules editor).
+    #[serde(default)]
+    pub orchestrator: OrchestratorProjectSettings,
+}
+
+/// A project's personal rules and limits from the Command Center's Rules editor: what
+/// isn't shared with the team through `.bellona/project.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrchestratorProjectSettings {
+    /// Autonomy, budget, limit and account rules.
+    #[serde(default)]
+    pub rules: Vec<crate::project_config::ProjectRule>,
+    #[serde(default)]
+    pub max_parallel_workers: Option<u8>,
+    #[serde(default)]
+    pub archive_worktree_on_merge: bool,
+    #[serde(default)]
+    pub delete_branch_after_merge: bool,
+    /// Answer a stale waiting item with its recommendation after this many minutes.
+    #[serde(default)]
+    pub auto_answer_after_min: Option<u32>,
+    #[serde(default)]
+    pub accounts: Vec<AccountPinSettings>,
+    /// `ask`, `switch` or `pause`.
+    #[serde(default)]
+    pub on_window_limit: Option<String>,
+}
+
+/// The account an agent uses in a project, and its fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountPinSettings {
+    pub agent: String,
+    #[serde(default)]
+    pub account: Option<String>,
+    #[serde(default)]
+    pub fallback: Option<String>,
 }
 
 /// Directory storing heavy per-project artifacts (`domains.json`, `icons/`) under `~/.bellona/projects/<id>/`.
@@ -964,6 +1000,7 @@ mod tests {
                 cow_worktrees_enabled: true,
                 roles: RoleNames::default(),
                 custom_svg_paths: RoleSvgPaths::default(),
+                orchestrator: Default::default(),
             }],
             agents,
             last_active_tab: "Chat".to_owned(),

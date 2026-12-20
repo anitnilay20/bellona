@@ -592,7 +592,9 @@ impl Transcript {
                 }
             }
             AgentEvent::Notice { kind, text } => self.push_notice(kind, text),
-            AgentEvent::Commands(_) | AgentEvent::Other(_) => return false,
+            AgentEvent::Commands(_) | AgentEvent::RateLimit(_) | AgentEvent::Other(_) => {
+                return false;
+            }
         }
         true
     }

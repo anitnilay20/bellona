@@ -20,7 +20,7 @@ pub fn socket_path(root: &std::path::Path) -> PathBuf {
 }
 
 /// The tokio runtime the socket's listener runs on (GPUI has its own executor).
-fn runtime() -> Option<&'static tokio::runtime::Runtime> {
+pub(super) fn runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -105,8 +105,13 @@ impl App {
         let Some(root) = root else { return };
         let Some(runtime) = runtime() else { return };
 
-        let engine = match CoreEngine::open_workspace(&root) {
-            Ok(engine) => Arc::new(engine),
+        // The Command Center's runtime holds each project's engine, so both see its bus.
+        let opened = match &self.core_runtime {
+            Some(core) => core.engine_at(&root),
+            None => CoreEngine::open_workspace(&root).map(Arc::new),
+        };
+        let engine = match opened {
+            Ok(engine) => engine,
             Err(err) => {
                 tracing::error!(root = %root.display(), %err, "Could not open the project for MCP");
                 return;

@@ -1,5 +1,9 @@
 use std::path::PathBuf;
 
+use crate::backend::{
+    discard_hunk_in_worktree, inspect_diffs_for_worktree, merge_domain_worktree,
+    preview_worktree_merge_gate, stage_hunk_in_worktree,
+};
 use bellona_components::{IconButton, radius};
 use bellona_core::{DiffLineKind, FileDiff, PreMergeGateReport};
 use gpui_kit::assets::IconName;
@@ -8,10 +12,6 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use orchestrator_core::{
-    discard_hunk_in_worktree, inspect_diffs_for_worktree, merge_domain_worktree,
-    preview_worktree_merge_gate, stage_hunk_in_worktree,
-};
 
 use crate::OrchestratorView;
 

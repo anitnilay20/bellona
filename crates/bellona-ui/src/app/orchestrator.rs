@@ -1,0 +1,2710 @@
+//! The Command Center's adapter over `bellona-core`.
+//!
+//! - [`load`] builds `orchestrator_core`'s [`Snapshot`] from the onboarded projects: their
+//!   domains become coordinators, epics become quests, worker records become workers, and
+//!   open gates, approvals, sandbox denials, conflicts and budget pauses become waiting
+//!   items ("needs").
+//! - [`Index::convert`] turns `bellona-core`'s runtime events ([`HierarchyEvent`],
+//!   [`BudgetCheckOutcome`], [`MergeGateOutcome`], usage-window readings) into
+//!   [`Event`]s.
+//! - [`CoreRuntime`] implements [`Runtime`] on [`CoreEngine`]: one engine per project,
+//!   opened when first needed and shared with the unified MCP server.
+//!
+//! Coordinator ids come from the domains' own ids (`DiscoveredDomain::id`), never from
+//! `hierarchy::Domain`'s fixed variants: events name a domain by id, name or
+//! `Domain::Custom`, and [`Index::coordinator`] resolves all three.
+
+mod rules;
+mod worker;
+
+pub(crate) use rules::apply_personal;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
+
+use anyhow::{Context as _, anyhow, bail};
+use bellona_core::{
+    ApprovalDecision, BudgetCheckOutcome, CoreEngine, DiscoveredDomain, Domain, HierarchyEvent,
+    MergeGateOutcome, ProjectConfig, RootOrchestratorConfig, StateStore, WorkerRecord,
+    WorkerStatus as CoreStatus, discover_workspace_domains, grant_temporary_lease,
+};
+use orchestrator_ui::orchestrator_core::{
+    model::*,
+    runtime::{DispatchRequest, Event, PauseScope, QuestCommand, Runtime},
+};
+use serde_json::Value;
+use tokio::sync::mpsc::UnboundedSender;
+
+/// The epic `CoreEngine::open_workspace` creates for workers run outside a quest.
+const DEFAULT_EPIC: &str = "epic-cow-worktrees";
+/// How long a usage window lasts when the reading doesn't say.
+const WINDOW_HOURS: u16 = 5;
+/// Usage at which a `limit` item is raised.
+const LIMIT_PCT: u8 = 90;
+
+/// An onboarded project, as the adapter needs it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ProjectRef {
+    pub id: ProjectId,
+    pub name: String,
+    pub root: PathBuf,
+    /// Domains saved during onboarding, used when the project has no `.bellona` config.
+    pub saved_domains: Vec<DiscoveredDomain>,
+    /// The project's default agent: its account id and agent id (`"claude"`, …).
+    pub account: Option<(AccountId, AgentId)>,
+    /// Its id in Bellona's settings.
+    pub settings_id: Option<uuid::Uuid>,
+    /// The user's own Rules-editor settings for it.
+    pub personal: bellona_core::settings::OrchestratorProjectSettings,
+}
+
+/// An onboarded agent, as an account in the Command Center.
+#[derive(Clone, Debug)]
+pub(crate) struct AccountRef {
+    pub id: AccountId,
+    pub agent: AgentId,
+    pub label: String,
+    /// How a worker starts this agent (as the chat does), or why it can't.
+    pub run: Result<chat_ui::chat_core::AgentOptions, &'static str>,
+}
+
+/// The palette's agent id for an agent program (`/usr/local/bin/claude` → `"claude"`).
+pub(crate) fn agent_id(program: &str) -> AgentId {
+    let name = Path::new(program.trim())
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match name.as_str() {
+        "claude" | "claude-code" => "claude",
+        "codex" | "codex-acp" => "codex",
+        "agy" | "antigravity" | "gemini" => "gemini",
+        "coderabbit" | "cr" => "coderabbit",
+        other => return other.trim_end_matches("-acp").to_string(),
+    }
+    .into()
+}
+
+// ------------------------------------------------------------------------ index
+
+/// What the adapter needs to map `bellona-core` ids to the snapshot's, and back.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Index {
+    pub projects: HashMap<ProjectId, ProjectRef>,
+    /// Coordinator id → (project, domain id, domain name).
+    pub coordinators: HashMap<CoordinatorId, (ProjectId, String, String)>,
+    /// Worker task id → (coordinator, slug, quest).
+    pub workers: HashMap<String, (CoordinatorId, String, QuestId)>,
+    /// Quest id → (project, epic id).
+    pub quests: HashMap<QuestId, (ProjectId, String)>,
+    /// Project → its open budget item's paused workers.
+    pub budget_paused: HashMap<ProjectId, Vec<String>>,
+    /// Conflict item → the task to rebase when it's resolved.
+    pub conflicts: HashMap<NeedId, String>,
+    /// Linked workspaces that aren't onboarded: (name, root).
+    pub unonboarded: Vec<(String, PathBuf)>,
+    /// The onboarded agents, by account id.
+    pub accounts: HashMap<AccountId, AccountRef>,
+}
+
+/// A quest's id: epics are per project, and every project has the default one.
+pub(crate) fn quest_id(project: &str, epic: &str) -> QuestId {
+    format!("{project}:{epic}")
+}
+
+fn domain_key(domain: &Domain) -> String {
+    match domain {
+        Domain::Sso => "sso".into(),
+        Domain::Verify => "verify".into(),
+        Domain::DesktopApp => "desktop-app".into(),
+        Domain::CloudAgent => "cloud-agent".into(),
+        Domain::Custom(s) => s.clone(),
+    }
+}
+
+fn norm(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| if c == '_' || c == ' ' { '-' } else { c })
+        .collect()
+}
+
+fn short(task: &str) -> String {
+    task.chars().take(8).collect()
+}
+
+impl Index {
+    /// The coordinator for a domain named by id, name or `Domain` key, preferring
+    /// `project`'s.
+    pub fn coordinator(&self, project: Option<&str>, domain: &str) -> Option<CoordinatorId> {
+        let key = norm(domain);
+        let matches = |(_, (_, id, name)): &(&CoordinatorId, &(ProjectId, String, String))| {
+            norm(id) == key || norm(name) == key
+        };
+        let mut found: Vec<_> = self.coordinators.iter().filter(matches).collect();
+        found.sort_by_key(|(id, _)| (*id).clone());
+        found
+            .iter()
+            .find(|(_, (p, _, _))| Some(p.as_str()) == project)
+            .or(found.first())
+            .map(|(id, _)| (*id).clone())
+    }
+
+    fn project_of(&self, coordinator: &str) -> Option<ProjectId> {
+        self.coordinators
+            .get(coordinator)
+            .map(|(p, _, _)| p.clone())
+    }
+
+    /// Converts one `bellona-core` hierarchy event from `project`'s engine.
+    pub fn convert(&mut self, project: &str, event: &HierarchyEvent, now: UnixSecs) -> Vec<Event> {
+        match event {
+            HierarchyEvent::EpicAssigned {
+                epic_id, summary, ..
+            } => {
+                let id = quest_id(project, &epic_id.to_string());
+                self.quests
+                    .insert(id.clone(), (project.into(), epic_id.to_string()));
+                vec![Event::QuestUpdated(Box::new(new_quest(
+                    &id, project, summary, now,
+                )))]
+            }
+            HierarchyEvent::WorkerSpawned {
+                task_id,
+                domain,
+                worktree_path,
+                model,
+            } => {
+                let Some(coordinator) = self.coordinator(Some(project), &domain_key(domain)) else {
+                    return Vec::new();
+                };
+                let task = task_id.to_string();
+                let slug = short(&task);
+                let quest = quest_id(project, DEFAULT_EPIC);
+                self.workers
+                    .insert(task, (coordinator.clone(), slug.clone(), quest.clone()));
+                let agent = self
+                    .projects
+                    .get(project)
+                    .and_then(|p| p.account.as_ref())
+                    .map_or_else(|| "claude".into(), |(_, a)| a.clone());
+                vec![Event::WorkerUpdated {
+                    coordinator,
+                    worker: Worker {
+                        slug,
+                        agent,
+                        model: (!model.is_empty()).then(|| model.clone()),
+                        status: WorkerStatus::Running,
+                        ctx_pct: 0,
+                        worktree: Some(worktree_path.clone()),
+                        disk_bytes: 0,
+                        quest: Some(quest),
+                        last_activity_at: Some(now),
+                        spend_usd: 0.0,
+                    },
+                }]
+            }
+            HierarchyEvent::WorkerStatusChanged { task_id, status } => {
+                let Some((coordinator, slug, _)) = self.workers.get(&task_id.to_string()) else {
+                    return Vec::new();
+                };
+                vec![Event::WorkerStatusChanged {
+                    coordinator: coordinator.clone(),
+                    worker: slug.clone(),
+                    status: map_status(status),
+                }]
+            }
+            HierarchyEvent::DependencyRequest {
+                from_task,
+                from_domain,
+                target_domain,
+                reason,
+            } => {
+                let from = self.coordinator(Some(project), &domain_key(from_domain));
+                let target = domain_key(target_domain);
+                let quest = self
+                    .workers
+                    .get(&from_task.to_string())
+                    .map(|(_, _, q)| q.clone())
+                    .unwrap_or_else(|| quest_id(project, DEFAULT_EPIC));
+                match (from, self.coordinator(None, &target)) {
+                    // Known on both ends: a contract between coordinators.
+                    (Some(from), Some(to)) => vec![Event::QuestEventAdded {
+                        quest,
+                        event: QuestEvent {
+                            id: format!("dep-{from_task}"),
+                            at: now,
+                            kind: EventKind::Contract,
+                            verb: "Asked".into(),
+                            text: format!("{from} ↔ {to}: {reason}"),
+                            by: Actor::new(ActorKind::Coordinator, from),
+                        },
+                    }],
+                    // The target isn't onboarded here: only the user can bring it in.
+                    (Some(from), None) => {
+                        vec![Event::NeedRaised(Box::new(access_need(
+                            project, &from, &quest, &target, reason, now,
+                        )))]
+                    }
+                    _ => Vec::new(),
+                }
+            }
+            HierarchyEvent::StateConflictRaised {
+                conflict_id,
+                domains,
+                overlapping_files,
+            } => {
+                let a = self.coordinator(Some(project), &domain_key(&domains.0));
+                let b = self.coordinator(Some(project), &domain_key(&domains.1));
+                let (Some(a), Some(b)) = (a, b) else {
+                    return Vec::new();
+                };
+                let id = format!("conflict:{conflict_id}");
+                // The later side rebases: the first of its workers in conflict.
+                if let Some(task) = self
+                    .workers
+                    .iter()
+                    .find(|(_, (c, _, _))| *c == b)
+                    .map(|(t, _)| t.clone())
+                {
+                    self.conflicts.insert(id.clone(), task);
+                }
+                vec![Event::NeedRaised(Box::new(conflict_need(
+                    id,
+                    project,
+                    &a,
+                    &b,
+                    overlapping_files,
+                    quest_id(project, DEFAULT_EPIC),
+                    now,
+                )))]
+            }
+            HierarchyEvent::SandboxDenied {
+                denial_id,
+                worker_id,
+                domain,
+                blocked_path,
+                reason,
+                kind,
+            } => {
+                let Some(coordinator) = self.coordinator(Some(project), domain) else {
+                    return Vec::new();
+                };
+                let quest = self.quest_of(worker_id, project);
+                vec![Event::NeedRaised(Box::new(sandbox_need(
+                    project,
+                    &coordinator,
+                    &quest,
+                    denial_id,
+                    worker_id,
+                    blocked_path,
+                    reason,
+                    kind,
+                    now,
+                )))]
+            }
+            HierarchyEvent::DecisionGateRaised {
+                gate_id,
+                task_id,
+                domain,
+                question,
+                options,
+            } => {
+                let Some(coordinator) = self.coordinator(Some(project), domain) else {
+                    return Vec::new();
+                };
+                let task = task_id.to_string();
+                let quest = self.quest_of(&task, project);
+                let worker = self.workers.get(&task).map(|(_, s, _)| s.clone());
+                vec![Event::NeedRaised(Box::new(question_need(
+                    project,
+                    &coordinator,
+                    &quest,
+                    gate_id,
+                    worker,
+                    question,
+                    options,
+                    now,
+                )))]
+            }
+        }
+    }
+
+    fn quest_of(&self, task: &str, project: &str) -> QuestId {
+        self.workers
+            .get(task)
+            .map(|(_, _, q)| q.clone())
+            .unwrap_or_else(|| quest_id(project, DEFAULT_EPIC))
+    }
+
+    /// A budget check: spend for the day, and a `budget` item when workers were paused.
+    pub fn budget(
+        &mut self,
+        project: &str,
+        outcome: &BudgetCheckOutcome,
+        now: UnixSecs,
+    ) -> Vec<Event> {
+        match outcome {
+            BudgetCheckOutcome::Exceeded {
+                spent_usd,
+                limit_usd,
+                paused_workers,
+            } if !paused_workers.is_empty() => {
+                self.budget_paused
+                    .insert(project.into(), paused_workers.clone());
+                let coordinator = paused_workers
+                    .iter()
+                    .find_map(|t| self.workers.get(t).map(|(c, _, _)| c.clone()))
+                    .unwrap_or_default();
+                let blocked = paused_workers
+                    .iter()
+                    .filter_map(|t| self.workers.get(t).map(|(_, s, _)| s.clone()))
+                    .collect();
+                vec![Event::NeedRaised(Box::new(budget_need(
+                    project,
+                    &coordinator,
+                    *spent_usd,
+                    *limit_usd,
+                    blocked,
+                    now,
+                )))]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The merge gate's result for `task`: merged, a conflict, or a `pr` item when a rule
+    /// asks before merging (`ask`) and the gate found nothing in the way.
+    pub fn merge_gate(
+        &mut self,
+        task: &str,
+        outcome: &MergeGateOutcome,
+        ask: bool,
+        now: UnixSecs,
+    ) -> Vec<Event> {
+        let Some((coordinator, slug, quest)) = self.workers.get(task).cloned() else {
+            return Vec::new();
+        };
+        let project = self.project_of(&coordinator).unwrap_or_default();
+        let mut events = Vec::new();
+        if !outcome.review_findings.is_empty() {
+            events.push(Event::QuestEventAdded {
+                quest: quest.clone(),
+                event: QuestEvent {
+                    id: format!("review-{task}"),
+                    at: now,
+                    kind: EventKind::Review,
+                    verb: "Reviewed".into(),
+                    text: format!(
+                        "{} finding{} on {slug}",
+                        outcome.review_findings.len(),
+                        if outcome.review_findings.len() == 1 {
+                            ""
+                        } else {
+                            "s"
+                        }
+                    ),
+                    by: Actor::new(ActorKind::Reviewer, "coderabbit"),
+                },
+            });
+        }
+        if outcome.merged {
+            events.push(Event::WorkerStatusChanged {
+                coordinator: coordinator.clone(),
+                worker: slug.clone(),
+                status: WorkerStatus::Completed,
+            });
+            events.push(Event::QuestEventAdded {
+                quest,
+                event: QuestEvent {
+                    id: format!("merged-{task}"),
+                    at: now,
+                    kind: EventKind::Merged,
+                    verb: "Merged".into(),
+                    text: format!("{slug} into the epic branch"),
+                    by: Actor::new(ActorKind::Coordinator, coordinator),
+                },
+            });
+        } else if !outcome.conflicting_files.is_empty() {
+            let id = format!("conflict:{task}");
+            self.conflicts.insert(id.clone(), task.into());
+            events.push(Event::NeedRaised(Box::new(conflict_need(
+                id,
+                &project,
+                &coordinator,
+                &coordinator,
+                &outcome.conflicting_files,
+                quest,
+                now,
+            ))));
+        } else if ask {
+            events.push(Event::NeedRaised(Box::new(pr_need(
+                &project,
+                &coordinator,
+                &quest,
+                task,
+                &slug,
+                outcome.review_findings.len(),
+                now,
+            ))));
+        }
+        events
+    }
+}
+
+/// Whether `project`'s rules ask before merging: yes, unless a merge rule merges on its own.
+pub(crate) fn asks_before_merge(rules: &[Rule], project: &str) -> bool {
+    !rules.iter().any(|r| {
+        r.enabled
+            && r.project == project
+            && r.section == RuleSection::Merge
+            && r.then.to_lowercase().starts_with("merge")
+    })
+}
+
+/// A usage-window reading from an agent, such as Claude Code's `rate_limit_info`:
+/// `{"status": "allowed_warning", "utilization": 0.72, "resetsAt": 1734567890}`.
+/// Returns the account's usage and, at [`LIMIT_PCT`] or when rejected, a `limit` item.
+pub(crate) fn usage_events(account: &AgentAccount, reading: &Value, now: UnixSecs) -> Vec<Event> {
+    let number = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|k| reading.get(*k).and_then(Value::as_f64))
+    };
+    let rejected = reading
+        .get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s == "rejected");
+    let Some(used) =
+        number(&["utilization", "used_percent", "usedPercent"]).or(rejected.then_some(1.0))
+    else {
+        return Vec::new();
+    };
+    let pct = if used <= 1.0 { used * 100.0 } else { used };
+    let pct = if rejected {
+        100
+    } else {
+        pct.round().clamp(0.0, 100.0) as u8
+    };
+    let resets_at = number(&["resetsAt", "resets_at"]).map_or(
+        now + i64::from(WINDOW_HOURS) * 3600,
+        // Milliseconds when it's that large.
+        |t| {
+            if t > 1e11 {
+                (t / 1000.0) as i64
+            } else {
+                t as i64
+            }
+        },
+    );
+    let mut events = vec![Event::AccountUsage {
+        account: account.id.clone(),
+        window_pct: pct,
+        resets_at,
+    }];
+    if pct >= LIMIT_PCT {
+        events.push(Event::NeedRaised(Box::new(limit_need(
+            account, pct, resets_at, now,
+        ))));
+    }
+    events
+}
+
+// ------------------------------------------------------------------------ needs
+
+#[allow(clippy::too_many_arguments)]
+fn base_need(
+    id: String,
+    kind: NeedKind,
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    question: String,
+    options: Vec<String>,
+    now: UnixSecs,
+) -> Need {
+    Need {
+        id,
+        kind,
+        asker: Asker {
+            project: project.into(),
+            coordinator: coordinator.into(),
+            ..Default::default()
+        },
+        question,
+        why: Why::default(),
+        options,
+        recommended: 0,
+        blocked: Vec::new(),
+        created_at: now,
+        coordinator: coordinator.into(),
+        quest: quest.into(),
+        escalated_via: Some(Actor::orchestrator()),
+        state: NeedState::Open,
+        snoozed_until: None,
+        answer: None,
+        reminded_at: None,
+        auto_answer_at: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn question_need(
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    gate_id: &str,
+    worker: Option<String>,
+    question: &str,
+    options: &[String],
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("gate:{gate_id}"),
+        NeedKind::Question,
+        project,
+        coordinator,
+        quest,
+        question.into(),
+        options.to_vec(),
+        now,
+    );
+    need.blocked = worker.iter().cloned().collect();
+    need.asker.worker = worker;
+    need
+}
+
+#[allow(clippy::too_many_arguments)]
+fn approval_need(
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    approval_id: &str,
+    task: &str,
+    worker: Option<String>,
+    tool: &str,
+    target: &str,
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("approval:{approval_id}:{task}"),
+        NeedKind::Approval,
+        project,
+        coordinator,
+        quest,
+        format!("Allow {tool}: {target}?"),
+        vec![
+            "Allow once".into(),
+            "Allow for this session".into(),
+            "Deny".into(),
+        ],
+        now,
+    );
+    need.why.text =
+        Some("The project's approval mode asks before writes and shell commands.".into());
+    need.blocked = worker.iter().cloned().collect();
+    need.asker.worker = worker;
+    need
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sandbox_need(
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    denial_id: &str,
+    worker: &str,
+    path: &str,
+    reason: &str,
+    kind: &str,
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("denial:{denial_id}:{worker}"),
+        NeedKind::Sandbox,
+        project,
+        coordinator,
+        quest,
+        format!("Let {} reach {path}?", short(worker)),
+        vec!["Grant a temporary lease".into(), "Keep it blocked".into()],
+        now,
+    );
+    need.asker.detail = Some(format!("{kind}: {path}"));
+    need.why.text = (!reason.is_empty()).then(|| reason.into());
+    need
+}
+
+fn conflict_need(
+    id: NeedId,
+    project: &str,
+    a: &str,
+    b: &str,
+    files: &[String],
+    quest: QuestId,
+    now: UnixSecs,
+) -> Need {
+    let side = if a == b {
+        a.to_string()
+    } else {
+        format!("{a} ↔ {b}")
+    };
+    let mut need = base_need(
+        id,
+        NeedKind::Conflict,
+        project,
+        a,
+        &quest,
+        format!(
+            "{side} changed the same {}",
+            if files.len() == 1 { "file" } else { "files" }
+        ),
+        vec![
+            "Rebase onto the epic branch".into(),
+            "Leave it for me".into(),
+        ],
+        now,
+    );
+    need.asker.coordinator = side;
+    need.asker.detail = Some(files.join(", "));
+    need
+}
+
+fn budget_need(
+    project: &str,
+    coordinator: &str,
+    spent: f64,
+    limit: f64,
+    blocked: Vec<String>,
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("budget:{project}"),
+        NeedKind::Budget,
+        project,
+        coordinator,
+        "",
+        format!("Spent ${spent:.2} of the ${limit:.2} cap. Raise it?"),
+        vec![
+            format!("Raise the cap to ${:.0}", (limit * 1.5).ceil()),
+            "Keep them paused".into(),
+        ],
+        now,
+    );
+    need.why.text = Some("The project's budget pauses workers at the cap.".into());
+    need.blocked = blocked;
+    need
+}
+
+fn pr_need(
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    task: &str,
+    slug: &str,
+    findings: usize,
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("pr:{task}"),
+        NeedKind::Pr,
+        project,
+        coordinator,
+        quest,
+        format!("Merge {slug} into the epic branch?"),
+        vec!["Merge now".into(), "Wait".into()],
+        now,
+    );
+    need.asker.worker = Some(slug.into());
+    need.why.text = Some("A merge rule asks before merging.".into());
+    if findings > 0 {
+        need.asker.detail = Some(format!("{findings} review findings"));
+    }
+    need
+}
+
+fn limit_need(account: &AgentAccount, pct: u8, resets_at: UnixSecs, now: UnixSecs) -> Need {
+    let mut need = base_need(
+        format!("limit:{}", account.id),
+        NeedKind::Limit,
+        "",
+        "",
+        "",
+        format!(
+            "{} is at {pct}% of its {} h window",
+            account.label, account.window_hours
+        ),
+        vec!["Wait for the reset".into(), "Pause new work".into()],
+        now,
+    );
+    need.asker.agent = Some(account.agent.clone());
+    need.asker.coordinator = account.label.clone();
+    need.why.text = Some(format!(
+        "New work stalls when the window runs out; it was at {pct}% when the agent last reported."
+    ));
+    need.asker.detail = Some(format!(
+        "resets in {} min",
+        ((resets_at - now).max(0) + 59) / 60
+    ));
+    need
+}
+
+fn access_need(
+    project: &str,
+    coordinator: &str,
+    quest: &str,
+    target: &str,
+    reason: &str,
+    now: UnixSecs,
+) -> Need {
+    let mut need = base_need(
+        format!("access:{quest}:{}", norm(target)),
+        NeedKind::Access,
+        project,
+        coordinator,
+        quest,
+        format!("This quest needs {target}, which isn't onboarded here"),
+        vec![format!("Onboard {target}"), "Skip this part".into()],
+        now,
+    );
+    need.why.text = (!reason.is_empty()).then(|| reason.into());
+    need
+}
+
+fn new_quest(id: &str, project: &str, title: &str, now: UnixSecs) -> Quest {
+    Quest {
+        id: id.into(),
+        title: first_line(title),
+        source: "Bellona".into(),
+        source_kind: SourceKind::Text,
+        projects: vec![project.into()],
+        coordinators: Vec::new(),
+        stage: Stage::Intake,
+        side: None,
+        paused: false,
+        prs: Vec::new(),
+        events: vec![QuestEvent {
+            id: format!("{id}-dispatch"),
+            at: now,
+            kind: EventKind::Dispatch,
+            verb: "Dispatched".into(),
+            text: first_line(title),
+            by: Actor::user(),
+        }],
+        spend_usd: 0.0,
+        estimate_usd: None,
+    }
+}
+
+fn first_line(text: &str) -> String {
+    let line = text
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    if line.chars().count() > 80 {
+        format!("{}…", line.chars().take(79).collect::<String>())
+    } else {
+        line.to_string()
+    }
+}
+
+fn map_status(status: &CoreStatus) -> WorkerStatus {
+    match status {
+        CoreStatus::Queued => WorkerStatus::Queued,
+        CoreStatus::Running => WorkerStatus::Running,
+        CoreStatus::WaitingApproval => WorkerStatus::WaitingApproval,
+        CoreStatus::WaitingDecision => WorkerStatus::WaitingDecision,
+        CoreStatus::PausedBudget => WorkerStatus::PausedBudget,
+        CoreStatus::ConflictDetected => WorkerStatus::Conflict,
+        CoreStatus::Completed => WorkerStatus::Completed,
+        CoreStatus::Terminated => WorkerStatus::Terminated,
+    }
+}
+
+/// A worker record's status column.
+fn record_status(w: &WorkerRecord) -> WorkerStatus {
+    if w.is_conflict {
+        return WorkerStatus::Conflict;
+    }
+    match w.status.as_str() {
+        "queued" | "pending" => WorkerStatus::Queued,
+        "waiting_approval" => WorkerStatus::WaitingApproval,
+        "waiting_decision" => WorkerStatus::WaitingDecision,
+        "paused_budget" => WorkerStatus::PausedBudget,
+        "conflict" => WorkerStatus::Conflict,
+        "completed" | "approved" | "rebased" | "merged" | "done" => WorkerStatus::Completed,
+        "terminated" | "failed" | "cancelled" => WorkerStatus::Terminated,
+        _ => WorkerStatus::Running,
+    }
+}
+
+// ------------------------------------------------------------------------ load
+
+/// A project's domains: its `.bellona` config, else the ones saved at onboarding, else
+/// discovered from the folder.
+fn domains(project: &ProjectRef) -> Vec<DiscoveredDomain> {
+    ProjectConfig::load(&project.root)
+        .ok()
+        .map(|c| c.domains)
+        .filter(|d| !d.is_empty())
+        .or_else(|| (!project.saved_domains.is_empty()).then(|| project.saved_domains.clone()))
+        .unwrap_or_else(|| discover_workspace_domains(&project.root))
+}
+
+/// Who runs a worker (see [`CoreRuntime::plan_worker`]).
+struct WorkerPlan {
+    domain: String,
+    root: PathBuf,
+    options: chat_ui::chat_core::AgentOptions,
+}
+
+/// The onboarded agent a worker for an area runs: the one the project's routing rule
+/// for it names (by tag, area id, or the area in its instruction), else the project's
+/// default agent.
+fn pick_agent(
+    ix: &Index,
+    project: &ProjectRef,
+    routing: &[bellona_core::RoutingRule],
+    domain: &str,
+    name: &str,
+) -> anyhow::Result<AccountRef> {
+    let lower = |s: &str| s.to_lowercase();
+    let routed = routing
+        .iter()
+        .find(|r| {
+            let tag = lower(&r.tag);
+            tag == lower(name)
+                || tag == lower(domain)
+                || lower(&r.instruction).contains(&lower(domain))
+        })
+        .map(|r| agent_id(&provider_program(&r.provider)));
+    let default = project.account.as_ref().map(|(id, _)| id.clone());
+    let mut accounts: Vec<&AccountRef> = ix.accounts.values().collect();
+    accounts.sort_by(|a, b| a.label.cmp(&b.label));
+    routed
+        .and_then(|agent| {
+            // The project's own agent when it's that kind, else any onboarded one.
+            accounts
+                .iter()
+                .filter(|a| a.agent == agent)
+                .min_by_key(|a| Some(&a.id) != default.as_ref())
+                .copied()
+        })
+        .or_else(|| default.and_then(|id| ix.accounts.get(&id)))
+        .cloned()
+        .ok_or_else(|| anyhow!("Pick a default agent for this project first."))
+}
+
+/// A routing rule's provider as a program name (`anthropic` → `claude`).
+fn provider_program(provider: &str) -> String {
+    match provider.trim().to_lowercase().as_str() {
+        "anthropic" => "claude".into(),
+        "openai" => "codex".into(),
+        "antigravity" => "agy".into(),
+        other => other.into(),
+    }
+}
+
+/// The coordinator a dispatch goes to: in `project`, the one whose name or id the text
+/// mentions, else its first.
+fn pick_coordinator<'a>(s: &'a Snapshot, project: &str, text: &str) -> Option<&'a Coordinator> {
+    let lower = text.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_')
+        .collect();
+    let named = |name: &str| {
+        let name = name.trim().to_lowercase();
+        !name.is_empty()
+            && if name.contains(' ') {
+                lower.contains(&name)
+            } else {
+                words.contains(&name.as_str())
+            }
+    };
+    let here = || s.coordinators.iter().filter(|c| c.project == project);
+    here()
+        .find(|c| named(&c.title) || named(&c.id))
+        .or_else(|| here().next())
+}
+
+fn autonomy(root: &Path) -> Autonomy {
+    use bellona_core::ApprovalMode;
+    let mode = ProjectConfig::load(root)
+        .map(|c| c.approval_policy.effective_mode("coordinator"))
+        .unwrap_or_default();
+    match mode {
+        ApprovalMode::ReadOnlyPlan => Autonomy::ReadOnlyPlan,
+        ApprovalMode::AskOnWriteShell => Autonomy::AskOnWrite,
+        ApprovalMode::ScopedAutoApprove => Autonomy::ScopedAutoApprove,
+        ApprovalMode::FullAccess => Autonomy::FullAccess,
+    }
+}
+
+/// The project's state store, only when it already has one (reading never creates it).
+fn open_store(root: &Path) -> Option<StateStore> {
+    let db = root.join(".bellona").join("bellona.db");
+    db.is_file().then(|| StateStore::open(&db).ok()).flatten()
+}
+
+/// Builds the snapshot for `projects` and the index to map it back.
+pub(crate) fn load(
+    projects: &[ProjectRef],
+    accounts: &[AccountRef],
+    unonboarded: Vec<(String, PathBuf)>,
+    now: UnixSecs,
+) -> (Snapshot, Index) {
+    let mut s = Snapshot {
+        workspace: Workspace {
+            id: "bellona".into(),
+            name: "Bellona".into(),
+            projects: projects.iter().map(|p| p.id.clone()).collect(),
+            last_looked_at: now,
+            ..Default::default()
+        },
+        accounts: accounts
+            .iter()
+            .map(|a| AgentAccount {
+                id: a.id.clone(),
+                agent: a.agent.clone(),
+                label: a.label.clone(),
+                window_pct: 0,
+                window_hours: WINDOW_HOURS,
+                resets_at: now,
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let mut ix = Index {
+        unonboarded,
+        accounts: accounts.iter().map(|a| (a.id.clone(), a.clone())).collect(),
+        ..Default::default()
+    };
+    for project in projects {
+        ix.projects.insert(project.id.clone(), project.clone());
+        load_project(&mut s, &mut ix, project, now);
+    }
+    (s, ix)
+}
+
+fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: UnixSecs) {
+    let pid = project.id.as_str();
+    s.projects.push(Project {
+        id: pid.into(),
+        name: project.name.clone(),
+        stack: String::new(),
+        linked: false,
+        paused: false,
+    });
+    let cfg = ProjectConfig::load(&project.root).ok();
+    s.rules.extend(rules::project_rules(project, cfg.as_ref()));
+    s.policies
+        .push(rules::project_policy(project, cfg.as_ref()));
+    let (account, agent) = project
+        .account
+        .clone()
+        .unwrap_or_else(|| (String::new(), "claude".into()));
+    let autonomy = autonomy(&project.root);
+
+    // Coordinators, one per domain. Ids are the domain's own, unless another project
+    // already uses it.
+    let mut coordinators = Vec::new();
+    for d in domains(project) {
+        let mut id = if d.id.trim().is_empty() {
+            norm(&d.name)
+        } else {
+            d.id.clone()
+        };
+        if ix.coordinators.contains_key(&id) {
+            id = format!("{}-{id}", norm(&project.name));
+        }
+        ix.coordinators
+            .insert(id.clone(), (pid.into(), d.id.clone(), d.name.clone()));
+        // Raised by the user's own Autonomy rules, such as an accepted level-up.
+        let granted = orchestrator_ui::orchestrator_core::levels::granted(&s.rules, &id)
+            .map_or(autonomy, |g| g.max(autonomy));
+        coordinators.push(Coordinator {
+            id,
+            title: d.name.clone(),
+            project: pid.into(),
+            scope: vec![d.glob_scope.clone()],
+            agent: agent.clone(),
+            account: account.clone(),
+            autonomy: granted,
+            level: 1,
+            ..Default::default()
+        });
+    }
+
+    let Some(store) = open_store(&project.root) else {
+        s.coordinators.extend(coordinators);
+        return;
+    };
+
+    // Quests, from epics. The default epic shows only while it has workers.
+    let workers = store.list_workers().unwrap_or_default();
+    let mut quests: Vec<Quest> = store
+        .list_epics()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.epic_id != DEFAULT_EPIC || workers.iter().any(|w| w.epic_id == e.epic_id))
+        .map(|e| {
+            let id = quest_id(pid, &e.epic_id);
+            ix.quests
+                .insert(id.clone(), (pid.into(), e.epic_id.clone()));
+            let at = if e.created_at > 0 { e.created_at } else { now };
+            let mut q = new_quest(&id, pid, &e.title, at);
+            if e.status == "cancelled" {
+                q.side = Some(SideState::Failed);
+            }
+            q
+        })
+        .collect();
+
+    // Workers, under their coordinator and quest.
+    for w in &workers {
+        let Some(cid) = ix.coordinator(Some(pid), &w.coordinator_id) else {
+            continue;
+        };
+        let slug = if w.code.trim().is_empty() {
+            short(&w.task_id)
+        } else {
+            w.code.clone()
+        };
+        let quest = quest_id(pid, &w.epic_id);
+        ix.workers.insert(
+            w.task_id.clone(),
+            (cid.clone(), slug.clone(), quest.clone()),
+        );
+        let spend = store
+            .query_unit_spend(&w.task_id)
+            .map_or(0.0, |u| u.cost_usd);
+        if let Some(q) = quests.iter_mut().find(|q| q.id == quest) {
+            q.spend_usd += spend;
+            if !q.coordinators.contains(&cid) {
+                q.coordinators.push(cid.clone());
+            }
+        }
+        if let Some(c) = coordinators.iter_mut().find(|c| c.id == cid) {
+            c.workers.push(Worker {
+                slug,
+                agent: if w.backend.is_empty() {
+                    agent.clone()
+                } else {
+                    agent_id(&w.backend)
+                },
+                model: (!w.model.is_empty()).then(|| w.model.clone()),
+                status: record_status(w),
+                ctx_pct: 0,
+                worktree: (!w.worktree_path.is_empty()).then(|| w.worktree_path.clone()),
+                disk_bytes: 0,
+                quest: Some(quest),
+                last_activity_at: None,
+                spend_usd: spend,
+            });
+        }
+    }
+    for q in &mut quests {
+        stage_from_workers(q, &coordinators);
+    }
+
+    // Budget: each coordinator's share of the cap.
+    let spend = store.query_project_spend().unwrap_or_default();
+    let budget = store.get_budget_policy("project").unwrap_or_default();
+    s.spend_today_usd += spend.cost_usd;
+    if let Some(policy) = s.policies.iter_mut().find(|p| p.project == pid) {
+        rules::with_budget(policy, &project.name, &store, spend.cost_usd);
+    }
+    if let Some(limit) = budget.limit_usd.filter(|l| *l > 0.0) {
+        for c in &mut coordinators {
+            let used = spend
+                .by_domain
+                .iter()
+                .filter(|d| ix.coordinator(Some(pid), &d.name).as_deref() == Some(&c.id))
+                .map(|d| d.cost_usd)
+                .sum::<f64>();
+            c.budget_pct = ((used / limit) * 100.0).round().clamp(0.0, 100.0) as u8;
+        }
+    }
+
+    // Memory: the newest compaction summary is the brief.
+    for c in &mut coordinators {
+        let (_, domain_id, name) = ix.coordinators[&c.id].clone();
+        let mut compactions = store.list_compactions(&name).unwrap_or_default();
+        if compactions.is_empty() {
+            compactions = store.list_compactions(&domain_id).unwrap_or_default();
+        }
+        if let Some(latest) = compactions.last() {
+            c.memory.brief = latest.summary_markdown.clone();
+        }
+    }
+    s.coordinators.extend(coordinators);
+    s.quests.extend(quests);
+
+    // Waiting items.
+    let worker_slug = |task: &str| ix.workers.get(task).map(|(_, s, _)| s.clone());
+    let quest_of = |task: &str| ix.quest_of(task, pid);
+    let mut needs = Vec::new();
+    for g in store.list_open_decision_gates().unwrap_or_default() {
+        if let Some(c) = ix.coordinator(Some(pid), &g.domain) {
+            needs.push(question_need(
+                pid,
+                &c,
+                &quest_of(&g.task_id),
+                &g.gate_id,
+                worker_slug(&g.task_id),
+                &g.question,
+                &g.options,
+                now,
+            ));
+        }
+    }
+    for a in store.list_pending_tool_approvals().unwrap_or_default() {
+        if let Some(c) = ix.coordinator(Some(pid), &a.domain) {
+            needs.push(approval_need(
+                pid,
+                &c,
+                &quest_of(&a.task_id),
+                &a.approval_id,
+                &a.task_id,
+                worker_slug(&a.task_id),
+                &a.tool_kind,
+                &a.target,
+                now,
+            ));
+        }
+    }
+    for d in store.list_open_sandbox_denials().unwrap_or_default() {
+        if let Some(c) = ix.coordinator(Some(pid), &d.domain) {
+            needs.push(sandbox_need(
+                pid,
+                &c,
+                &quest_of(&d.worker_id),
+                &d.denial_id,
+                &d.worker_id,
+                &d.blocked_path,
+                &d.reason,
+                &d.kind,
+                now,
+            ));
+        }
+    }
+    for w in workers.iter().filter(|w| w.is_conflict) {
+        if let Some((c, slug, quest)) = ix.workers.get(&w.task_id).cloned() {
+            let id = format!("conflict:{}", w.task_id);
+            ix.conflicts.insert(id.clone(), w.task_id.clone());
+            let mut need = conflict_need(id, pid, &c, &c, &[], quest, now);
+            need.question = format!("{slug} conflicts with the epic branch");
+            need.asker.worker = Some(slug);
+            need.asker.detail = None;
+            needs.push(need);
+        }
+    }
+    let paused: Vec<String> = workers
+        .iter()
+        .filter(|w| w.status == "paused_budget")
+        .map(|w| w.task_id.clone())
+        .collect();
+    if let (false, Some(limit)) = (paused.is_empty(), budget.limit_usd) {
+        needs.extend(
+            ix.budget(
+                pid,
+                &BudgetCheckOutcome::Exceeded {
+                    spent_usd: spend.cost_usd,
+                    limit_usd: limit,
+                    paused_workers: paused,
+                },
+                now,
+            )
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::NeedRaised(n) => Some(*n),
+                _ => None,
+            }),
+        );
+    }
+    // Completed workers waiting to merge, when the project asks first.
+    if asks_before_merge(&s.rules, pid) {
+        for w in workers
+            .iter()
+            .filter(|w| w.status == "completed" && !w.is_conflict)
+        {
+            if let Some((c, slug, quest)) = ix.workers.get(&w.task_id).cloned() {
+                needs.push(pr_need(pid, &c, &quest, &w.task_id, &slug, 0, now));
+            }
+        }
+    }
+    s.needs.extend(needs);
+}
+
+/// A quest's stage and side state, from its workers.
+fn stage_from_workers(q: &mut Quest, coordinators: &[Coordinator]) {
+    let statuses: Vec<WorkerStatus> = coordinators
+        .iter()
+        .flat_map(|c| &c.workers)
+        .filter(|w| w.quest.as_deref() == Some(q.id.as_str()))
+        .map(|w| w.status)
+        .collect();
+    if q.side == Some(SideState::Failed) {
+        return;
+    }
+    q.stage = if statuses.is_empty() {
+        Stage::Planning
+    } else if statuses.iter().all(|s| *s == WorkerStatus::Completed) {
+        Stage::Review
+    } else {
+        Stage::Building
+    };
+    q.side = if statuses.contains(&WorkerStatus::Conflict) {
+        Some(SideState::Conflict)
+    } else if statuses.iter().any(|s| s.is_waiting()) {
+        Some(SideState::Needs)
+    } else if statuses.contains(&WorkerStatus::PausedBudget) {
+        Some(SideState::Paused)
+    } else {
+        None
+    };
+}
+
+/// Keeps what only the Command Center knows (snoozes, delegations, answers awaiting the
+/// agent, pauses, when the user last looked) across a reload of `next` from disk.
+pub(crate) fn carry_over(prev: &Snapshot, next: &mut Snapshot) {
+    next.workspace.paused = prev.workspace.paused;
+    next.workspace.last_looked_at = prev.workspace.last_looked_at;
+    for p in &mut next.projects {
+        p.paused = prev.project(&p.id).is_some_and(|o| o.paused);
+    }
+    for q in &mut next.quests {
+        if let Some(o) = prev.quest(&q.id) {
+            q.paused = o.paused;
+            q.events = merge_events(&o.events, &q.events);
+            if q.title.is_empty() {
+                q.title = o.title.clone();
+            }
+        }
+    }
+    for a in &mut next.accounts {
+        if let Some(o) = prev.account(&a.id) {
+            a.window_pct = o.window_pct;
+            a.resets_at = o.resets_at;
+        }
+    }
+    for n in &mut next.needs {
+        if let Some(o) = prev.needs.iter().find(|o| o.id == n.id) {
+            n.created_at = o.created_at;
+            n.state = o.state;
+            n.snoozed_until = o.snoozed_until;
+            n.answer = o.answer.clone();
+            n.reminded_at = o.reminded_at;
+        }
+    }
+    // Answered items stay for the Inbox's receipts; raised-only items (limit, access,
+    // level-ups) stay while open.
+    let kept: Vec<Need> = prev
+        .needs
+        .iter()
+        .filter(|o| !next.needs.iter().any(|n| n.id == o.id))
+        .filter(|o| {
+            o.state == NeedState::Answered
+                || matches!(o.kind, NeedKind::Limit | NeedKind::Access | NeedKind::Level)
+        })
+        .cloned()
+        .collect();
+    next.needs.extend(kept);
+}
+
+fn merge_events(prev: &[QuestEvent], next: &[QuestEvent]) -> Vec<QuestEvent> {
+    let mut all: Vec<QuestEvent> = next.to_vec();
+    for e in prev {
+        if !all.iter().any(|n| n.id == e.id) {
+            all.push(e.clone());
+        }
+    }
+    all.sort_by_key(|e| std::cmp::Reverse(e.at));
+    all
+}
+
+// ------------------------------------------------------------------------ runtime
+
+/// [`Runtime`] over one [`CoreEngine`] per project. Results that come later (bus events,
+/// the merge gate) go out on `events`, which the host folds into the store.
+pub(crate) struct CoreRuntime {
+    snapshot: Arc<RwLock<Snapshot>>,
+    index: Arc<Mutex<Index>>,
+    engines: Mutex<HashMap<ProjectId, Arc<CoreEngine>>>,
+    events: UnboundedSender<Vec<Event>>,
+    tokio: Option<&'static tokio::runtime::Runtime>,
+}
+
+fn now() -> UnixSecs {
+    orchestrator_ui::Clock::System.now()
+}
+
+impl CoreRuntime {
+    pub fn new(
+        snapshot: Arc<RwLock<Snapshot>>,
+        index: Index,
+        events: UnboundedSender<Vec<Event>>,
+        tokio: Option<&'static tokio::runtime::Runtime>,
+    ) -> Self {
+        Self {
+            snapshot,
+            index: Arc::new(Mutex::new(index)),
+            engines: Mutex::new(HashMap::new()),
+            events,
+            tokio,
+        }
+    }
+
+    fn index(&self) -> std::sync::MutexGuard<'_, Index> {
+        self.index.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replaces the index after the host reloaded the snapshot.
+    pub fn set_index(&self, index: Index) {
+        let mut ix = self.index();
+        // Ids learned from events since the last load stay mapped.
+        let conflicts = std::mem::take(&mut ix.conflicts);
+        *ix = index;
+        for (k, v) in conflicts {
+            ix.conflicts.entry(k).or_insert(v);
+        }
+    }
+
+    /// `project`'s engine, opened (and its bus followed) the first time.
+    pub fn engine(&self, project: &str) -> anyhow::Result<Arc<CoreEngine>> {
+        let mut engines = self.engines.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(engine) = engines.get(project) {
+            return Ok(engine.clone());
+        }
+        let root = self
+            .index()
+            .projects
+            .get(project)
+            .map(|p| p.root.clone())
+            .ok_or_else(|| anyhow!("That project isn't onboarded."))?;
+        let engine = Arc::new(
+            CoreEngine::open_workspace(&root)
+                .with_context(|| format!("Couldn't open {}", root.display()))?,
+        );
+        self.follow(project, &engine);
+        engine.set_granted_modes(self.granted_modes(project));
+        engines.insert(project.into(), engine.clone());
+        Ok(engine)
+    }
+
+    /// The engine for the project at `root`, for the unified MCP server.
+    pub fn engine_at(&self, root: &Path) -> anyhow::Result<Arc<CoreEngine>> {
+        let project = self
+            .index()
+            .projects
+            .values()
+            .find(|p| p.root == root)
+            .map(|p| p.id.clone());
+        match project {
+            Some(id) => self.engine(&id),
+            None => Ok(Arc::new(CoreEngine::open_workspace(root)?)),
+        }
+    }
+
+    /// Converts the engine's bus events as they come.
+    fn follow(&self, project: &str, engine: &CoreEngine) {
+        use tokio::sync::broadcast::error::RecvError;
+        let Some(tokio) = self.tokio else { return };
+        let mut rx = engine.bus.subscribe();
+        let index = self.index.clone();
+        let tx = self.events.clone();
+        let project = project.to_string();
+        tokio.spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(event) => {
+                        let events = index
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .convert(&project, &event, now());
+                        if !events.is_empty() && tx.send(events).is_err() {
+                            break;
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
+    /// Who runs a worker for `coordinator`: its area, the project's folder and the agent.
+    /// Fails before anything is recorded when no agent can.
+    fn plan_worker(&self, project: &str, coordinator: &str) -> anyhow::Result<WorkerPlan> {
+        let ix = self.index();
+        let (_, domain, name) = ix
+            .coordinators
+            .get(coordinator)
+            .cloned()
+            .ok_or_else(|| anyhow!("No coordinator {coordinator}."))?;
+        let p = ix
+            .projects
+            .get(project)
+            .ok_or_else(|| anyhow!("That project isn't onboarded."))?;
+        let routing = ProjectConfig::load(&p.root)
+            .map(|c| c.routing_rules)
+            .unwrap_or_default();
+        let agent = pick_agent(&ix, p, &routing, &domain, &name)?;
+        let options = agent
+            .run
+            .clone()
+            .map_err(|why| anyhow!("{} can't run workers here: {why}.", agent.label))?;
+        Ok(WorkerPlan {
+            domain,
+            root: p.root.clone(),
+            options,
+        })
+    }
+
+    /// Starts a worker for `coordinator` on `prompt` in the background, under `epic`. The
+    /// agent ([`Self::plan_worker`]) runs as the chat runs it, held to the coordinator's
+    /// approval mode (see [`worker`]). The worker shows up when the Command Center rereads
+    /// the project's store. A worker that can't start says why on its quest.
+    fn launch(
+        &self,
+        plan: WorkerPlan,
+        epic: &str,
+        quest: &str,
+        coordinator: &str,
+        prompt: &str,
+        project: &str,
+    ) -> anyhow::Result<()> {
+        let tokio = self
+            .tokio
+            .ok_or_else(|| anyhow!("The background runtime isn't running."))?;
+        let WorkerPlan {
+            domain,
+            root,
+            options,
+        } = plan;
+        let globs = self
+            .snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .coordinator(coordinator)
+            .map(|c| c.scope.clone())
+            .unwrap_or_default();
+        let engine = self.engine(project)?;
+        let events = self.events.clone();
+        let (epic, quest, prompt) = (epic.to_string(), quest.to_string(), prompt.to_string());
+        let by = Actor::new(ActorKind::Coordinator, coordinator);
+        tokio.spawn(async move {
+            let backend = Arc::new(worker::AgentWorker {
+                options,
+                store: root.join(".bellona").join("bellona.db"),
+                globs: globs.clone(),
+            });
+            // Nothing reads the worker's own stream here: the store has it.
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            drop(rx);
+            let result = engine
+                .run_worker_in_worktree(
+                    bellona_core::SpawnWorkerRequest {
+                        epic_id: Some(epic),
+                        domain,
+                        domain_globs: globs,
+                        prompt,
+                        base_ref: "HEAD".into(),
+                        command_override: None,
+                        use_sandbox: false,
+                        backend,
+                    },
+                    tx,
+                )
+                .await;
+            let error = match result {
+                Err(e) => Some(format!("{e:#}")),
+                Ok(outcome) if !outcome.passed && outcome.glob_violations.is_empty() => {
+                    Some(outcome.summary)
+                }
+                Ok(_) => None,
+            };
+            if let Some(text) = error {
+                let _ = events.send(vec![Event::QuestEventAdded {
+                    quest,
+                    event: QuestEvent {
+                        id: format!("launch-failed-{}", now()),
+                        at: now(),
+                        kind: EventKind::Dispatch,
+                        verb: "Couldn't start a worker".into(),
+                        text,
+                        by,
+                    },
+                }]);
+            }
+        });
+        Ok(())
+    }
+
+    /// Applies events to the shared snapshot now (the host redraws after each action).
+    fn send(&self, events: impl IntoIterator<Item = Event>) {
+        let mut s = self
+            .snapshot
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        for e in events {
+            s.apply(e);
+        }
+    }
+
+    fn need(&self, id: &str) -> anyhow::Result<Need> {
+        self.snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .needs
+            .iter()
+            .find(|n| n.id == id)
+            .cloned()
+            .ok_or_else(|| anyhow!("That item is gone."))
+    }
+
+    fn paused(&self, project: &str) -> bool {
+        let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        s.workspace.paused.is_some() || s.project(project).is_some_and(|p| p.paused)
+    }
+
+    /// Records a usage-window reading for `account` (see [`usage_events`]). A `limit`
+    /// item already waiting (or snoozed, or handed to the orchestrator, or answered in
+    /// this window) stays as it is.
+    pub fn record_usage(&self, account: &str, reading: &Value) {
+        let events = {
+            let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(found) = s.account(account) else {
+                return;
+            };
+            // Answered ("wait for the reset"): quiet until the window it was about resets.
+            let at = now();
+            let pending = s.needs.iter().any(|n| {
+                n.id == format!("limit:{account}")
+                    && (n.state != NeedState::Answered || found.resets_at > at)
+            });
+            usage_events(found, reading, now())
+                .into_iter()
+                .filter(|e| !(pending && matches!(e, Event::NeedRaised(_))))
+                .collect::<Vec<_>>()
+        };
+        if !events.is_empty() {
+            let _ = self.events.send(events);
+        }
+    }
+
+    /// Carries out an answer in `bellona-core`.
+    fn act(&self, need: &Need, answer: &NeedAnswer, remember: bool) -> anyhow::Result<()> {
+        let choice = answer.option;
+        let text = answer
+            .text
+            .clone()
+            .or_else(|| choice.and_then(|i| need.options.get(i).cloned()))
+            .unwrap_or_default();
+        let (kind, rest) = need.id.split_once(':').unwrap_or((&need.id, ""));
+        let project = need.asker.project.as_str();
+        match kind {
+            "gate" => {
+                self.engine(project)?
+                    .reply_decision_gate(rest, &text, "user")?
+                    .ok_or_else(|| anyhow!("That question was already answered."))?;
+            }
+            "approval" => {
+                let (approval, task) = rest
+                    .split_once(':')
+                    .ok_or_else(|| anyhow!("That approval has no worker."))?;
+                let decision = match choice {
+                    Some(0) if remember => ApprovalDecision::AllowForSession,
+                    Some(0) => ApprovalDecision::AllowOnce,
+                    Some(1) => ApprovalDecision::AllowForSession,
+                    _ => ApprovalDecision::Deny,
+                };
+                self.engine(project)?
+                    .resolve_tool_approval(approval, task, decision)?;
+            }
+            "denial" => {
+                let (denial, worker) = rest.split_once(':').unwrap_or((rest, ""));
+                let engine = self.engine(project)?;
+                if choice == Some(0) {
+                    let path = need
+                        .asker
+                        .detail
+                        .as_deref()
+                        .and_then(|d| d.split_once(": ").map(|(_, p)| p))
+                        .unwrap_or_default();
+                    grant_temporary_lease(
+                        &engine.store,
+                        &engine.active_epic_id,
+                        denial,
+                        worker,
+                        path,
+                    )?;
+                } else {
+                    engine.store.resolve_sandbox_denial(denial)?;
+                }
+            }
+            "conflict" if choice == Some(0) => {
+                let task = self
+                    .index()
+                    .conflicts
+                    .get(&need.id)
+                    .cloned()
+                    .ok_or_else(|| anyhow!("No worker to rebase for this conflict."))?;
+                self.engine(project)?.resolve_conflict(&task)?;
+            }
+            "budget" if choice == Some(0) => {
+                let engine = self.engine(project)?;
+                let mut policy = engine.store.get_budget_policy("project")?;
+                let limit = policy.limit_usd.unwrap_or(0.0);
+                policy.limit_usd = Some((limit * 1.5).ceil());
+                engine.store.set_budget_policy(&policy)?;
+                let paused = self
+                    .index()
+                    .budget_paused
+                    .remove(project)
+                    .unwrap_or_default();
+                for task in paused {
+                    engine.store.update_worker_status(&task, "running", false)?;
+                }
+            }
+            "pr" if choice == Some(0) => self.merge(project, rest)?,
+            // A level-up accepted: the answer becomes an Autonomy rule.
+            "level" => {
+                let rule = {
+                    let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+                    orchestrator_ui::orchestrator_core::levels::rule_for(&s, need, answer)
+                };
+                if let Some(rule) = rule {
+                    self.put_rule(rule)?;
+                }
+            }
+            // "Pause new work" until the window resets.
+            "limit" if choice == Some(1) => {
+                self.send([Event::WorkspacePaused(Some(PauseMode::Dispatch))]);
+            }
+            // Leaving a conflict or budget pause as is, waiting on a PR or a usage
+            // window, and access requests need nothing from the engine.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Runs the merge gate for `task` in the background; its result arrives as events.
+    fn merge(&self, project: &str, task: &str) -> anyhow::Result<()> {
+        let tokio = self
+            .tokio
+            .ok_or_else(|| anyhow!("The background runtime isn't running."))?;
+        let engine = self.engine(project)?;
+        let record = engine
+            .store
+            .list_workers()?
+            .into_iter()
+            .find(|w| w.task_id == task)
+            .ok_or_else(|| anyhow!("That worker is gone."))?;
+        let task_id = uuid::Uuid::parse_str(task).context("That worker has no task id.")?;
+        let domain = self
+            .index()
+            .coordinators
+            .values()
+            .find(|(p, id, _)| p == project && *id == record.coordinator_id)
+            .map(|(_, _, name)| name.clone())
+            .unwrap_or(record.coordinator_id.clone());
+        let index = self.index.clone();
+        let tx = self.events.clone();
+        let task = task.to_string();
+        tokio.spawn(async move {
+            let branch = engine.active_epic_branch.clone();
+            let result = engine
+                .gate_and_merge_worker(
+                    &domain,
+                    task_id,
+                    Path::new(&record.worktree_path),
+                    &branch,
+                    false,
+                )
+                .await;
+            let events = match result {
+                Ok(outcome) => index
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .merge_gate(&task, &outcome, false, now()),
+                Err(err) => {
+                    tracing::warn!(%task, %err, "The merge gate failed");
+                    Vec::new()
+                }
+            };
+            let _ = tx.send(events);
+        });
+        Ok(())
+    }
+
+    /// Projects the text names that are linked but not onboarded.
+    fn needs_access(&self, text: &str) -> Vec<String> {
+        let lower = text.to_lowercase();
+        self.index()
+            .unonboarded
+            .iter()
+            .filter(|(name, _)| {
+                let name = name.to_lowercase();
+                !name.is_empty()
+                    && lower
+                        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+                        .any(|w| w == name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+}
+
+impl Runtime for CoreRuntime {
+    fn dispatch(&self, request: DispatchRequest) -> anyhow::Result<()> {
+        let text = request.text.trim();
+        if text.is_empty() {
+            bail!("Say what to do first.");
+        }
+        // The project the text names, else the first one.
+        let project = {
+            let ix = self.index();
+            let lower = text.to_lowercase();
+            let mut ids: Vec<&ProjectRef> = ix.projects.values().collect();
+            ids.sort_by_key(|p| p.name.to_lowercase());
+            ids.iter()
+                .find(|p| lower.contains(&p.name.to_lowercase()))
+                .or(ids.first())
+                .map(|p| p.id.clone())
+        }
+        .ok_or_else(|| anyhow!("Onboard a project first."))?;
+        if self.paused(&project) {
+            bail!("Resume first: new work is paused.");
+        }
+        let (coordinator, running, limit) = {
+            let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            let running = s
+                .workers()
+                .filter(|(c, w)| {
+                    c.project == project
+                        && matches!(w.status, WorkerStatus::Running | WorkerStatus::Queued)
+                })
+                .count();
+            let limit = usize::from(s.policy(&project).max_parallel_workers.max(1));
+            (
+                pick_coordinator(&s, &project, text).map(|c| c.id.clone()),
+                running,
+                limit,
+            )
+        };
+        if running >= limit {
+            bail!(
+                "{running} workers are already running here, the most at once. Try again when one finishes."
+            );
+        }
+        let plan = coordinator
+            .as_deref()
+            .map(|c| self.plan_worker(&project, c))
+            .transpose()?;
+        let mut prompt = text.to_string();
+        for a in &request.attachments {
+            prompt.push_str("\n\n");
+            prompt.push_str(a);
+        }
+        let epic = self.engine(&project)?.dispatch_epic(&prompt)?;
+        let quest = quest_id(&project, &epic.to_string());
+        self.index()
+            .quests
+            .insert(quest.clone(), (project.clone(), epic.to_string()));
+        let at = now();
+        let mut q = new_quest(&quest, &project, text, at);
+        q.source_kind = request.source_kind;
+        let mut events = vec![Event::QuestUpdated(Box::new(q))];
+        let coordinator = coordinator.unwrap_or_default();
+        if let Some(plan) = plan {
+            self.launch(
+                plan,
+                &epic.to_string(),
+                &quest,
+                &coordinator,
+                &prompt,
+                &project,
+            )?;
+        }
+        for name in self.needs_access(text) {
+            events.push(Event::NeedRaised(Box::new(access_need(
+                &project,
+                &coordinator,
+                &quest,
+                &name,
+                "Linked to this orchestrator but not onboarded.",
+                at,
+            ))));
+        }
+        self.send(events);
+        Ok(())
+    }
+
+    fn answer(&self, need: &str, answer: NeedAnswer, remember: bool) -> anyhow::Result<()> {
+        let item = self.need(need)?;
+        self.act(&item, &answer, remember)?;
+        self.send([Event::NeedAnswered {
+            need: need.into(),
+            answer,
+        }]);
+        Ok(())
+    }
+
+    fn snooze(&self, need: &str, until: UnixSecs) -> anyhow::Result<()> {
+        self.need(need)?;
+        self.send([Event::NeedSnoozed {
+            need: need.into(),
+            until,
+        }]);
+        Ok(())
+    }
+
+    fn delegate(&self, need: &str) -> anyhow::Result<()> {
+        self.need(need)?;
+        self.send([Event::NeedDelegated { need: need.into() }]);
+        Ok(())
+    }
+
+    fn reopen(&self, need: &str) -> anyhow::Result<()> {
+        let item = self.need(need)?;
+        // An answer the engine already acted on can't be taken back.
+        if item.state == NeedState::Answered
+            && matches!(
+                item.kind,
+                NeedKind::Question | NeedKind::Approval | NeedKind::Sandbox | NeedKind::Conflict
+            )
+        {
+            bail!("The agent already has that answer.");
+        }
+        // Undoing a level-up takes back the rule its answer saved.
+        if item.kind == NeedKind::Level
+            && let Some(rule) = orchestrator_ui::orchestrator_core::levels::rule_id(&item)
+        {
+            let _ = self.drop_rule(&item.asker.project, &rule);
+        }
+        self.send([Event::NeedReopened { need: need.into() }]);
+        Ok(())
+    }
+
+    fn pause(&self, scope: PauseScope) -> anyhow::Result<()> {
+        self.send([match scope {
+            PauseScope::Workspace(mode) => Event::WorkspacePaused(Some(mode)),
+            PauseScope::Project(project) => Event::ProjectPaused {
+                project,
+                paused: true,
+            },
+            PauseScope::Quest(quest) => Event::QuestPaused {
+                quest,
+                paused: true,
+            },
+        }]);
+        Ok(())
+    }
+
+    fn resume(&self, scope: PauseScope) -> anyhow::Result<()> {
+        self.send([match scope {
+            PauseScope::Workspace(_) => Event::WorkspacePaused(None),
+            PauseScope::Project(project) => Event::ProjectPaused {
+                project,
+                paused: false,
+            },
+            PauseScope::Quest(quest) => Event::QuestPaused {
+                quest,
+                paused: false,
+            },
+        }]);
+        Ok(())
+    }
+
+    fn save_rule(&self, rule: Rule) -> anyhow::Result<()> {
+        self.put_rule(rule)
+    }
+
+    fn remove_rule(&self, project: &str, rule: &str) -> anyhow::Result<()> {
+        self.drop_rule(project, rule)
+    }
+
+    fn set_policy(&self, policy: ProjectPolicy) -> anyhow::Result<()> {
+        self.put_policy(policy)
+    }
+
+    fn quest_command(&self, quest: &str, command: QuestCommand) -> anyhow::Result<()> {
+        let (project, epic) = self
+            .index()
+            .quests
+            .get(quest)
+            .cloned()
+            .ok_or_else(|| anyhow!("That quest is gone."))?;
+        let mut q = self
+            .snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .quest(quest)
+            .cloned()
+            .ok_or_else(|| anyhow!("That quest is gone."))?;
+        let verb = match command {
+            QuestCommand::Cancel => {
+                let engine = self.engine(&project)?;
+                let branch = engine
+                    .store
+                    .list_epics()?
+                    .into_iter()
+                    .find(|e| e.epic_id == epic)
+                    .map(|e| e.branch_name)
+                    .unwrap_or_else(|| engine.active_epic_branch.clone());
+                engine
+                    .store
+                    .upsert_epic(&epic, &q.title, &branch, "cancelled")?;
+                for w in engine.store.list_workers()?.iter().filter(|w| {
+                    w.epic_id == epic
+                        && !matches!(
+                            record_status(w),
+                            WorkerStatus::Completed | WorkerStatus::Terminated
+                        )
+                }) {
+                    engine
+                        .store
+                        .update_worker_status(&w.task_id, "terminated", false)?;
+                }
+                q.side = Some(SideState::Failed);
+                "Cancelled"
+            }
+            QuestCommand::Reprioritize { .. } => "Reprioritized",
+            QuestCommand::Reassign { .. } => {
+                bail!("Bellona can't move a quest between coordinators yet.")
+            }
+        };
+        q.events.insert(
+            0,
+            QuestEvent {
+                id: format!("{quest}-{}-{}", verb.to_lowercase(), now()),
+                at: now(),
+                kind: EventKind::Decision,
+                verb: verb.into(),
+                text: if verb == "Cancelled" {
+                    "workers stopped".into()
+                } else {
+                    q.title.clone()
+                },
+                by: Actor::user(),
+            },
+        );
+        self.send([Event::QuestUpdated(Box::new(q))]);
+        Ok(())
+    }
+}
+
+/// Linked workspaces (multi-project root config) that aren't onboarded projects.
+pub(crate) fn unonboarded(onboarded: &[ProjectRef]) -> Vec<(String, PathBuf)> {
+    RootOrchestratorConfig::load()
+        .linked_workspaces
+        .into_iter()
+        .filter(|w| !onboarded.iter().any(|p| p.root == w.repo_root))
+        .map(|w| (w.name, w.repo_root))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    fn index() -> Index {
+        let mut ix = Index::default();
+        ix.projects.insert(
+            "p1".into(),
+            ProjectRef {
+                id: "p1".into(),
+                name: "web".into(),
+                root: PathBuf::from("/nowhere/web"),
+                saved_domains: Vec::new(),
+                account: Some(("acct".into(), "codex".into())),
+                ..Default::default()
+            },
+        );
+        ix.coordinators
+            .insert("auth".into(), ("p1".into(), "auth".into(), "Auth".into()));
+        ix.coordinators.insert(
+            "billing".into(),
+            ("p1".into(), "billing".into(), "Billing Service".into()),
+        );
+        ix
+    }
+
+    #[test]
+    fn resolves_domains_by_id_name_and_custom() {
+        let ix = index();
+        assert_eq!(ix.coordinator(Some("p1"), "auth").as_deref(), Some("auth"));
+        assert_eq!(
+            ix.coordinator(Some("p1"), "billing_service").as_deref(),
+            Some("billing")
+        );
+        assert_eq!(
+            ix.coordinator(None, &domain_key(&Domain::Custom("Auth".into())))
+                .as_deref(),
+            Some("auth")
+        );
+        assert_eq!(ix.coordinator(Some("p1"), "ios"), None);
+    }
+
+    #[test]
+    fn converts_hierarchy_events() {
+        let mut ix = index();
+        let task = Uuid::new_v4();
+        let spawned = ix.convert(
+            "p1",
+            &HierarchyEvent::WorkerSpawned {
+                task_id: task,
+                domain: Domain::Custom("auth".into()),
+                worktree_path: "/wt".into(),
+                model: "gpt-5-codex".into(),
+            },
+            100,
+        );
+        let [
+            Event::WorkerUpdated {
+                coordinator,
+                worker,
+            },
+        ] = spawned.as_slice()
+        else {
+            panic!("{spawned:?}");
+        };
+        assert_eq!(coordinator, "auth");
+        assert_eq!(worker.agent, "codex");
+        assert_eq!(worker.quest.as_deref(), Some("p1:epic-cow-worktrees"));
+
+        let status = ix.convert(
+            "p1",
+            &HierarchyEvent::WorkerStatusChanged {
+                task_id: task,
+                status: CoreStatus::WaitingDecision,
+            },
+            101,
+        );
+        assert!(matches!(
+            status.as_slice(),
+            [Event::WorkerStatusChanged {
+                status: WorkerStatus::WaitingDecision,
+                ..
+            }]
+        ));
+
+        let gate = ix.convert(
+            "p1",
+            &HierarchyEvent::DecisionGateRaised {
+                gate_id: "g1".into(),
+                task_id: task,
+                domain: "Auth".into(),
+                question: "Keep the old token?".into(),
+                options: vec!["Keep".into(), "Rotate".into()],
+            },
+            102,
+        );
+        let [Event::NeedRaised(need)] = gate.as_slice() else {
+            panic!("{gate:?}");
+        };
+        assert_eq!(need.id, "gate:g1");
+        assert_eq!(need.kind, NeedKind::Question);
+        assert_eq!(need.coordinator, "auth");
+        assert_eq!(
+            need.asker.worker.as_deref(),
+            Some(short(&task.to_string()).as_str())
+        );
+
+        // A dependency on a domain nobody here owns asks for access.
+        let dep = ix.convert(
+            "p1",
+            &HierarchyEvent::DependencyRequest {
+                from_task: task,
+                from_domain: Domain::Custom("auth".into()),
+                target_domain: Domain::Custom("mobile".into()),
+                reason: "needs the login screen".into(),
+            },
+            103,
+        );
+        let [Event::NeedRaised(need)] = dep.as_slice() else {
+            panic!("{dep:?}");
+        };
+        assert_eq!(need.kind, NeedKind::Access);
+        assert!(need.question.contains("mobile"));
+
+        // Between known coordinators it's a contract on the quest.
+        let dep = ix.convert(
+            "p1",
+            &HierarchyEvent::DependencyRequest {
+                from_task: task,
+                from_domain: Domain::Custom("auth".into()),
+                target_domain: Domain::Custom("billing".into()),
+                reason: "invoice ids".into(),
+            },
+            104,
+        );
+        assert!(matches!(
+            dep.as_slice(),
+            [Event::QuestEventAdded {
+                event: QuestEvent {
+                    kind: EventKind::Contract,
+                    ..
+                },
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn budget_merge_gate_and_usage_sources() {
+        let mut ix = index();
+        ix.workers
+            .insert("t1".into(), ("auth".into(), "w1".into(), "p1:e1".into()));
+        let budget = ix.budget(
+            "p1",
+            &BudgetCheckOutcome::Exceeded {
+                spent_usd: 12.0,
+                limit_usd: 10.0,
+                paused_workers: vec!["t1".into()],
+            },
+            5,
+        );
+        let [Event::NeedRaised(need)] = budget.as_slice() else {
+            panic!("{budget:?}");
+        };
+        assert_eq!(
+            (need.kind, need.blocked.clone()),
+            (NeedKind::Budget, vec!["w1".to_string()])
+        );
+        assert!(need.options[0].contains("$15"));
+
+        let clean = MergeGateOutcome {
+            merged: false,
+            conflicting_files: Vec::new(),
+            tree_oid: None,
+            review_findings: Vec::new(),
+        };
+        let pr = ix.merge_gate("t1", &clean, true, 6);
+        assert!(matches!(pr.as_slice(), [Event::NeedRaised(n)] if n.kind == NeedKind::Pr));
+        assert!(ix.merge_gate("t1", &clean, false, 6).is_empty());
+        let conflict = MergeGateOutcome {
+            conflicting_files: vec!["src/a.rs".into()],
+            ..clean.clone()
+        };
+        let events = ix.merge_gate("t1", &conflict, true, 7);
+        assert!(
+            matches!(events.as_slice(), [Event::NeedRaised(n)] if n.kind == NeedKind::Conflict)
+        );
+        assert_eq!(
+            ix.conflicts.get("conflict:t1").map(String::as_str),
+            Some("t1")
+        );
+        let merged = MergeGateOutcome {
+            merged: true,
+            ..clean
+        };
+        assert!(
+            ix.merge_gate("t1", &merged, true, 8)
+                .iter()
+                .any(|e| matches!(
+                    e,
+                    Event::QuestEventAdded {
+                        event: QuestEvent {
+                            kind: EventKind::Merged,
+                            ..
+                        },
+                        ..
+                    }
+                ))
+        );
+
+        let account = AgentAccount {
+            id: "a1".into(),
+            agent: "claude".into(),
+            label: "Claude Code".into(),
+            window_pct: 0,
+            window_hours: 5,
+            resets_at: 0,
+        };
+        let low = usage_events(
+            &account,
+            &serde_json::json!({"utilization": 0.42, "resetsAt": 4000}),
+            1000,
+        );
+        assert!(matches!(
+            low.as_slice(),
+            [Event::AccountUsage {
+                window_pct: 42,
+                resets_at: 4000,
+                ..
+            }]
+        ));
+        let high = usage_events(
+            &account,
+            &serde_json::json!({"status": "rejected", "resetsAt": 4_000_000_000_000u64}),
+            1000,
+        );
+        assert!(matches!(high.as_slice(), [
+            Event::AccountUsage { window_pct: 100, resets_at: 4_000_000_000, .. },
+            Event::NeedRaised(n),
+        ] if n.kind == NeedKind::Limit));
+        assert!(usage_events(&account, &serde_json::json!({}), 1000).is_empty());
+    }
+
+    #[test]
+    fn merge_rules_and_agent_ids() {
+        let rule = Rule {
+            id: "r".into(),
+            project: "p1".into(),
+            section: RuleSection::Merge,
+            sentence: String::new(),
+            when: "CI is green".into(),
+            then: "merge it".into(),
+            enabled: true,
+            last_fired_at: None,
+            fired_this_week: 0,
+        };
+        assert!(!asks_before_merge(std::slice::from_ref(&rule), "p1"));
+        assert!(asks_before_merge(std::slice::from_ref(&rule), "p2"));
+        assert!(asks_before_merge(&[], "p1"));
+        assert_eq!(agent_id("/opt/bin/claude"), "claude");
+        assert_eq!(agent_id("agy"), "gemini");
+        assert_eq!(agent_id("codex-acp"), "codex");
+    }
+
+    #[test]
+    fn dispatch_goes_to_the_coordinator_it_names() {
+        let mut s = Snapshot::default();
+        for (id, title, project) in [
+            ("api", "API", "p1"),
+            ("web", "Web app", "p1"),
+            ("api-2", "API", "p2"),
+        ] {
+            s.coordinators.push(Coordinator {
+                id: id.into(),
+                title: title.into(),
+                project: project.into(),
+                ..Default::default()
+            });
+        }
+        let pick = |text| pick_coordinator(&s, "p1", text).map(|c| c.id.as_str());
+        assert_eq!(pick("Fix the login form in the web app"), Some("web"));
+        assert_eq!(pick("web: fix the login form"), Some("web"));
+        assert_eq!(pick("Add rate limits to the API"), Some("api"));
+        // "rapid" isn't "api"; nothing named goes to the first.
+        assert_eq!(pick("Make the rapid tests faster"), Some("api"));
+        assert_eq!(pick_coordinator(&s, "p3", "anything"), None);
+    }
+
+    #[test]
+    fn dispatch_starts_a_worker_and_reports_one_that_cant_start() {
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Not a git repository: the worktree fails before any agent runs.
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            ..Default::default()
+        };
+        let agent = AccountRef {
+            id: "acct".into(),
+            agent: "claude".into(),
+            label: "Claude Code".into(),
+            run: Ok(chat_ui::chat_core::AgentOptions::default()),
+        };
+        // With no agent for the project, nothing can start.
+        let (s, ix) = load(
+            std::slice::from_ref(&project),
+            std::slice::from_ref(&agent),
+            Vec::new(),
+            50,
+        );
+        let lonely = CoreRuntime::new(
+            Arc::new(RwLock::new(s)),
+            ix,
+            tokio::sync::mpsc::unbounded_channel().0,
+            Some(Box::leak(Box::new(tokio::runtime::Runtime::new().unwrap()))),
+        );
+        let ask = |text: &str| DispatchRequest {
+            text: text.into(),
+            attachments: Vec::new(),
+            source_kind: SourceKind::Text,
+        };
+        assert!(
+            lonely
+                .dispatch(ask("Add rate limits to the API"))
+                .unwrap_err()
+                .to_string()
+                .contains("default agent")
+        );
+
+        let mut project = project;
+        project.account = Some(("acct".into(), "claude".into()));
+        let (s, ix) = load(&[project], &[agent], Vec::new(), 50);
+        let shared = Arc::new(RwLock::new(s));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let tokio: &'static tokio::runtime::Runtime =
+            Box::leak(Box::new(tokio::runtime::Runtime::new().unwrap()));
+        let rt = CoreRuntime::new(shared.clone(), ix, tx, Some(tokio));
+        rt.dispatch(ask("Add rate limits to the API")).unwrap();
+        let quest = shared.read().unwrap().quests[0].id.clone();
+
+        let events = tokio.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(10), async {
+                loop {
+                    let batch = rx.recv().await.unwrap();
+                    if batch
+                        .iter()
+                        .any(|e| matches!(e, Event::QuestEventAdded { .. }))
+                    {
+                        return batch;
+                    }
+                }
+            })
+            .await
+            .expect("the failed start is reported")
+        });
+        let Some(Event::QuestEventAdded { quest: q, event }) = events
+            .into_iter()
+            .find(|e| matches!(e, Event::QuestEventAdded { .. }))
+        else {
+            unreachable!()
+        };
+        assert_eq!(q, quest);
+        assert_eq!(event.verb, "Couldn't start a worker");
+        assert_eq!(event.by.id.as_deref(), Some("api"));
+
+        // At the limit, nothing more starts.
+        {
+            let mut s = shared.write().unwrap();
+            let policy = ProjectPolicy {
+                project: "p1".into(),
+                max_parallel_workers: 1,
+                ..Default::default()
+            };
+            s.policies = vec![policy];
+            s.coordinators[0].workers.push(Worker {
+                slug: "w1".into(),
+                agent: "claude".into(),
+                model: None,
+                status: WorkerStatus::Running,
+                ctx_pct: 0,
+                worktree: None,
+                disk_bytes: 0,
+                quest: None,
+                last_activity_at: None,
+                spend_usd: 0.0,
+            });
+        }
+        let err = rt.dispatch(ask("One more")).unwrap_err();
+        assert!(err.to_string().contains("already running"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_level_up_raises_the_coordinator_and_its_engine() {
+        use bellona_core::{ApprovalMode, ProjectRule};
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            ..Default::default()
+        };
+        project.personal.rules.push(ProjectRule {
+            id: "level-api-lv2".into(),
+            section: "autonomy".into(),
+            sentence: "Let api work with scoped auto-approve (reached Lv 2)".into(),
+            when: "coordinator = api".into(),
+            then: "approval: scoped auto-approve".into(),
+            enabled: true,
+        });
+        let (s, ix) = load(&[project], &[], Vec::new(), 50);
+        assert_eq!(
+            s.coordinator("api").unwrap().autonomy,
+            Autonomy::ScopedAutoApprove
+        );
+
+        let shared = Arc::new(RwLock::new(s));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rt = CoreRuntime::new(shared.clone(), ix, tx, None);
+        let engine = rt.engine("p1").unwrap();
+        assert_eq!(
+            engine.approval_mode("worker", "api"),
+            ApprovalMode::ScopedAutoApprove
+        );
+        assert_eq!(
+            engine.approval_mode("worker", "API"),
+            ApprovalMode::ScopedAutoApprove
+        );
+
+        // Undone: the coordinator and its workers go back to the project's mode.
+        rt.drop_rule("p1", "level-api-lv2").unwrap();
+        assert_eq!(
+            engine.approval_mode("worker", "api"),
+            ApprovalMode::AskOnWriteShell
+        );
+        assert_eq!(
+            shared.read().unwrap().coordinator("api").unwrap().autonomy,
+            Autonomy::AskOnWrite
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_a_project_without_a_database() {
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            account: Some(("acct".into(), "claude".into())),
+            ..Default::default()
+        };
+        let (s, ix) = load(&[project], &[], Vec::new(), 50);
+        assert_eq!(s.projects.len(), 1);
+        assert!(
+            s.coordinators
+                .iter()
+                .any(|c| c.id == "api" && c.title == "API")
+        );
+        assert!(ix.coordinators.contains_key("api"));
+        assert!(s.needs.is_empty() && s.quests.is_empty());
+        // Reading never creates the project's database.
+        assert!(!dir.join(".bellona").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn loads_epics_workers_and_needs_from_the_store() {
+        use bellona_core::{DecisionGateRecord, SandboxDenialRecord, ToolApprovalRecord};
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".bellona")).unwrap();
+        let store = StateStore::open(dir.join(".bellona").join("bellona.db")).unwrap();
+        store
+            .upsert_epic(
+                "e1",
+                "Add SSO login\nwith details",
+                "bellona/epic/e1",
+                "running",
+            )
+            .unwrap();
+        let worker = |task: &str, status: &str, conflict: bool| WorkerRecord {
+            task_id: task.into(),
+            epic_id: "e1".into(),
+            coordinator_id: "api".into(),
+            code: format!("w-{task}"),
+            title: "worker".into(),
+            backend: "codex".into(),
+            model: "gpt-5-codex".into(),
+            worktree_path: "/wt".into(),
+            status: status.into(),
+            is_conflict: conflict,
+            additions: 0,
+            deletions: 0,
+        };
+        store
+            .upsert_worker(&worker("t1", "waiting_decision", false))
+            .unwrap();
+        store
+            .upsert_worker(&worker("t2", "conflict", true))
+            .unwrap();
+        store
+            .upsert_worker(&worker("t3", "completed", false))
+            .unwrap();
+        store
+            .upsert_decision_gate(&DecisionGateRecord {
+                gate_id: "g1".into(),
+                task_id: "t1".into(),
+                domain: "API".into(),
+                question: "Which IdP?".into(),
+                options: vec!["Okta".into(), "Auth0".into()],
+                answer: None,
+                answered_by: None,
+                status: "pending".into(),
+            })
+            .unwrap();
+        store
+            .create_tool_approval(&ToolApprovalRecord {
+                approval_id: "a1".into(),
+                task_id: "t1".into(),
+                domain: "api".into(),
+                tool_kind: "shell".into(),
+                target: "npm install".into(),
+                status: "pending".into(),
+            })
+            .unwrap();
+        store
+            .record_sandbox_denial(&SandboxDenialRecord {
+                denial_id: "d1".into(),
+                worker_id: "t1".into(),
+                domain: "api".into(),
+                blocked_path: "/etc/hosts".into(),
+                reason: "outside scope".into(),
+                kind: "write".into(),
+                resolved: false,
+            })
+            .unwrap();
+        drop(store);
+
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            account: None,
+            ..Default::default()
+        };
+        let (s, ix) = load(&[project], &[], Vec::new(), 50);
+        let quest = s.quest("p1:e1").expect("the epic is a quest");
+        assert_eq!(quest.title, "Add SSO login");
+        assert_eq!(quest.coordinators, vec!["api".to_string()]);
+        assert_eq!(
+            (quest.stage, quest.side),
+            (Stage::Building, Some(SideState::Conflict))
+        );
+        let api = s.coordinator("api").unwrap();
+        assert_eq!(api.workers.len(), 3);
+        assert_eq!(api.workers[0].agent, "codex");
+        let mut kinds: Vec<_> = s.needs.iter().map(|n| n.kind).collect();
+        kinds.sort();
+        assert_eq!(
+            kinds,
+            vec![
+                NeedKind::Conflict,
+                NeedKind::Sandbox,
+                NeedKind::Approval,
+                NeedKind::Pr,
+                NeedKind::Question
+            ]
+        );
+        let gate = s.needs.iter().find(|n| n.id == "gate:g1").unwrap();
+        assert_eq!(gate.asker.worker.as_deref(), Some("w-t1"));
+        assert_eq!(gate.quest, "p1:e1");
+        assert_eq!(
+            ix.conflicts.get("conflict:t2").map(String::as_str),
+            Some("t2")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn usage_readings_raise_one_limit_item() {
+        let mut snapshot = Snapshot::default();
+        snapshot.accounts.push(AgentAccount {
+            id: "a1".into(),
+            agent: "claude".into(),
+            label: "Claude Code".into(),
+            window_pct: 0,
+            window_hours: 5,
+            resets_at: 0,
+        });
+        let shared = Arc::new(RwLock::new(snapshot));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let rt = CoreRuntime::new(shared.clone(), Index::default(), tx, None);
+        let mut deliver = || {
+            let events = rx.try_recv().unwrap_or_default();
+            let raised = events
+                .iter()
+                .filter(|e| matches!(e, Event::NeedRaised(_)))
+                .count();
+            let mut s = shared.write().unwrap();
+            events.into_iter().for_each(|e| s.apply(e));
+            raised
+        };
+        let soon = now() + 3600;
+        let high = serde_json::json!({"utilization": 0.93, "resetsAt": soon});
+
+        rt.record_usage("a1", &serde_json::json!({"utilization": 0.5}));
+        assert_eq!(deliver(), 0);
+        assert_eq!(shared.read().unwrap().accounts[0].window_pct, 50);
+        rt.record_usage("a1", &high);
+        assert_eq!(deliver(), 1);
+        // Still waiting: a second reading doesn't raise it again.
+        rt.record_usage("a1", &high);
+        assert_eq!(deliver(), 0);
+        assert_eq!(shared.read().unwrap().accounts[0].window_pct, 93);
+        // Answered "wait for the reset": quiet for the rest of this window.
+        rt.answer(
+            "limit:a1",
+            NeedAnswer {
+                option: Some(0),
+                text: None,
+                by: Actor::user(),
+                at: now(),
+            },
+            false,
+        )
+        .unwrap();
+        rt.record_usage("a1", &high);
+        assert_eq!(deliver(), 0);
+        // "Pause new work" pauses dispatch.
+        rt.reopen("limit:a1").unwrap();
+        rt.answer(
+            "limit:a1",
+            NeedAnswer {
+                option: Some(1),
+                text: None,
+                by: Actor::user(),
+                at: now(),
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            shared.read().unwrap().workspace.paused,
+            Some(PauseMode::Dispatch)
+        );
+        // An account Bellona doesn't know is ignored.
+        rt.record_usage("nobody", &high);
+        assert_eq!(deliver(), 0);
+    }
+
+    #[test]
+    fn carry_over_keeps_local_state() {
+        let mut prev = Snapshot::default();
+        prev.workspace.paused = Some(PauseMode::Dispatch);
+        let mut need = question_need("p1", "auth", "q", "g1", None, "?", &["a".into()], 1);
+        need.state = NeedState::Snoozed;
+        need.snoozed_until = Some(99);
+        prev.needs.push(need.clone());
+        let mut answered = need.clone();
+        answered.id = "gate:old".into();
+        answered.state = NeedState::Answered;
+        prev.needs.push(answered);
+
+        let mut next = Snapshot::default();
+        let mut fresh = need;
+        fresh.state = NeedState::Open;
+        fresh.snoozed_until = None;
+        next.needs.push(fresh);
+        carry_over(&prev, &mut next);
+        assert_eq!(next.workspace.paused, Some(PauseMode::Dispatch));
+        assert_eq!(next.needs[0].state, NeedState::Snoozed);
+        assert!(next.needs.iter().any(|n| n.id == "gate:old"));
+    }
+}

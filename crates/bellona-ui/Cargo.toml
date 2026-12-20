@@ -5,6 +5,7 @@ edition.workspace = true
 default-run = "bellona-ui"
 
 [dependencies]
+anyhow = { workspace = true }
 bellona-components = { path = "../bellona-components" }
 bellona-core = { path = "../bellona-core" }
 browser-core = { path = "../browser-core" }
@@ -15,6 +16,8 @@ orchestrator-ui = { path = "../orchestrator-ui" }
 terminal-core = { path = "../terminal-core" }
 terminal-ui = { path = "../terminal-ui" }
 tokio = { workspace = true }
+# Reading a worker's agent updates (`chat_core::agent`).
+futures = "0.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

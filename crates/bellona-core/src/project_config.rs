@@ -30,6 +30,28 @@ pub struct RoutingRule {
     pub provider: String,
 }
 
+/// A project rule from the Command Center's Rules editor: the sentence the user wrote and
+/// its structured form (`when` → `then`). Team rules live in [`ProjectConfig::rules`];
+/// personal ones in the user's settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectRule {
+    pub id: String,
+    /// `routing`, `review`, `autonomy`, `merge`, `approval`, `budgets`, `limits`, `paths`
+    /// or `accounts`.
+    pub section: String,
+    pub sentence: String,
+    #[serde(default)]
+    pub when: String,
+    #[serde(default)]
+    pub then: String,
+    #[serde(default = "rule_enabled")]
+    pub enabled: bool,
+}
+
+fn rule_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleNames {
     pub orchestrator: String,
@@ -72,6 +94,10 @@ pub struct ProjectConfig {
     pub approval_policy: RoleApprovalPolicy,
     #[serde(default)]
     pub role_capabilities: RoleCapabilityBindings,
+    /// Team-shareable rules from the Rules editor (routing, review, merge, protected
+    /// paths). Enabled routing rules are mirrored into [`Self::routing_rules`].
+    #[serde(default)]
+    pub rules: Vec<ProjectRule>,
 }
 
 impl ProjectConfig {
@@ -696,6 +722,7 @@ mod tests {
             custom_svg_paths: RoleSvgPaths::default(),
             approval_policy: RoleApprovalPolicy::default(),
             role_capabilities: RoleCapabilityBindings::default(),
+            rules: Vec::new(),
         };
 
         cfg.save(&dir).unwrap();

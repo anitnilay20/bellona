@@ -126,6 +126,15 @@ fn main() {
                 .menus(false),
             cx,
         );
+        let orchestrator_dir = bellona_core::config_dir::config_root()
+            .unwrap_or_else(|| PathBuf::from(".bellona"))
+            .join("orchestrator");
+        orchestrator_ui::init(
+            orchestrator_ui::Options::new("Bellona")
+                .data_dir(orchestrator_dir)
+                .menus(false),
+            cx,
+        );
 
         let store = SettingsStore::load_or_default();
         if let Some(saved_theme) = store.settings.theme_name.as_deref() {

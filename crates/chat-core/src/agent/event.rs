@@ -88,6 +88,9 @@ pub enum AgentEvent {
     Notice { kind: NoticeKind, text: String },
     /// The slash commands the agent offers now.
     Commands(Vec<SlashCommand>),
+    /// A usage-window reading, as the agent sends it (Claude Code's `rate_limit_info`:
+    /// `status`, `utilization`, `resetsAt`, `rateLimitType`).
+    RateLimit(Value),
     /// Anything else, by type.
     Other(String),
 }

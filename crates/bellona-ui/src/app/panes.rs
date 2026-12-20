@@ -257,7 +257,7 @@ impl App {
         if let Some(orch) = &self.orchestrator {
             return orch.clone();
         }
-        let orch = orchestrator_ui::panel(self.orchestrator_options(cx), cx);
+        let orch = orchestrator_ui::panel(self.orchestrator_options(cx), window, cx);
         cx.subscribe_in(
             &orch,
             window,
@@ -325,6 +325,9 @@ impl App {
         if let Some(orch) = &self.orchestrator {
             let options = self.orchestrator_options(cx);
             orch.update(cx, |o, cx| o.set_project_options(options, cx));
+        }
+        if self.core_runtime.is_some() {
+            self.reload_command_center(cx);
         }
         self.sync_chat_agent(moved, window, cx);
         cx.notify();
@@ -404,6 +407,7 @@ impl App {
                     cx.notify();
                 }
             }
+            ChatEvent::UsageLimit(reading) => self.record_usage(reading),
         }
     }
 

@@ -54,6 +54,16 @@ pub struct WorkerRecord {
     pub deletions: usize,
 }
 
+/// One epic (a quest, in the Command Center). `created_at` is in Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicRecord {
+    pub epic_id: String,
+    pub title: String,
+    pub branch_name: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionRecord {
     pub compaction_id: String,
@@ -131,6 +141,8 @@ impl StateStore {
     fn init_conn(conn: Connection) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // Workers' permission servers write to the same database from their own processes.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS epics (
@@ -479,6 +491,27 @@ impl StateStore {
         )?;
         let rows = stmt
             .query_map(params![epic_id], |r| r.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Every epic, newest first.
+    pub fn list_epics(&self) -> Result<Vec<EpicRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT epic_id, title, branch_name, status, CAST(strftime('%s', created_at) AS INTEGER)
+             FROM epics ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(EpicRecord {
+                    epic_id: r.get(0)?,
+                    title: r.get(1)?,
+                    branch_name: r.get(2)?,
+                    status: r.get(3)?,
+                    created_at: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                })
+            })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -868,6 +901,21 @@ impl StateStore {
             )
             .optional()?;
         Ok(found.is_some())
+    }
+
+    /// The status of one tool approval (`pending`, `allow_once`, `allow_session`,
+    /// `denied`), or `None` when there's no such approval.
+    pub fn tool_approval_status(&self, approval_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT status FROM tool_approvals WHERE approval_id = ?1",
+                params![approval_id],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     pub fn list_pending_tool_approvals(&self) -> Result<Vec<ToolApprovalRecord>> {

@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod mcp_registry;
 pub mod migration;
 pub mod multi_project;
+pub mod permission;
 pub mod project_config;
 pub mod rules;
 pub mod sandbox;
@@ -53,8 +54,8 @@ pub use discovery::{
     parse_ai_scan_output,
 };
 pub use gates::{
-    ApprovalDecision, ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, apply_approval_decision,
-    evaluate_tool_policy,
+    ApprovalDecision, ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, agent_command,
+    agent_permission_args, apply_approval_decision, evaluate_tool_policy,
 };
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 pub use hooks::{
@@ -77,15 +78,16 @@ pub use multi_project::{
     LinkedWorkspace, MultiProjectRollup, RootOrchestratorConfig, load_multi_project_rollup,
 };
 pub use project_config::{
-    ProjectConfig, ProjectRegistry, RoleCapabilityBindings, RoleNames, RoleSvgPaths, RoutingRule,
-    generate_rule_suggestions_streaming, generate_rule_suggestions_streaming_with_binary,
-    generate_rule_suggestions_sync, restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync,
-    run_provider_cli_in_dir_streaming, store_provider_api_key,
+    ProjectConfig, ProjectRegistry, ProjectRule, RoleCapabilityBindings, RoleNames, RoleSvgPaths,
+    RoutingRule, generate_rule_suggestions_streaming,
+    generate_rule_suggestions_streaming_with_binary, generate_rule_suggestions_sync,
+    restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync, run_provider_cli_in_dir_streaming,
+    store_provider_api_key,
 };
 pub use rules::{LoadedRule, RulesLoader};
 pub use sandbox::{GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease};
 pub use state::{
-    CheckpointRecord, CompactionRecord, DecisionGateRecord, DependencyContractRecord,
+    CheckpointRecord, CompactionRecord, DecisionGateRecord, DependencyContractRecord, EpicRecord,
     HookLogRecord, SandboxDenialRecord, StateStore, ToolApprovalRecord, WorkerRecord,
     WorkerTimelineRecord,
 };

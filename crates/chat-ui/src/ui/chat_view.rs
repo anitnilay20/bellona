@@ -106,6 +106,9 @@ pub enum ChatEvent {
     LocalServer(String),
     /// The user picked another provider + model before sending the first message.
     ProviderSelected(String),
+    /// The agent reported how much of its usage window is used (Claude Code's
+    /// `rate_limit_info`, as sent).
+    UsageLimit(serde_json::Value),
 }
 
 /// A provider and its models, offered in the model picker before a conversation starts.
@@ -809,6 +812,9 @@ impl ChatView {
             match event {
                 AgentUpdate::Event(event) => {
                     match &event {
+                        AgentEvent::RateLimit(info) => {
+                            cx.emit(ChatEvent::UsageLimit(info.clone()));
+                        }
                         AgentEvent::Commands(commands) => {
                             self.commands = commands
                                 .iter()

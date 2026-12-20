@@ -995,11 +995,13 @@ dependencies = [
 name = "bellona-ui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bellona-components",
  "bellona-core",
  "browser-core",
  "browser-ui",
  "chat-ui",
+ "futures",
  "gpui-kit",
  "ide-ui",
  "image",
@@ -6578,20 +6580,25 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 name = "orchestrator-core"
 version = "0.1.0"
 dependencies = [
- "bellona-core",
+ "anyhow",
  "serde",
- "uuid",
+ "serde_json",
 ]
 
 [[package]]
 name = "orchestrator-ui"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bellona-components",
  "bellona-core",
  "gpui-kit",
  "image",
+ "objc2-app-kit 0.3.2",
  "orchestrator-core",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

@@ -1,12 +1,28 @@
 [package]
 name = "orchestrator-ui"
-description = "2.5D Isometric Command Map and Coordinator/Worker visualization for Bellona."
+description = "The orchestrator Command Center (board, waiting items, settings, agent tools) and the isometric command map for Bellona."
 version.workspace = true
 edition.workspace = true
 
+[features]
+# The design scenarios and the Simulate button (`open_fixtures_window`), with no real agents.
+fixtures = ["orchestrator-core/fixtures"]
+
 [dependencies]
+anyhow = { workspace = true }
 bellona-components = { path = "../bellona-components" }
 bellona-core = { path = "../bellona-core" }
 orchestrator-core = { path = "../orchestrator-core" }
 gpui-kit = { workspace = true }
 image = "0.25"
+uuid = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reads the system "Reduce motion" setting.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+
+[[example]]
+name = "command_center"
+required-features = ["fixtures"]

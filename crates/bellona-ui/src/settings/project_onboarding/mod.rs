@@ -1023,6 +1023,7 @@ impl OnboardingView {
                 worker: self.role_worker_name.clone(),
             },
             custom_svg_paths,
+            orchestrator: Default::default(),
         };
         // The wizard is reused for subsequent projects. Keep their domain files separate.
         self.project_id = Uuid::new_v4();

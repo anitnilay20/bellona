@@ -554,6 +554,7 @@ mod tests {
             cow_worktrees_enabled: true,
             roles: Default::default(),
             custom_svg_paths: Default::default(),
+            orchestrator: Default::default(),
         };
         let settings = BellonaSettings {
             active_project: Some(project_id),

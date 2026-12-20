@@ -1,3 +1,11 @@
+use crate::backend::{
+    answer_decision_gate, approve_temp_lease, cleanup_domain_worktree, compact_domain_context,
+    create_cross_repo_contract, create_domain_worktree, deliver_worker_changes,
+    fetch_remote_or_cloud_patch, load_domain_timeline, merge_domain_worktree, query_unit_ledger,
+    rebase_domain_worktree, register_dispatched_worker, resolve_any_contract,
+    resolve_worker_tool_approval, toggle_multi_project_root, toggle_workspace_in_root,
+    update_budget_cap, update_project_approval_mode,
+};
 use bellona_components::{IconButton, SquircleCard, radius};
 use bellona_core::{ApprovalDecision, ApprovalMode};
 use gpui_kit::assets::IconName;
@@ -9,14 +17,6 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use orchestrator_core::{
-    answer_decision_gate, approve_temp_lease, cleanup_domain_worktree, compact_domain_context,
-    create_cross_repo_contract, create_domain_worktree, deliver_worker_changes,
-    fetch_remote_or_cloud_patch, load_domain_timeline, merge_domain_worktree, query_unit_ledger,
-    rebase_domain_worktree, register_dispatched_worker, resolve_any_contract,
-    resolve_worker_tool_approval, toggle_multi_project_root, toggle_workspace_in_root,
-    update_budget_cap, update_project_approval_mode,
-};
 
 use crate::artifacts::render_artifacts_drawer;
 use crate::diff_drawer::{DiffReviewState, render_diff_review_drawer};

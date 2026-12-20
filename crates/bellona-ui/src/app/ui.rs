@@ -31,6 +31,7 @@ impl Render for App {
         let app_for_browser = cx.entity().clone();
         let app_for_terminal = cx.entity().clone();
         let app_for_browser_full_width = cx.entity().clone();
+        let app_for_rail = cx.entity().clone();
         let active = cx.global::<Router>().active_route();
         let border_color = cx.theme().border;
 
@@ -42,10 +43,14 @@ impl Render for App {
                 .chat
                 .clone()
                 .map(|c| c.update(cx, |chat, cx| chat.title_controls(cx))),
-            Route::Orchestrator => self
+            Route::Orchestrator if self.classic_map => self
                 .orchestrator
                 .clone()
                 .map(|o| o.update(cx, |orch, cx| orch.title_controls(cx))),
+            Route::Orchestrator => self
+                .command_center
+                .clone()
+                .map(|c| c.update(cx, |cc, cx| cc.title_controls(cx).into_any_element())),
             _ => None,
         };
         let main_island = div()
@@ -187,6 +192,12 @@ impl Render for App {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // ⌘⇧I opens the Command Center's inbox from anywhere in the app.
+            .on_action(cx.listener(
+                |this, _: &orchestrator_ui::actions::OpenInbox, window, cx| {
+                    this.open_inbox(window, cx)
+                },
+            ))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.toggle_sidebar(cx);
             }))
@@ -234,10 +245,16 @@ impl Render for App {
                     .child(
                         NavRail::new()
                             .active(active)
-                            .on_select(|route, _window, cx| {
+                            .on_select(move |route, _window, cx| {
+                                let again = cx.global::<Router>().active_route() == route;
                                 cx.update_global::<Router, _>(|router, _| {
                                     router.push(route);
                                 });
+                                // The logo again: back to the Command Center's home.
+                                if again && route == Route::Orchestrator {
+                                    app_for_rail
+                                        .update(cx, |this, cx| this.command_center_home(cx));
+                                }
                             }),
                     )
                     .when(self.sidebar_open, |row| {
@@ -262,11 +279,16 @@ impl App {
         let new_chat = self.chat.clone();
         let agent_rows = (active == Route::Chats).then(|| self.render_chat_agents(cx));
         let has_agent = agent_rows.as_ref().is_some_and(|(_, picked)| *picked);
+        let cc_snapshot = (active == Route::Orchestrator && !self.classic_map)
+            .then(|| super::command_center::snapshot(cx))
+            .flatten();
+        let app_entity = cx.entity().clone();
         let settings = &cx.global::<SettingsStore>().settings;
 
         let sidebar_title = match active {
             Route::Chats => "Chats",
-            Route::Orchestrator => "Command Map",
+            Route::Orchestrator if self.classic_map => "Command Map",
+            Route::Orchestrator => "Command Center",
             Route::Ide => "Workspace",
             Route::Settings(_) => "Settings",
         };
@@ -417,7 +439,92 @@ impl App {
                                 });
                             }),
                     );
+                } else if let Some(snapshot) = cc_snapshot {
+                    // Projects and their coordinators; a coordinator opens its view.
+                    let cc = self.command_center.clone();
+                    sb = sb.child(section_label("Projects", cx));
+                    for (pix, project) in snapshot.projects.iter().enumerate() {
+                        sb = sb.child(SidebarRow::new(
+                            ("sb-cc-proj", pix),
+                            IconName::Folder,
+                            project.name.clone(),
+                        ));
+                        let coordinators = snapshot
+                            .coordinators
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| c.project == project.id);
+                        for (cix, c) in coordinators {
+                            let cc = cc.clone();
+                            let id = c.id.clone();
+                            sb = sb.child(
+                                SidebarRow::new(
+                                    ("sb-cc-coord", cix),
+                                    IconName::Bot,
+                                    c.title.clone(),
+                                )
+                                .trailing(c.workers.len().to_string())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(cc) = &cc {
+                                        let id = id.clone();
+                                        cc.update(cx, |cc, cx| cc.open_coordinator(id, cx));
+                                    }
+                                }),
+                            );
+                        }
+                    }
+                    let open_needs = self.needs_count;
+                    let recap_cc = cc.clone();
+                    sb = sb
+                        .child(section_label("Views", cx))
+                        .child(
+                            SidebarRow::new("sb-cc-needs", IconName::Inbox, "Needs you")
+                                .trailing(open_needs.to_string())
+                                .on_click(move |_, _, cx| {
+                                    if let Some(cc) = &cc {
+                                        cc.update(cx, |cc, cx| cc.open_inbox_at(None, cx));
+                                    }
+                                }),
+                        )
+                        .child({
+                            let cc = recap_cc;
+                            SidebarRow::new("sb-cc-recap", IconName::CalendarDays, "Daily recap")
+                                .on_click(move |_, _, cx| {
+                                    if let Some(cc) = &cc {
+                                        cc.update(cx, |cc, cx| {
+                                            cc.navigate(orchestrator_ui::Screen::Recap, cx)
+                                        });
+                                    }
+                                })
+                        })
+                        .child(
+                            SidebarRow::new("sb-cc-rules", IconName::ListChecks, "Project rules")
+                                .on_click(|_, _, cx| {
+                                    cx.update_global::<Router, _>(|r, _| {
+                                        r.push(Route::Settings(SettingRoutes::Rules))
+                                    });
+                                }),
+                        )
+                        .child(
+                            SidebarRow::new("sb-cc-classic", IconName::Map, "Classic Command Map")
+                                .on_click(move |_, _, cx| {
+                                    app_entity.update(cx, |this, cx| {
+                                        this.classic_map = true;
+                                        cx.notify();
+                                    });
+                                }),
+                        );
                 } else if let Some(orch) = self.orchestrator.clone() {
+                    let back = app_entity.clone();
+                    sb = sb.child(
+                        SidebarRow::new("sb-cc-back", IconName::LayoutDashboard, "Command Center")
+                            .on_click(move |_, _, cx| {
+                                back.update(cx, |this, cx| {
+                                    this.classic_map = false;
+                                    cx.notify();
+                                });
+                            }),
+                    );
                     let view = orch.read(cx);
                     let expanded = view.orch.expanded_cluster;
                     let clusters: Vec<(usize, String, String)> = view
@@ -497,6 +604,14 @@ impl App {
                                 });
                             }),
                     )
+                    .child(self.settings_integration(
+                        "sb-set-rules",
+                        Icon::new(IconName::ListChecks),
+                        "Project Rules",
+                        SettingRoutes::Rules,
+                        tab,
+                        cx,
+                    ))
                     .child(
                         SidebarRow::new("sb-set-envs", IconName::Server, "Environments")
                             .active(tab == SettingRoutes::Environments)
@@ -769,7 +884,10 @@ impl App {
                 chat.into_any_element()
             }
             Route::Ide => self.ensure_ide(window, cx).into_any_element(),
-            Route::Orchestrator => self.ensure_orchestrator(window, cx).into_any_element(),
+            Route::Orchestrator if self.classic_map => {
+                self.ensure_orchestrator(window, cx).into_any_element()
+            }
+            Route::Orchestrator => self.ensure_command_center(window, cx).into_any_element(),
             Route::Settings(_) => self.settings_view.clone().into_any_element(),
         }
     }

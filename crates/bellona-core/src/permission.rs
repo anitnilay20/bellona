@@ -1,0 +1,247 @@
+//! The permission gate for background workers, whatever agent runs them.
+//!
+//! An agent asks before it runs a tool its own mode doesn't allow. The worker's backend
+//! hands each ask to [`PermissionGate::decide`], with the tool's canonical name (`Read`,
+//! `Edit`, `Write`, `Bash`, …) and input. The gate checks it against the worker's approval
+//! mode ([`evaluate_tool_policy`]). When the mode asks, the request becomes a pending tool
+//! approval in the project's state store, which the Command Center shows in the Inbox,
+//! and the gate waits until it's answered there.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::Result;
+use serde_json::Value;
+
+use crate::gates::{ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, evaluate_tool_policy};
+use crate::state::StateStore;
+
+/// What the gate answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Allow,
+    /// Refused, with a message for the agent.
+    Deny(String),
+}
+
+/// What a tool call does, as the approval policy sees it: `read`, `write` or `shell`,
+/// and its target (a path relative to the worktree, or a command). Anything it doesn't
+/// know counts as `shell`, so it's asked about.
+pub fn classify(tool: &str, input: &Value, worktree: &Path) -> (&'static str, String) {
+    let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or_default();
+    let path = |key: &str| {
+        let p = Path::new(text(key));
+        p.strip_prefix(worktree).unwrap_or(p).display().to_string()
+    };
+    match tool {
+        "Read" | "Glob" | "Grep" | "LS" | "TodoWrite" | "WebSearch" => ("read", path("file_path")),
+        "Edit" | "MultiEdit" | "Write" => ("write", path("file_path")),
+        "NotebookEdit" => ("write", path("notebook_path")),
+        "Bash" => ("shell", text("command").to_string()),
+        other => ("shell", format!("{other} {input}")),
+    }
+}
+
+/// One worker's gate.
+pub struct PermissionGate {
+    pub store: StateStore,
+    pub task_id: String,
+    pub domain: String,
+    /// The worker's domain globs: writes inside them are in scope.
+    pub globs: Vec<String>,
+    pub mode: ApprovalMode,
+    pub worktree: PathBuf,
+    /// How often to look for an answer while one is pending.
+    pub poll: Duration,
+}
+
+impl PermissionGate {
+    /// The gate for a worker of the project whose state store is `store`.
+    pub fn open(
+        store: &Path,
+        task_id: &str,
+        domain: &str,
+        globs: Vec<String>,
+        mode: ApprovalMode,
+        worktree: &Path,
+    ) -> Result<Self> {
+        Ok(Self {
+            store: StateStore::open(store)?,
+            task_id: task_id.into(),
+            domain: domain.into(),
+            globs,
+            mode,
+            worktree: worktree.into(),
+            poll: Duration::from_millis(500),
+        })
+    }
+
+    /// Allowed by the mode, refused by it, or what the user answered in the Inbox. Blocks
+    /// while the answer is pending; call it off the async runtime.
+    pub fn decide(&self, tool: &str, input: &Value) -> Decision {
+        let (kind, target) = classify(tool, input, &self.worktree);
+        let policy = RoleApprovalPolicy {
+            project_mode: self.mode,
+            ..Default::default()
+        };
+        let outcome = evaluate_tool_policy(
+            &self.store,
+            &policy,
+            "worker",
+            &self.task_id,
+            &self.domain,
+            &self.globs,
+            kind,
+            &target,
+        );
+        let rec = match outcome {
+            Ok(ToolCheckOutcome::Allowed) => return Decision::Allow,
+            Ok(ToolCheckOutcome::DeniedReadOnly(why)) => return Decision::Deny(why),
+            Ok(ToolCheckOutcome::PendingPrompt(rec)) => rec,
+            Err(e) => return Decision::Deny(format!("Bellona couldn't check: {e}")),
+        };
+        let _ = self
+            .store
+            .update_worker_status(&self.task_id, "waiting_approval", false);
+        loop {
+            match self.store.tool_approval_status(&rec.approval_id) {
+                Ok(Some(s)) if s == "pending" => std::thread::sleep(self.poll),
+                Ok(Some(s)) if s.starts_with("allow") => return Decision::Allow,
+                Ok(_) => {
+                    return Decision::Deny(format!(
+                        "The user declined {kind} `{target}` in Bellona. Don't retry it; find \
+                         another way or say what you need."
+                    ));
+                }
+                Err(e) => return Decision::Deny(format!("Bellona couldn't check: {e}")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::WorkerRecord;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn gate(dir: &Path, mode: ApprovalMode) -> PermissionGate {
+        let mut g = PermissionGate::open(
+            &dir.join("bellona.db"),
+            "t1",
+            "api",
+            vec!["api/**".into()],
+            mode,
+            Path::new("/wt/t1"),
+        )
+        .unwrap();
+        g.poll = Duration::from_millis(20);
+        g
+    }
+
+    fn temp() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bellona-gate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn tool_calls_are_read_write_or_shell() {
+        let wt = Path::new("/wt/t1");
+        assert_eq!(
+            classify("Edit", &json!({"file_path": "/wt/t1/api/a.rs"}), wt),
+            ("write", "api/a.rs".into())
+        );
+        assert_eq!(
+            classify("Bash", &json!({"command": "cargo test"}), wt),
+            ("shell", "cargo test".into())
+        );
+        assert_eq!(classify("Read", &json!({"file_path": "/x"}), wt).0, "read");
+        assert_eq!(classify("WebFetch", &json!({"url": "u"}), wt).0, "shell");
+    }
+
+    #[test]
+    fn a_pending_ask_waits_for_the_inbox_answer() {
+        let dir = temp();
+        let g = Arc::new(gate(&dir, ApprovalMode::AskOnWriteShell));
+        g.store
+            .upsert_worker(&WorkerRecord {
+                task_id: "t1".into(),
+                epic_id: "e1".into(),
+                coordinator_id: "api".into(),
+                code: "w1".into(),
+                title: "w".into(),
+                backend: "claude".into(),
+                model: "default".into(),
+                worktree_path: "/wt/t1".into(),
+                status: "running".into(),
+                is_conflict: false,
+                additions: 0,
+                deletions: 0,
+            })
+            .unwrap();
+        assert_eq!(
+            g.decide("Read", &json!({"file_path": "/wt/t1/api/a.rs"})),
+            Decision::Allow
+        );
+
+        // The app answers from its own connection, as the Command Center does.
+        let app = StateStore::open(dir.join("bellona.db")).unwrap();
+        let next_pending = || loop {
+            if let Some(p) = app.list_pending_tool_approvals().unwrap().pop() {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let asking = {
+            let g = g.clone();
+            std::thread::spawn(move || g.decide("Bash", &json!({"command": "cargo test"})))
+        };
+        let pending = next_pending();
+        assert_eq!(
+            (pending.tool_kind.as_str(), pending.target.as_str()),
+            ("shell", "cargo test")
+        );
+        assert_eq!(
+            app.list_workers().unwrap().pop().unwrap().status,
+            "waiting_approval"
+        );
+        app.resolve_tool_approval(&pending.approval_id, "allow_once", false)
+            .unwrap();
+        assert_eq!(asking.join().unwrap(), Decision::Allow);
+
+        let asking = {
+            let g = g.clone();
+            std::thread::spawn(move || g.decide("Write", &json!({"file_path": "/wt/t1/x"})))
+        };
+        let pending = next_pending();
+        app.resolve_tool_approval(&pending.approval_id, "denied", false)
+            .unwrap();
+        assert!(matches!(asking.join().unwrap(), Decision::Deny(_)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn modes_decide_without_asking_where_they_can() {
+        let dir = temp();
+        let edit = json!({"file_path": "/wt/t1/api/a.rs"});
+        let scoped = gate(&dir, ApprovalMode::ScopedAutoApprove);
+        assert_eq!(scoped.decide("Edit", &edit), Decision::Allow);
+        let full = gate(&dir, ApprovalMode::FullAccess);
+        assert_eq!(
+            full.decide("Bash", &json!({"command": "rm -rf x"})),
+            Decision::Allow
+        );
+        let plan = gate(&dir, ApprovalMode::ReadOnlyPlan);
+        assert!(matches!(plan.decide("Edit", &edit), Decision::Deny(_)));
+        assert!(
+            scoped
+                .store
+                .list_pending_tool_approvals()
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

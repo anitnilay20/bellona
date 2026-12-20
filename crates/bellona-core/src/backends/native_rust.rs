@@ -791,6 +791,7 @@ mod tests {
             prompt: "Write hello.txt".into(),
             command_override: None,
             use_sandbox: false,
+            approval: Default::default(),
         };
 
         let (tx, mut rx) = mpsc::channel(32);

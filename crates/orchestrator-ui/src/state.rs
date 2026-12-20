@@ -7,7 +7,9 @@ use gpui_kit::component::{ActiveTheme as _, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use image::{Frame, RgbaImage};
-use orchestrator_core::{ProjectSnapshot, ROOT_X, ROOT_Y, WORLD_H, WORLD_W, cluster_coords};
+use orchestrator_core::{ROOT_X, ROOT_Y, WORLD_H, WORLD_W, cluster_coords};
+
+use crate::backend::ProjectSnapshot;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HoveredUnit {

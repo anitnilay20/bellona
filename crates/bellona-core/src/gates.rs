@@ -46,6 +46,90 @@ impl ApprovalMode {
     }
 }
 
+impl ApprovalMode {
+    /// How much a mode allows without asking, lowest first.
+    fn rank(self) -> u8 {
+        match self {
+            Self::ReadOnlyPlan => 0,
+            Self::AskOnWriteShell => 1,
+            Self::ScopedAutoApprove => 2,
+            Self::FullAccess => 3,
+        }
+    }
+
+    /// The more permissive of `self` and `other`.
+    pub fn at_least(self, other: Self) -> Self {
+        if other.rank() > self.rank() {
+            other
+        } else {
+            self
+        }
+    }
+}
+
+/// The flags that make an agent CLI run in `mode` for one prompt, non-interactively, by
+/// the program's file name. Nobody can answer a permission prompt there, so a mode's
+/// "ask" means the agent is refused instead. Ask on write is Claude's and Antigravity's
+/// own default, so it needs no flag. Fails for a mode Bellona can't express for that CLI,
+/// so an agent never runs with more access than its mode.
+pub fn agent_permission_args(program: &str, mode: ApprovalMode) -> Result<Vec<String>> {
+    let name = program_name(program);
+    let args: &[&str] = match (name, mode) {
+        ("claude", ApprovalMode::ReadOnlyPlan) => &["--permission-mode", "plan"],
+        ("claude", ApprovalMode::AskOnWriteShell) => &[],
+        ("claude", ApprovalMode::ScopedAutoApprove) => &["--permission-mode", "acceptEdits"],
+        ("claude", ApprovalMode::FullAccess) => &["--dangerously-skip-permissions"],
+        // `codex exec` never asks; its sandbox is what holds it back.
+        ("codex", ApprovalMode::ReadOnlyPlan | ApprovalMode::AskOnWriteShell) => {
+            &["--sandbox", "read-only"]
+        }
+        ("codex", ApprovalMode::ScopedAutoApprove) => &["--sandbox", "workspace-write"],
+        ("codex", ApprovalMode::FullAccess) => &["--sandbox", "danger-full-access"],
+        ("agy", ApprovalMode::ReadOnlyPlan) => &["--mode", "plan"],
+        ("agy", ApprovalMode::AskOnWriteShell) => &[],
+        ("agy", ApprovalMode::ScopedAutoApprove) => &["--mode", "accept-edits"],
+        ("agy", ApprovalMode::FullAccess) => &["--dangerously-skip-permissions"],
+        (_, ApprovalMode::AskOnWriteShell) => &[],
+        _ => anyhow::bail!(
+            "Bellona can't run {name} in {} mode, so it didn't start it.",
+            mode.label()
+        ),
+    };
+    Ok(args.iter().map(|a| a.to_string()).collect())
+}
+
+/// The command that runs `program` on `prompt` once, non-interactively, held to `mode`:
+/// `claude -p`, `codex exec`, `agy -p`, else `program <prompt>`.
+pub fn agent_command(program: &str, prompt: &str, mode: ApprovalMode) -> Result<Vec<String>> {
+    let flags = agent_permission_args(program, mode)?;
+    let mut argv = vec![program.to_string()];
+    match program_name(program) {
+        "claude" => {
+            argv.push("-p".into());
+            argv.extend(flags);
+        }
+        "codex" => {
+            argv.push("exec".into());
+            argv.extend(flags);
+        }
+        // Go-style flags: all of them before `-p <prompt>`.
+        "agy" => {
+            argv.extend(flags);
+            argv.push("-p".into());
+        }
+        _ => argv.extend(flags),
+    }
+    argv.push(prompt.to_string());
+    Ok(argv)
+}
+
+fn program_name(program: &str) -> &str {
+    std::path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(program)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct RoleApprovalPolicy {
     #[serde(default)]
@@ -275,5 +359,76 @@ mod tests {
             .unwrap(),
             ToolCheckOutcome::PendingPrompt(_)
         ));
+    }
+
+    #[test]
+    fn each_mode_maps_to_the_agent_cli_flags() {
+        let args = |p: &str, m| agent_permission_args(p, m).unwrap().join(" ");
+        assert_eq!(
+            args("claude", ApprovalMode::ReadOnlyPlan),
+            "--permission-mode plan"
+        );
+        assert_eq!(args("claude", ApprovalMode::AskOnWriteShell), "");
+        assert_eq!(
+            args("/opt/bin/claude", ApprovalMode::ScopedAutoApprove),
+            "--permission-mode acceptEdits"
+        );
+        assert_eq!(
+            args("claude", ApprovalMode::FullAccess),
+            "--dangerously-skip-permissions"
+        );
+        assert_eq!(
+            args("codex", ApprovalMode::AskOnWriteShell),
+            "--sandbox read-only"
+        );
+        assert_eq!(
+            args("codex", ApprovalMode::ScopedAutoApprove),
+            "--sandbox workspace-write"
+        );
+        assert_eq!(args("agy", ApprovalMode::ReadOnlyPlan), "--mode plan");
+        assert_eq!(
+            args("agy", ApprovalMode::ScopedAutoApprove),
+            "--mode accept-edits"
+        );
+        // An unknown CLI runs only in its own default (ask) mode.
+        assert_eq!(args("my-agent", ApprovalMode::AskOnWriteShell), "");
+        assert!(agent_permission_args("my-agent", ApprovalMode::ReadOnlyPlan).is_err());
+        assert!(agent_permission_args("my-agent", ApprovalMode::FullAccess).is_err());
+    }
+
+    #[test]
+    fn agent_commands_run_one_prompt_non_interactively() {
+        let cmd = |p: &str, m| agent_command(p, "fix it", m).unwrap().join(" ");
+        assert_eq!(
+            cmd("claude", ApprovalMode::ScopedAutoApprove),
+            "claude -p --permission-mode acceptEdits fix it"
+        );
+        assert_eq!(
+            cmd("claude", ApprovalMode::AskOnWriteShell),
+            "claude -p fix it"
+        );
+        assert_eq!(
+            cmd("codex", ApprovalMode::FullAccess),
+            "codex exec --sandbox danger-full-access fix it"
+        );
+        assert_eq!(
+            cmd("agy", ApprovalMode::ReadOnlyPlan),
+            "agy --mode plan -p fix it"
+        );
+        assert_eq!(
+            cmd("my-agent", ApprovalMode::AskOnWriteShell),
+            "my-agent fix it"
+        );
+    }
+
+    #[test]
+    fn at_least_only_raises() {
+        use ApprovalMode::*;
+        assert_eq!(
+            AskOnWriteShell.at_least(ScopedAutoApprove),
+            ScopedAutoApprove
+        );
+        assert_eq!(FullAccess.at_least(ReadOnlyPlan), FullAccess);
+        assert_eq!(ReadOnlyPlan.at_least(ReadOnlyPlan), ReadOnlyPlan);
     }
 }

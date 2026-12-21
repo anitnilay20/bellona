@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use bellona_core::settings::{
     AgentConnection, AgentConnectionType, ApiDialect, BellonaSettings, ProjectSettings,
-    RpcTransport, project_icons_dir,
+    project_icons_dir,
 };
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, RoleNames, RoleSvgPaths, RoutingRule,
@@ -74,14 +74,7 @@ struct RovoScan {
 
 impl RovoScan {
     fn for_agent(agent: &AgentConnection) -> Option<Self> {
-        let binary = match &agent.agent_type {
-            AgentConnectionType::LocalCli { binary, .. } => binary.trim().to_owned(),
-            AgentConnectionType::Protocol {
-                transport: RpcTransport::Stdio,
-                endpoint,
-            } => crate::app::split_command(endpoint).into_iter().next()?,
-            _ => return None,
-        };
+        let binary = crate::app::local_program(agent)?;
         (Path::new(&binary).file_name()? == "rovo").then_some(Self { binary })
     }
 
@@ -1066,9 +1059,9 @@ fn copy_svg_to_dir(icons_dir: &std::path::Path, role_key: &str, src: &std::path:
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentConnection, AgentConnectionType, RovoScan, RpcTransport, Uuid, agent_provider_key,
-        provider_short,
+        AgentConnection, AgentConnectionType, RovoScan, Uuid, agent_provider_key, provider_short,
     };
+    use bellona_core::settings::RpcTransport;
 
     fn local(binary: &str) -> AgentConnection {
         serde_json::from_value(serde_json::json!({

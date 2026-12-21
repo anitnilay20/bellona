@@ -1,5 +1,5 @@
 mod agents;
-pub(crate) use agents::split_command;
+pub(crate) use agents::local_program;
 mod command_center;
 pub(crate) use command_center::active_project_slug;
 mod mcp;

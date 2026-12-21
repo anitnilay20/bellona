@@ -206,8 +206,20 @@ pub(crate) fn chat_options(agent: &AgentConnection) -> Result<AgentOptions, &'st
     Ok(options)
 }
 
+/// The executable shared by local chat and project discovery.
+pub(crate) fn local_program(agent: &AgentConnection) -> Option<String> {
+    match &agent.agent_type {
+        AgentConnectionType::LocalCli { binary, .. } => Some(binary.trim().to_owned()),
+        AgentConnectionType::Protocol {
+            transport: RpcTransport::Stdio,
+            endpoint,
+        } => split_command(endpoint).into_iter().next(),
+        _ => None,
+    }
+}
+
 /// A program's file name (`/opt/bin/claude` → `claude`).
-fn program_name(program: &str) -> String {
+pub(super) fn program_name(program: &str) -> String {
     Path::new(program.trim())
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -285,7 +297,7 @@ fn coderabbit_args(args: &[String]) -> Vec<String> {
 }
 
 /// A command line split into words: spaces separate them, quotes keep them together.
-pub(crate) fn split_command(line: &str) -> Vec<String> {
+fn split_command(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word = String::new();
     let mut quote = None;

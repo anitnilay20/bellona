@@ -32,7 +32,8 @@ about the likely owner, or `list_needs` and `quest_status` for what is in flight
   - `autonomy`: the most its workers may do without asking (`read_only_plan`,
     `ask_on_write`, `scoped_auto_approve`, `full_access`). Leave it out to follow the
     project.
-  - `budget_usd`, `max_workers`, `ask_before_merge`.
+  - `budget_usd` (what its workers may spend a day, in USD), `max_workers`,
+    `ask_before_merge`.
 - `brief`: standing instructions every worker it starts gets, in the user's words.
 - `keywords`: words that should route tasks to it (`stripe`, `refunds`).
 - `agent`: only when the user names one; otherwise the project's routing picks it.

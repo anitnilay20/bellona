@@ -320,7 +320,7 @@ impl CoreEngine {
             tokens_saved,
             cost,
         )?;
-        let spent = self.store.query_project_spend()?.cost_usd;
+        let spent = self.store.query_project_spend_today()?.cost_usd;
         let policy = self.store.get_budget_policy("project")?;
         if let Some(limit) = policy.limit_usd {
             if spent >= limit {

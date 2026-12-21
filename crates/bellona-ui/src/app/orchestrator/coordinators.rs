@@ -2,7 +2,7 @@
 //!
 //! A coordinator is a domain in the project's `.bellona/project.json`, plus a
 //! [`CoordinatorSpec`] with its boundaries and rules: folders it skips, paths its workers
-//! may never write, an approval cap, a spending cap, a worker limit, merges that need the
+//! may never write, an approval cap, a daily spending cap, a worker limit, merges that need the
 //! user, and a brief for every worker. The New coordinator form, the orchestrator's
 //! `create_coordinator` tool, a request typed to the orchestrator and a task no
 //! coordinator owns all end in [`CoreRuntime::put_coordinator`].
@@ -247,7 +247,7 @@ impl CoreRuntime {
     }
 
     /// Fails when `coordinator` may not start another worker: at its worker limit, or past
-    /// its spending cap.
+    /// its daily spending cap.
     pub(super) fn check_guards(&self, project: &str, coordinator: &str) -> anyhow::Result<()> {
         let (title, guards, running) = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
@@ -282,12 +282,12 @@ impl CoreRuntime {
                 .as_deref()
                 .and_then(open_store)
                 .zip(domain)
-                .and_then(|(store, d)| store.query_unit_spend(&d).ok())
+                .and_then(|(store, d)| store.query_unit_spend_today(&d).ok())
                 .map_or(0.0, |s| s.cost_usd);
             if spent >= f64::from(cap) {
                 bail!(
-                    "{title} has spent ${spent:.2} of its ${cap} cap. Raise its cap to start \
-                     more work there."
+                    "{title} has spent ${spent:.2} of its ${cap} daily cap today. Raise its cap \
+                     to start more work there before tomorrow."
                 );
             }
         }
@@ -332,7 +332,7 @@ impl CoreRuntime {
 
         // Saving the first domain mustn't hide the ones the project had without a list:
         // those saved at onboarding, else the discovered ones.
-        let mut cfg = rules::project_config(&project);
+        let mut cfg = rules::project_config(&project)?;
         if cfg.domains.is_empty() {
             cfg.domains = domains(&project);
         }

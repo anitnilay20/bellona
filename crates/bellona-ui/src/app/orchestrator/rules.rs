@@ -199,12 +199,16 @@ fn sync_routing(cfg: &mut ProjectConfig) {
 /// `project`'s config, or a new one that keeps the domains the project already shows:
 /// those saved at onboarding, else the discovered ones. Saving a rule, a mode or a
 /// coordinator to a project without a `.bellona` config mustn't swap the domains it was
-/// onboarded with for freshly discovered ones.
-pub(super) fn project_config(project: &ProjectRef) -> ProjectConfig {
-    ProjectConfig::load(&project.root).unwrap_or_else(|_| {
-        let mut c = config(&project.root);
-        c.domains = domains(project);
-        c
+/// onboarded with for freshly discovered ones. A config that's there but broken is an
+/// error: saving must never replace it.
+pub(super) fn project_config(project: &ProjectRef) -> anyhow::Result<ProjectConfig> {
+    Ok(match ProjectConfig::load_if_present(&project.root)? {
+        Some(c) => c,
+        None => {
+            let mut c = config(&project.root);
+            c.domains = domains(project);
+            c
+        }
     })
 }
 
@@ -295,7 +299,7 @@ impl CoreRuntime {
         rules: &[Rule],
         removed_tag: Option<String>,
     ) -> anyhow::Result<()> {
-        let mut cfg = project_config(project);
+        let mut cfg = project_config(project)?;
         if let Some(tag) = removed_tag {
             cfg.routing_rules
                 .retain(|r| !r.tag.eq_ignore_ascii_case(&tag));
@@ -415,7 +419,7 @@ impl CoreRuntime {
             || before.coordinator_approval != policy.coordinator_approval
             || before.worker_approval != policy.worker_approval;
         if approval_changed {
-            let mut cfg = project_config(&project);
+            let mut cfg = project_config(&project)?;
             cfg.approval_policy = RoleApprovalPolicy {
                 project_mode: mode(policy.approval),
                 coordinator_mode: policy.coordinator_approval.map(mode),
@@ -535,7 +539,7 @@ mod tests {
             saved_domains: vec![api.clone()],
             ..Default::default()
         };
-        let mut cfg = project_config(&project);
+        let mut cfg = project_config(&project).unwrap();
         assert_eq!(cfg.domains, vec![api.clone()]);
 
         // Once the config exists, it wins over what onboarding saved.
@@ -548,9 +552,15 @@ mod tests {
         ))];
         cfg.save(dir.path()).unwrap();
         project.saved_domains.clear();
-        let back = project_config(&project);
+        let back = project_config(&project).unwrap();
         assert_eq!(back.domains, vec![api]);
         assert_eq!(back.rules.len(), 1);
+
+        // A config that's there but broken is an error, so nothing saves over it.
+        let path = ProjectConfig::config_path(dir.path());
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(project_config(&project).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
 
         // With nothing saved at onboarding, a new config starts from discovery.
         let bare = tempfile::tempdir().unwrap();
@@ -559,7 +569,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            project_config(&fresh).domains,
+            project_config(&fresh).unwrap().domains,
             discover_workspace_domains(bare.path())
         );
     }

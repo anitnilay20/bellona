@@ -1200,8 +1200,8 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
         stage_from_workers(q, &coordinators);
     }
 
-    // Budget: each coordinator's share of the cap.
-    let spend = store.query_project_spend().unwrap_or_default();
+    // Budget: each coordinator's share of the daily cap, from today's spend.
+    let spend = store.query_project_spend_today().unwrap_or_default();
     let budget = store.get_budget_policy("project").unwrap_or_default();
     s.spend_today_usd += spend.cost_usd;
     if let Some(policy) = s.policies.iter_mut().find(|p| p.project == pid) {

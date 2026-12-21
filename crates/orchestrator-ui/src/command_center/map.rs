@@ -841,7 +841,7 @@ pub(super) fn guard_pills(g: &orchestrator_core::model::Guards, theme: &Theme) -
         pills.push((format!("cap · {}", cap.label()), Token::MutedForeground));
     }
     if let Some(usd) = g.budget_usd {
-        pills.push((format!("≤ ${usd}"), Token::MutedForeground));
+        pills.push((format!("≤ ${usd}/day"), Token::MutedForeground));
     }
     if let Some(n) = g.max_workers {
         pills.push((

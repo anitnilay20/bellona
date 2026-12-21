@@ -223,7 +223,7 @@ pub struct Guards {
     pub protected: Vec<String>,
     /// The most its workers may do without asking, whatever the project allows.
     pub autonomy_cap: Option<Autonomy>,
-    /// What its workers may spend in all, in whole USD.
+    /// What its workers may spend a day, in whole USD.
     pub budget_usd: Option<u32>,
     /// How many of its workers run at once.
     pub max_workers: Option<u8>,

@@ -148,6 +148,36 @@ impl PermissionGate {
             && crate::sandbox::GlobGate::new(&globs, &[]).is_ok_and(|g| g.allows(path))
     }
 
+    /// The protected path a shell `command` names where it could change it, if any: as a
+    /// redirect's target, or anywhere in a command that doesn't only read (`cat`, `grep`,
+    /// `git diff`, `sed` without `-i`, …). Best effort: a script that writes a protected
+    /// file without naming it gets through here, and the merge check catches it.
+    pub fn shell_touches_protected(&self, command: &str) -> Option<String> {
+        if self.protected.is_empty() {
+            return None;
+        }
+        let worktree = self.worktree.display().to_string();
+        let named = |token: &str, folders: bool| {
+            let t = token.rsplit_once('=').map_or(token, |(_, v)| v);
+            let t = t.strip_prefix(worktree.as_str()).unwrap_or(t);
+            let t = t.trim_start_matches('/').trim_start_matches("./");
+            let t = t.trim_end_matches('/');
+            // For commands that move or delete folders, one that holds protected files
+            // counts too (`rm -rf api`, but not `cargo test -p api`).
+            let holds = |g: &String| {
+                let fixed = g.split(['*', '?', '[', '{']).next().unwrap_or_default();
+                fixed.starts_with(&format!("{t}/"))
+            };
+            (!t.is_empty()
+                && (self.is_protected(t)
+                    || folders
+                        && (self.is_protected(&format!("{t}/x"))
+                            || self.protected.iter().any(holds))))
+            .then(|| t.to_string())
+        };
+        shell_hit(command, &named, 0)
+    }
+
     /// Allowed by the mode, refused by it, or what the user answered in the Inbox. Blocks
     /// while the answer is pending; call it off the async runtime.
     pub fn decide(&self, tool: &str, input: &Value) -> Decision {
@@ -167,6 +197,15 @@ impl PermissionGate {
             return Decision::Deny(format!(
                 "`{target}` is protected in this project: workers never change it. Leave it as \
                  it is, and say in your summary what should change there and why."
+            ));
+        }
+        if kind == "shell"
+            && let Some(path) = self.shell_touches_protected(&target)
+        {
+            return Decision::Deny(format!(
+                "This command could change `{path}`, which is protected in this project: \
+                 workers never change it. Reading it is fine; leave it as it is, and say in \
+                 your summary what should change there and why."
             ));
         }
         let policy = RoleApprovalPolicy {
@@ -212,6 +251,207 @@ impl PermissionGate {
             .update_worker_status(&self.task_id, "running", false);
         decision
     }
+}
+
+/// Commands that only read the paths they're given.
+const READS: &[&str] = &[
+    "cat",
+    "less",
+    "more",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "ag",
+    "ack",
+    "ls",
+    "tree",
+    "wc",
+    "diff",
+    "cmp",
+    "stat",
+    "file",
+    "du",
+    "bat",
+    "jq",
+    "yq",
+    "sort",
+    "uniq",
+    "cut",
+    "nl",
+    "od",
+    "xxd",
+    "hexdump",
+    "md5",
+    "md5sum",
+    "shasum",
+    "sha256sum",
+    "echo",
+    "printf",
+    "test",
+    "[",
+    "true",
+    "false",
+    "cd",
+    "pwd",
+    "which",
+    "type",
+    "realpath",
+    "readlink",
+    "basename",
+    "dirname",
+];
+/// Commands that move, copy over or delete whole folders.
+const MOVES: &[&str] = &[
+    "rm", "rmdir", "mv", "cp", "rsync", "chmod", "chown", "shred", "unlink", "ln", "install",
+    "tar", "unzip", "ditto",
+];
+/// `git` subcommands that only read.
+const GIT_READS: &[&str] = &[
+    "diff",
+    "log",
+    "show",
+    "blame",
+    "status",
+    "ls-files",
+    "grep",
+    "rev-parse",
+    "cat-file",
+];
+
+/// A shell command cut into segments of words (quotes removed) at `;`, `|`, `&`,
+/// newlines, parentheses and backticks, with the targets of its `>` redirects.
+fn shell_words(command: &str) -> (Vec<Vec<String>>, Vec<String>) {
+    let (mut segments, mut redirects) = (vec![Vec::new()], Vec::new());
+    let (mut word, mut quote, mut redirect) = (String::new(), None::<char>, false);
+    let mut chars = command.chars().peekable();
+    let mut end_word = |word: &mut String, redirect: &mut bool, segments: &mut Vec<Vec<String>>| {
+        if !word.is_empty() {
+            let w = std::mem::take(word);
+            if *redirect {
+                redirects.push(w);
+                *redirect = false;
+            } else if let Some(last) = segments.last_mut() {
+                last.push(w);
+            }
+        }
+    };
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') => word.extend(chars.next()),
+            (Some(_), c) => word.push(c),
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '\\') => word.extend(chars.next()),
+            (None, '>') => {
+                end_word(&mut word, &mut redirect, &mut segments);
+                if chars.peek() == Some(&'>') {
+                    chars.next();
+                }
+                // `>&2` duplicates a descriptor: no file.
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                    while chars
+                        .peek()
+                        .is_some_and(|c| c.is_ascii_digit() || *c == '-')
+                    {
+                        chars.next();
+                    }
+                } else {
+                    redirect = true;
+                }
+            }
+            (None, c) if c.is_whitespace() && c != '\n' => {
+                end_word(&mut word, &mut redirect, &mut segments);
+            }
+            (None, ';' | '|' | '&' | '\n' | '(' | ')' | '`' | '<') => {
+                end_word(&mut word, &mut redirect, &mut segments);
+                if c != '<' {
+                    segments.push(Vec::new());
+                }
+            }
+            (None, '$') if chars.peek() == Some(&'(') => {}
+            (None, c) => word.push(c),
+        }
+    }
+    end_word(&mut word, &mut redirect, &mut segments);
+    segments.retain(|s| !s.is_empty());
+    (segments, redirects)
+}
+
+/// The first path `named` recognizes where `command` could change it.
+fn shell_hit(
+    command: &str,
+    named: &dyn Fn(&str, bool) -> Option<String>,
+    depth: u8,
+) -> Option<String> {
+    let (segments, redirects) = shell_words(command);
+    if let Some(hit) = redirects.iter().find_map(|r| named(r, false)) {
+        return Some(hit);
+    }
+    for words in &segments {
+        // Past assignments and wrappers to the command itself.
+        let mut rest = words
+            .iter()
+            .map(String::as_str)
+            .skip_while(|w| {
+                w.contains('=') && !w.starts_with('-')
+                    || matches!(*w, "sudo" | "env" | "command" | "time" | "nohup" | "exec")
+            })
+            .peekable();
+        let Some(verb) = rest.next() else { continue };
+        let verb = verb.rsplit('/').next().unwrap_or(verb);
+        let args: Vec<&str> = rest.collect();
+        // A command run by a shell is checked as its own command line.
+        if matches!(verb, "sh" | "bash" | "zsh" | "eval") && depth < 3 {
+            let inner = match verb {
+                "eval" => args.join(" "),
+                _ => args
+                    .iter()
+                    .skip_while(|a| {
+                        !(a.starts_with('-') && !a.starts_with("--") && a.contains('c'))
+                    })
+                    .nth(1)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default(),
+            };
+            if let Some(hit) = shell_hit(&inner, named, depth + 1) {
+                return Some(hit);
+            }
+        }
+        let reads = READS.contains(&verb)
+            || (verb == "sed"
+                && !args
+                    .iter()
+                    .any(|a| a.starts_with("-i") || *a == "--in-place"))
+            || (verb == "find"
+                && !args.iter().any(|a| {
+                    matches!(*a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir")
+                        || a.starts_with("-fprint")
+                }))
+            || (verb == "git"
+                && args
+                    .iter()
+                    .find(|a| !a.starts_with('-'))
+                    .is_some_and(|sub| GIT_READS.contains(sub)));
+        // `tee` writes to every file it's given.
+        if reads && verb != "tee" {
+            continue;
+        }
+        let folders = MOVES.contains(&verb)
+            || verb == "find"
+            || (verb == "git"
+                && args
+                    .iter()
+                    .find(|a| !a.starts_with('-'))
+                    .is_some_and(|sub| matches!(*sub, "rm" | "mv" | "clean")));
+        if let Some(hit) = args.iter().find_map(|a| named(a, folders)) {
+            return Some(hit);
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -377,6 +617,37 @@ mod tests {
         ));
         // Reading it, or writing elsewhere, is as the mode says.
         assert_eq!(full.decide("Read", &migration), Decision::Allow);
+
+        // Shell commands that could change it are refused; ones that only read it aren't.
+        let bash = |c: &str| full.decide("Bash", &json!({ "command": c }));
+        for changes in [
+            "rm api/migrations/001.sql",
+            "rm -rf api/migrations",
+            "echo x >> api/migrations/001.sql",
+            "cargo build && mv ./api/migrations/001.sql /tmp/",
+            "sed -i '' 's/a/b/' /wt/t1/api/migrations/001.sql",
+            "cat notes | tee api/migrations/002.sql",
+            "bash -c \"truncate -s0 'api/migrations/001.sql'\"",
+            "dd if=/dev/zero of=api/migrations/001.sql",
+            "find api -name '*.sql' -delete",
+        ] {
+            assert!(
+                matches!(bash(changes), Decision::Deny(why) if why.contains("protected")),
+                "{changes}"
+            );
+        }
+        for reads in [
+            "cat api/migrations/001.sql",
+            "grep -n users api/migrations/*.sql 2>&1 | head",
+            "git diff -- api/migrations",
+            "sed -n 1,20p api/migrations/001.sql > /tmp/out.txt",
+            "find api/migrations -name '*.sql'",
+            "cargo test 2>&1 >/dev/null",
+            "rm api/a.rs",
+            "cargo test -p api && npm --prefix api run build",
+        ] {
+            assert_eq!(bash(reads), Decision::Allow, "{reads}");
+        }
         assert_eq!(
             full.decide("Edit", &json!({"file_path": "/wt/t1/api/a.rs"})),
             Decision::Allow

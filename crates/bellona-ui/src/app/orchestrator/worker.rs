@@ -115,6 +115,31 @@ pub(crate) fn agent_mode(
     }
 }
 
+/// Keeps a full-access worker off its coordinator's `protected` paths as it works, not
+/// only at the merge check. Claude Code would skip asking on full access, so it runs in
+/// its default mode instead: it asks, and the gate allows everything but protected
+/// paths without bothering the user. Agents that can't ask (Codex on full access, plain
+/// programs, CodeRabbit) run under macOS's sandbox, where writing a protected file
+/// fails, by edit or by shell. ACP agents ask in every mode, and below full access the
+/// agents' own modes already ask or confine them.
+pub(crate) fn protect(
+    options: &mut AgentOptions,
+    approval: ApprovalMode,
+    worktree: &std::path::Path,
+    protected: &[String],
+) {
+    if approval != ApprovalMode::FullAccess || protected.is_empty() {
+        return;
+    }
+    match options.kind {
+        AgentKind::Claude => options.permission_mode = Some("default".into()),
+        AgentKind::Codex | AgentKind::Cli | AgentKind::CodeRabbit if cfg!(target_os = "macos") => {
+            options.sandbox_profile = bellona_core::protected_paths_profile(worktree, protected);
+        }
+        _ => {}
+    }
+}
+
 /// Where a worker stands on the questions it asked, once its turn ends.
 #[derive(Debug, PartialEq)]
 pub(crate) enum Answers {
@@ -237,6 +262,12 @@ impl WorkerBackend for AgentWorker {
             options.cwd = spec.worktree_path.clone();
             options.permission_mode =
                 agent_mode(options.kind, &name, spec.approval).map_err(anyhow::Error::msg)?;
+            protect(
+                &mut options,
+                spec.approval,
+                &spec.worktree_path,
+                &self.protected,
+            );
             // Bellona's tools: the browser and reporting back, scoped to this worker.
             if let Some(socket) = &self.mcp
                 && let Ok(exe) = std::env::current_exe()
@@ -487,6 +518,97 @@ mod tests {
         assert_eq!(mode(AgentKind::Cli, FullAccess), Ok(None));
         assert!(mode(AgentKind::Cli, AskOnWriteShell).is_err());
         assert!(mode(AgentKind::CodeRabbit, ScopedAutoApprove).is_err());
+    }
+
+    #[test]
+    fn full_access_workers_are_kept_off_protected_paths_as_they_work() {
+        use ApprovalMode::*;
+        let wt = std::path::Path::new("/wt");
+        let protected = vec!["secrets/**".to_string()];
+        let run = |kind, approval, protected: &[String]| {
+            let mut o = AgentOptions {
+                kind,
+                ..AgentOptions::default()
+            };
+            o.permission_mode = agent_mode(kind, "Agent", approval).unwrap();
+            protect(&mut o, approval, wt, protected);
+            o
+        };
+        // Claude Code asks instead of bypassing, and the gate answers for the user.
+        let claude = run(AgentKind::Claude, FullAccess, &protected);
+        assert_eq!(claude.permission_mode.as_deref(), Some("default"));
+        assert_eq!(claude.sandbox_profile, None);
+        // Nothing protected: full access as before.
+        let free = run(AgentKind::Claude, FullAccess, &[]);
+        assert_eq!(free.permission_mode.as_deref(), Some("bypassPermissions"));
+        // Agents that can't ask run sandboxed (on macOS).
+        for kind in [AgentKind::Codex, AgentKind::Cli, AgentKind::CodeRabbit] {
+            let o = run(kind, FullAccess, &protected);
+            assert_eq!(o.sandbox_profile.is_some(), cfg!(target_os = "macos"));
+        }
+        // Below full access the agents' own modes hold them; ACP agents always ask.
+        assert_eq!(
+            run(AgentKind::Codex, ScopedAutoApprove, &protected).sandbox_profile,
+            None
+        );
+        assert_eq!(
+            run(AgentKind::Acp, FullAccess, &protected).sandbox_profile,
+            None
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_program_on_full_access_cant_write_its_coordinators_protected_files() {
+        let nested = std::process::Command::new("/usr/bin/sandbox-exec")
+            .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+            .status();
+        if !nested.is_ok_and(|s| s.success()) {
+            eprintln!("skipped: sandbox-exec isn't available here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path().to_path_buf();
+        std::fs::create_dir_all(wt.join("db")).unwrap();
+        std::fs::write(wt.join("db/schema.sql"), "keep").unwrap();
+        let worker = AgentWorker {
+            options: AgentOptions {
+                kind: AgentKind::Cli,
+                name: Some("Script".into()),
+                program: Some("/bin/sh".into()),
+                extra_args: vec![
+                    "-c".into(),
+                    "echo ok > a.txt; echo x >> db/schema.sql; mv db/schema.sql b.sql; true".into(),
+                ],
+                ..AgentOptions::default()
+            },
+            store: wt.join("bellona.db"),
+            globs: vec!["**".into()],
+            protected: vec!["db/**".into()],
+            mcp: None,
+        };
+        let spec = WorkerTaskSpec {
+            task_id: uuid::Uuid::new_v4(),
+            epic_id: "e1".into(),
+            domain: "core".into(),
+            worktree_path: wt.clone(),
+            prompt: "Update the schema".into(),
+            command_override: None,
+            use_sandbox: false,
+            approval: ApprovalMode::FullAccess,
+        };
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (tx, mut rx) = mpsc::channel(64);
+            let drain = async { while rx.recv().await.is_some() {} };
+            let (result, ()) = tokio::join!(worker.run_task(spec, tx), drain);
+            result.unwrap();
+        });
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "ok\n");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("db/schema.sql")).unwrap(),
+            "keep"
+        );
+        assert!(!wt.join("b.sql").exists());
     }
 
     /// An ACP agent that asks to run `cargo test`, writes what it was told to `log`, and

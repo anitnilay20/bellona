@@ -123,7 +123,8 @@ pub struct CoordinatorSpec {
     /// The most its workers may do without asking, whatever the project allows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy_cap: Option<crate::gates::ApprovalMode>,
-    /// What its workers may spend in all, in whole USD; new work waits past it.
+    /// What its workers may spend a day (from local midnight), in whole USD; new work
+    /// waits past it until the next day.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_usd: Option<u32>,
     /// How many of its workers run at once.
@@ -189,6 +190,26 @@ impl ProjectConfig {
         Ok(serde_json::from_str(&raw)?)
     }
 
+    /// The repository's config; `None` only when it has none. A file that can't be read
+    /// or parsed is an error, so callers that save never write a new config over it.
+    pub fn load_if_present(repo_root: impl AsRef<Path>) -> Result<Option<Self>> {
+        let path = Self::config_path(repo_root);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(anyhow!(e).context(format!("Couldn't read {}", path.display())));
+            }
+        };
+        serde_json::from_str(&raw).map(Some).map_err(|e| {
+            anyhow!(
+                "{} isn't valid ({e}). Fix it, or move it aside to start over: Bellona won't \
+                 save over it.",
+                path.display()
+            )
+        })
+    }
+
     pub fn save(&self, repo_root: impl AsRef<Path>) -> Result<()> {
         let path = Self::config_path(&repo_root);
         if let Some(parent) = path.parent() {
@@ -196,7 +217,12 @@ impl ProjectConfig {
         }
         let raw = serde_json::to_string_pretty(self)?;
         std::fs::write(path, raw)?;
-        let _ = ProjectRegistry::register(repo_root.as_ref());
+        // Not throwaway folders (tests save configs in the temp folder).
+        if !repo_root.as_ref().starts_with(std::env::temp_dir())
+            && !repo_root.as_ref().starts_with("/private/var/folders")
+        {
+            let _ = ProjectRegistry::register(repo_root.as_ref());
+        }
         Ok(())
     }
 }
@@ -887,6 +913,16 @@ mod tests {
         assert!(ProjectConfig::exists(&dir));
         let loaded = ProjectConfig::load(&dir).unwrap();
         assert_eq!(loaded, cfg);
+        assert_eq!(ProjectConfig::load_if_present(&dir).unwrap(), Some(cfg));
+
+        // A broken file is an error, never "no config" that a save would replace.
+        std::fs::write(ProjectConfig::config_path(&dir), "{ \"domains\": [").unwrap();
+        let err = ProjectConfig::load_if_present(&dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("won't save over it"), "{err}");
+        let missing = dir.join("no-such-project");
+        assert_eq!(ProjectConfig::load_if_present(&missing).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

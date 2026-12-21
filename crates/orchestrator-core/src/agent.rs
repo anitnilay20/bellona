@@ -94,7 +94,7 @@ pub mod tools {
             {
                 "name": "create_coordinator",
                 "title": "Create a coordinator",
-                "description": "Creates a coordinator: an owner for one area of a project that runs workers there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. Give it the folders it owns and any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
+                "description": "Creates a coordinator: an owner for one area of a project that runs workers there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. Give it the folders it owns and any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a daily spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
                 "inputSchema": { "type": "object", "properties": {
                     "name": { "type": "string", "description": "A short name, e.g. \"payments\". Its id is made from it." },
                     "folders": { "type": "array", "items": { "type": "string" }, "description": "Globs it owns, relative to the project, e.g. [\"services/payments/**\"]." },
@@ -103,7 +103,7 @@ pub mod tools {
                     "protected": { "type": "array", "items": { "type": "string" }, "description": "Globs its workers may never change." },
                     "agent": { "type": "string", "description": "The agent its workers run (an onboarded agent id such as \"claude\" or \"codex\"); leave out to follow the project's routing." },
                     "autonomy": { "type": "string", "enum": ["read_only_plan", "ask_on_write", "scoped_auto_approve", "full_access"], "description": "The most its workers may do without asking." },
-                    "budget_usd": { "type": "integer", "minimum": 1, "description": "What its workers may spend in all, in USD." },
+                    "budget_usd": { "type": "integer", "minimum": 1, "description": "What its workers may spend a day, in USD." },
                     "max_workers": { "type": "integer", "minimum": 1, "maximum": 32, "description": "How many of its workers run at once." },
                     "ask_before_merge": { "type": "boolean", "description": "Ask the user before any of its PRs merges." },
                     "brief": { "type": "string", "description": "Standing instructions given to every worker it starts." },
@@ -359,7 +359,7 @@ fn coordinator_brief(s: &Snapshot, id: &str) -> ToolOutput {
         let _ = writeln!(out, "Approval cap: {}", cap.label());
     }
     if let Some(usd) = g.budget_usd {
-        let _ = writeln!(out, "Spending cap: ${usd}");
+        let _ = writeln!(out, "Spending cap: ${usd} a day");
     }
     if let Some(n) = g.max_workers {
         let _ = writeln!(out, "Workers at once: at most {n}");

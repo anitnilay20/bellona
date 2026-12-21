@@ -144,7 +144,7 @@ impl CoordinatorForm {
                 exclude: lines(&self.exclude.read(cx).value()),
                 protected: lines(&self.protected.read(cx).value()),
                 autonomy_cap: self.autonomy,
-                budget_usd: number(&self.budget, "The spending cap")?,
+                budget_usd: number(&self.budget, "The daily spending cap")?,
                 max_workers: number(&self.max_workers, "Workers at once")?
                     .map(|n| n.clamp(0, 32) as u8),
                 ask_before_merge: self.ask_before_merge,
@@ -383,7 +383,10 @@ impl CommandCenter {
                         h_flex()
                             .gap_4()
                             .child(div().flex_1().child(field(
-                                label("Spending cap ($)", "New work waits past it."),
+                                label(
+                                    "Daily spending cap ($)",
+                                    "Past it, new work waits for tomorrow.",
+                                ),
                                 Input::new(&form.budget).into_any_element(),
                             )))
                             .child(div().flex_1().child(field(

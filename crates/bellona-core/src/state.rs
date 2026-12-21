@@ -125,6 +125,11 @@ pub struct StateStore {
     conn: Mutex<Connection>,
 }
 
+/// Ledger rows from local midnight on. `created_at` is UTC (`CURRENT_TIMESTAMP`), so the
+/// local day's start is turned into UTC to compare.
+const SINCE_MIDNIGHT: &str =
+    " AND created_at >= datetime('now', 'localtime', 'start of day', 'utc')";
+
 /// Switches the file to WAL. That takes an exclusive lock, and when another process is
 /// opening the same new file SQLite says "busy" at once instead of waiting out the busy
 /// timeout, so retry for as long as that timeout would have waited.
@@ -659,13 +664,24 @@ impl StateStore {
     }
 
     pub fn query_unit_spend(&self, unit_id: &str) -> Result<UnitSpendSummary> {
+        self.unit_spend(unit_id, "")
+    }
+
+    /// What `unit_id` has spent since local midnight (daily caps).
+    pub fn query_unit_spend_today(&self, unit_id: &str) -> Result<UnitSpendSummary> {
+        self.unit_spend(unit_id, SINCE_MIDNIGHT)
+    }
+
+    fn unit_spend(&self, unit_id: &str, since: &str) -> Result<UnitSpendSummary> {
         let row = self.conn.lock().unwrap().query_row(
-            "SELECT COALESCE(SUM(input_tokens), 0),
+            &format!(
+                "SELECT COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cached_tokens), 0),
                     COALESCE(SUM(tokens_saved), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger WHERE task_id = ?1 OR domain = ?1",
+             FROM token_ledger WHERE (task_id = ?1 OR domain = ?1){since}"
+            ),
             params![unit_id],
             |r| {
                 Ok(UnitSpendSummary {
@@ -682,14 +698,25 @@ impl StateStore {
     }
 
     pub fn query_project_spend(&self) -> Result<ProjectSpendSummary> {
+        self.project_spend("")
+    }
+
+    /// What the project has spent since local midnight (its daily cap).
+    pub fn query_project_spend_today(&self) -> Result<ProjectSpendSummary> {
+        self.project_spend(SINCE_MIDNIGHT)
+    }
+
+    fn project_spend(&self, since: &str) -> Result<ProjectSpendSummary> {
         let conn = self.conn.lock().unwrap();
         let mut summary = conn.query_row(
-            "SELECT COALESCE(SUM(input_tokens), 0),
+            &format!(
+                "SELECT COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cached_tokens), 0),
                     COALESCE(SUM(tokens_saved), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger",
+             FROM token_ledger WHERE 1 = 1{since}"
+            ),
             [],
             |r| {
                 Ok(ProjectSpendSummary {
@@ -704,12 +731,12 @@ impl StateStore {
             },
         )?;
 
-        let mut prov_stmt = conn.prepare(
+        let mut prov_stmt = conn.prepare(&format!(
             "SELECT CASE WHEN provider = '' THEN model ELSE provider END AS p,
                     COALESCE(SUM(input_tokens + output_tokens), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger GROUP BY p ORDER BY SUM(cost_usd) DESC",
-        )?;
+             FROM token_ledger WHERE 1 = 1{since} GROUP BY p ORDER BY SUM(cost_usd) DESC"
+        ))?;
         summary.by_provider = prov_stmt
             .query_map([], |r| {
                 Ok(NamedSpend {
@@ -720,12 +747,12 @@ impl StateStore {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
-        let mut dom_stmt = conn.prepare(
+        let mut dom_stmt = conn.prepare(&format!(
             "SELECT CASE WHEN domain = '' THEN task_id ELSE domain END AS d,
                     COALESCE(SUM(input_tokens + output_tokens), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger GROUP BY d ORDER BY SUM(cost_usd) DESC",
-        )?;
+             FROM token_ledger WHERE 1 = 1{since} GROUP BY d ORDER BY SUM(cost_usd) DESC"
+        ))?;
         summary.by_domain = dom_stmt
             .query_map([], |r| {
                 Ok(NamedSpend {
@@ -1661,6 +1688,30 @@ mod tests {
         let summary = store.query_project_spend().unwrap();
         assert!(summary.cost_usd > 0.05);
         assert_eq!(summary.cached_tokens, 10_000);
+
+        // Daily caps count from local midnight: yesterday's spend doesn't.
+        let today = store.query_project_spend_today().unwrap();
+        assert_eq!(today.cost_usd, summary.cost_usd);
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE token_ledger SET created_at = datetime('now', 'localtime', \
+                 'start of day', '-1 hour', 'utc')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.query_project_spend_today().unwrap().cost_usd, 0.0);
+        assert!(
+            store
+                .query_project_spend_today()
+                .unwrap()
+                .by_domain
+                .is_empty()
+        );
+        assert_eq!(store.query_unit_spend_today("w-1").unwrap().cost_usd, 0.0);
+        assert!(store.query_unit_spend("w-1").unwrap().cost_usd > 0.05);
         let paused = store.pause_running_workers_for_budget("epic-1").unwrap();
         assert_eq!(paused, vec!["w-1".to_string()]);
     }

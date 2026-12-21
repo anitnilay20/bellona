@@ -45,7 +45,16 @@ pub(super) fn command(options: &AgentOptions, default: &str) -> Result<Command> 
         .map_or_else(|| default.to_string(), |p| p.to_string_lossy().into_owned());
     let program = env::find_program(&name)
         .ok_or_else(|| anyhow!("`{name}` wasn't found. Check the agent's program."))?;
-    let mut command = Command::new(program);
+    let mut command = match &options.sandbox_profile {
+        None => Command::new(program),
+        Some(profile) if cfg!(target_os = "macos") => {
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            command.arg("-p").arg(profile).arg(program);
+            command
+        }
+        // Never run it without the protection it was meant to have.
+        Some(_) => return Err(anyhow!("{name} needs macOS's sandbox to run here.")),
+    };
     command
         .current_dir(&options.cwd)
         .envs(options.env.iter().map(|(k, v)| (k, v)))

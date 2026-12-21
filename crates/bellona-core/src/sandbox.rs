@@ -135,9 +135,173 @@ pub fn generate_macos_seatbelt_profile(worktree_path: &Path) -> String {
     )
 }
 
+/// A macOS Seatbelt profile (`sandbox-exec -p`) that lets a program do anything except
+/// write to the `protected` globs inside `worktree` (matched like [`GlobGate`]: `*`
+/// crosses folders). For agents that can't ask before they act: their edits and shell
+/// commands alike fail on a protected path. `None` when nothing is protected.
+pub fn protected_paths_profile(worktree: &Path, protected: &[String]) -> Option<String> {
+    let globs: Vec<&str> = protected
+        .iter()
+        .map(|g| g.trim().trim_start_matches("./").trim_end_matches('/'))
+        .filter(|g| !g.is_empty())
+        .collect();
+    if globs.is_empty() {
+        return None;
+    }
+    // Seatbelt sees resolved paths (/private/var/…), so deny under both spellings.
+    let mut roots = vec![worktree.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(worktree)
+        && real != worktree
+    {
+        roots.push(real);
+    }
+    let mut profile = String::from("(version 1)\n(allow default)\n");
+    for root in &roots {
+        let root = root.display().to_string();
+        let root = root.trim_end_matches('/');
+        for glob in &globs {
+            if !glob.contains(['*', '?', '[', '{']) {
+                profile.push_str(&format!(
+                    "(deny file-write* (subpath \"{}\"))\n",
+                    sbpl_string(&format!("{root}/{glob}"))
+                ));
+            } else {
+                profile.push_str(&format!(
+                    "(deny file-write* (regex #\"^{}/{}(/.*)?$\"))\n",
+                    regex_escape(root),
+                    glob_regex(glob)
+                ));
+            }
+        }
+    }
+    Some(profile)
+}
+
+fn sbpl_string(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+fn regex_escape(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if ".^$|()[]{}*+?\\\"".contains(c) {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// A glob as the regex Seatbelt matches, with globset's default meaning.
+fn glob_regex(glob: &str) -> String {
+    let mut out = String::new();
+    let mut chars = glob.chars().peekable();
+    let mut in_class = false;
+    let mut in_alt = false;
+    while let Some(c) = chars.next() {
+        match c {
+            _ if in_class => {
+                if c == ']' {
+                    in_class = false;
+                }
+                if c == '"' || c == '\\' {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            '*' => {
+                while chars.peek() == Some(&'*') {
+                    chars.next();
+                }
+                out.push_str(".*");
+            }
+            '?' => out.push('.'),
+            '[' => {
+                in_class = true;
+                out.push('[');
+                if chars.peek() == Some(&'!') {
+                    chars.next();
+                    out.push('^');
+                }
+            }
+            '{' => {
+                in_alt = true;
+                out.push('(');
+            }
+            '}' if in_alt => {
+                in_alt = false;
+                out.push(')');
+            }
+            ',' if in_alt => out.push('|'),
+            other => out.push_str(&regex_escape(&other.to_string())),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn under_the_profile_a_program_cant_write_protected_files() {
+        use std::process::Command;
+        let sandboxed = |profile: &str, script: &str| {
+            Command::new("/usr/bin/sandbox-exec")
+                .args(["-p", profile, "/bin/sh", "-c", script])
+                .output()
+        };
+        // Sandboxes don't nest: skip where this test itself runs sandboxed.
+        if !sandboxed("(version 1)(allow default)", "true").is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: sandbox-exec isn't available here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let wt = dir.path();
+        std::fs::create_dir_all(wt.join("db")).unwrap();
+        std::fs::write(wt.join("db/schema.sql"), "keep").unwrap();
+        let profile = protected_paths_profile(wt, &["db/**".into(), "*.lock".into()]).unwrap();
+        let out = sandboxed(
+            &profile,
+            &format!(
+                "cd '{}' && echo ok > a.txt && echo x >> db/schema.sql; \
+                 mv db/schema.sql gone.sql; touch Cargo.lock; cat db/schema.sql",
+                wt.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "keep");
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "ok\n");
+        assert_eq!(
+            std::fs::read_to_string(wt.join("db/schema.sql")).unwrap(),
+            "keep"
+        );
+        assert!(!wt.join("gone.sql").exists());
+        assert!(!wt.join("Cargo.lock").exists());
+    }
+
+    #[test]
+    fn protected_paths_profile_denies_only_the_protected_writes() {
+        assert_eq!(
+            protected_paths_profile(Path::new("/wt"), &[" ".into()]),
+            None
+        );
+        let p = protected_paths_profile(
+            Path::new("/wt/a.b"),
+            &[
+                "secrets/".into(),
+                "*.lock".into(),
+                "db/{schema,seed}.sql".into(),
+            ],
+        )
+        .unwrap();
+        assert!(p.starts_with("(version 1)\n(allow default)\n"));
+        assert!(p.contains("(deny file-write* (subpath \"/wt/a.b/secrets\"))"));
+        assert!(p.contains("(deny file-write* (regex #\"^/wt/a\\.b/.*\\.lock(/.*)?$\"))"));
+        assert!(p.contains("(regex #\"^/wt/a\\.b/db/(schema|seed)\\.sql(/.*)?$\")"));
+        assert!(!p.contains("file-read"));
+    }
 
     #[test]
     fn glob_gate_blocks_out_of_scope_unless_leased() {

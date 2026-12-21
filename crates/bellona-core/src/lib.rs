@@ -90,7 +90,9 @@ pub use project_config::{
     store_provider_api_key,
 };
 pub use rules::{LoadedRule, RulesLoader};
-pub use sandbox::{GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease};
+pub use sandbox::{
+    GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease, protected_paths_profile,
+};
 pub use state::{
     CheckpointRecord, CompactionRecord, DecisionGateRecord, DependencyContractRecord, EpicRecord,
     HookLogRecord, SandboxDenialRecord, StateStore, ToolApprovalRecord, WorkerRecord,

@@ -11,7 +11,7 @@ pub struct TopBar {
     pub title: SharedString,
     /// Shown before the title: the project picker.
     pub project: Option<AnyElement>,
-    /// Route-specific right-side controls (Chat or Command Map controls).
+    /// Route-specific right-side controls (Chat or Command Center controls).
     pub extra_controls: Option<AnyElement>,
     pub fps: Option<u32>,
     pub sidebar_collapsed: bool,

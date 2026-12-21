@@ -11,7 +11,7 @@ use bellona_core::settings::{
 use bellona_core::{
     AI_DOMAIN_SCAN_PROMPT, DiscoveredDomain, RoleNames, RoleSvgPaths, RoutingRule,
     ai_discover_workspace_domains_streaming_with_binary, build_ai_scan_command,
-    discover_workspace_domains, parse_ai_scan_output, restyle_svg_with_ai_streaming,
+    discover_workspace_domains, parse_ai_scan_output, restyle_svg_with_ai_streaming_with_binary,
 };
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
@@ -849,7 +849,8 @@ impl OnboardingView {
     }
 
     fn restyle_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
-        if self.initial_provider == "rovo" || self.svg_restyling[role_idx] {
+        let prov = self.suggest_provider(cx);
+        if prov == "rovo" || self.svg_restyling[role_idx] {
             return;
         }
         let src_path = match role_idx {
@@ -863,17 +864,22 @@ impl OnboardingView {
             1 => ("coordinator", self.role_coord_name.clone()),
             _ => ("worker", self.role_worker_name.clone()),
         };
-        let prov = self.initial_provider;
+        // Restyle the upload again, not the last restyle: redrawing a redraw drifts.
+        let src = match src.with_file_name(format!("{role_key}.svg")) {
+            original if src.ends_with(format!("{role_key}_restyled.svg")) && original.is_file() => {
+                original
+            }
+            _ => src,
+        };
+        let bin_override = self.suggest_agent_binary(cx);
+        let agent_label = self.suggest_agent_label(cx);
         let out_dir = project_icons_dir(self.project_id);
 
         self.svg_restyling[role_idx] = true;
         self.open_output_terminal(cx);
-        self.push_terminal_line(
-            format!("── Restyle {} SVG ({}) ──", role_name, provider_short(prov)),
-            cx,
-        );
+        self.push_terminal_line(format!("── Restyle {role_name} SVG ({agent_label}) ──"), cx);
         self.svg_restyle_note =
-            Some(format!("Restyling {role_name} icon via {}...", provider_short(prov)).into());
+            Some(format!("Restyling the {role_name} piece with {agent_label}...").into());
 
         enum RestyleMsg {
             Line(String),
@@ -883,11 +889,12 @@ impl OnboardingView {
         let (tx, rx) = std::sync::mpsc::channel::<RestyleMsg>();
         let role_name_for_task = role_name.clone();
         std::thread::spawn(move || {
-            let res = restyle_svg_with_ai_streaming(
+            let res = restyle_svg_with_ai_streaming_with_binary(
                 &src,
                 role_key,
                 &role_name_for_task,
                 prov,
+                bin_override.as_deref(),
                 &out_dir,
                 |line| {
                     let _ = tx.send(RestyleMsg::Line(line.to_string()));
@@ -927,8 +934,7 @@ impl OnboardingView {
                                             view.svg_restyled[role_idx] = true;
                                             view.svg_restyle_note = Some(
                                                 format!(
-                                                    "Restyled {role_name} SVG via {} ✓",
-                                                    provider_short(prov)
+                                                    "Restyled the {role_name} piece with {agent_label} ✓"
                                                 )
                                                 .into(),
                                             );
@@ -1016,6 +1022,7 @@ impl OnboardingView {
                 worker: self.role_worker_name.clone(),
             },
             custom_svg_paths,
+            orchestrator: Default::default(),
         };
         // The wizard is reused for subsequent projects. Keep their domain files separate.
         self.project_id = Uuid::new_v4();

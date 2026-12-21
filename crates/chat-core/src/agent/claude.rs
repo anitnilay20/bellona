@@ -210,7 +210,7 @@ impl From<Event> for AgentEvent {
                 ..
             } => AgentEvent::Other(subtype),
             Event::ControlResponse { .. } => AgentEvent::Other("control_response".into()),
-            Event::RateLimit(_) => AgentEvent::Other("rate_limit".into()),
+            Event::RateLimit(info) => AgentEvent::RateLimit(info),
             Event::Other(kind) => AgentEvent::Other(kind),
         }
     }

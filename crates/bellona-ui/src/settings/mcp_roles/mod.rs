@@ -139,12 +139,22 @@ impl McpRegistrySettingsPage {
             vec_ref.push(item_name.to_string());
         }
 
-        if let Some(root) = active_project_root(cx) {
-            let mut cfg = ProjectConfig::load(&root).unwrap_or_else(|_| ProjectConfig {
+        // A config that's there but broken is left alone: never saved over.
+        if let Some(root) = active_project_root(cx)
+            && let Ok(existing) = ProjectConfig::load_if_present(&root)
+        {
+            // A new config keeps the domains the project was onboarded with.
+            let saved = cx
+                .global::<SettingsStore>()
+                .settings
+                .active_project
+                .and_then(|id| bellona_core::settings::load_project_domains(id).ok())
+                .filter(|d| !d.is_empty());
+            let mut cfg = existing.unwrap_or_else(|| ProjectConfig {
                 project_path: root.clone(),
                 initial_provider: "anthropic".into(),
                 connected_providers: vec!["anthropic".into()],
-                domains: discover_workspace_domains(&root),
+                domains: saved.unwrap_or_else(|| discover_workspace_domains(&root)),
                 routing_rules: Vec::new(),
                 compression_enabled: true,
                 seatbelt_enabled: true,
@@ -153,6 +163,8 @@ impl McpRegistrySettingsPage {
                 custom_svg_paths: RoleSvgPaths::default(),
                 approval_policy: RoleApprovalPolicy::default(),
                 role_capabilities: self.bindings.clone(),
+                rules: Vec::new(),
+                coordinators: Vec::new(),
             });
             cfg.role_capabilities = self.bindings.clone();
             let _ = cfg.save(&root);

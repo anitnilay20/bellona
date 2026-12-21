@@ -30,6 +30,28 @@ pub struct RoutingRule {
     pub provider: String,
 }
 
+/// A project rule from the Command Center's Rules editor: the sentence the user wrote and
+/// its structured form (`when` → `then`). Team rules live in [`ProjectConfig::rules`];
+/// personal ones in the user's settings.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectRule {
+    pub id: String,
+    /// `routing`, `review`, `autonomy`, `merge`, `approval`, `budgets`, `limits`, `paths`
+    /// or `accounts`.
+    pub section: String,
+    pub sentence: String,
+    #[serde(default)]
+    pub when: String,
+    #[serde(default)]
+    pub then: String,
+    #[serde(default = "rule_enabled")]
+    pub enabled: bool,
+}
+
+fn rule_enabled() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RoleNames {
     pub orchestrator: String,
@@ -72,9 +94,84 @@ pub struct ProjectConfig {
     pub approval_policy: RoleApprovalPolicy,
     #[serde(default)]
     pub role_capabilities: RoleCapabilityBindings,
+    /// Team-shareable rules from the Rules editor (routing, review, merge, protected
+    /// paths). Enabled routing rules are mirrored into [`Self::routing_rules`].
+    #[serde(default)]
+    pub rules: Vec<ProjectRule>,
+    /// The guards set on coordinators the user or the orchestrator created, by domain id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coordinators: Vec<CoordinatorSpec>,
+}
+
+/// A coordinator's boundaries and rules, beyond its domain's scope. Matched to a domain in
+/// [`ProjectConfig::domains`] by id.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CoordinatorSpec {
+    pub id: String,
+    /// More folders it owns, beyond the domain's `glob_scope`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub include: Vec<String>,
+    /// Globs inside its scope it doesn't own: writing there asks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<String>,
+    /// Globs its workers may never write: refused, and flagged again at merge.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protected: Vec<String>,
+    /// The agent its workers run (`claude`, `codex`, …); else the project's routing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The most its workers may do without asking, whatever the project allows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autonomy_cap: Option<crate::gates::ApprovalMode>,
+    /// What its workers may spend a day (from local midnight), in whole USD; new work
+    /// waits past it until the next day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_usd: Option<u32>,
+    /// How many of its workers run at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_workers: Option<u8>,
+    /// Ask before any of its PRs merges.
+    #[serde(default)]
+    pub ask_before_merge: bool,
+    /// Standing instructions, given to every worker it starts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub brief: String,
+    /// Words that send a task here (`checkout`, `stripe`, …), beyond its name and folders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keywords: Vec<String>,
+    /// `user` or `orchestrator`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub created_by: String,
+}
+
+impl CoordinatorSpec {
+    /// Its scope as `GlobGate` globs: the domain's and its own, then `!` exclusions and
+    /// protected paths.
+    pub fn globs(&self, domain_scope: &str) -> Vec<String> {
+        let mut out: Vec<String> = std::iter::once(domain_scope.trim())
+            .chain(self.include.iter().map(|g| g.trim()))
+            .filter(|g| !g.is_empty())
+            .map(str::to_string)
+            .collect();
+        out.dedup();
+        out.extend(
+            self.exclude
+                .iter()
+                .chain(&self.protected)
+                .map(|g| g.trim())
+                .filter(|g| !g.is_empty())
+                .map(|g| format!("!{g}")),
+        );
+        out
+    }
 }
 
 impl ProjectConfig {
+    /// The spec for the domain `id`, if one was saved.
+    pub fn coordinator(&self, id: &str) -> Option<&CoordinatorSpec> {
+        self.coordinators.iter().find(|c| c.id == id)
+    }
+
     pub fn config_path(repo_root: impl AsRef<Path>) -> PathBuf {
         repo_root.as_ref().join(".bellona").join("project.json")
     }
@@ -93,6 +190,26 @@ impl ProjectConfig {
         Ok(serde_json::from_str(&raw)?)
     }
 
+    /// The repository's config; `None` only when it has none. A file that can't be read
+    /// or parsed is an error, so callers that save never write a new config over it.
+    pub fn load_if_present(repo_root: impl AsRef<Path>) -> Result<Option<Self>> {
+        let path = Self::config_path(repo_root);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => {
+                return Err(anyhow!(e).context(format!("Couldn't read {}", path.display())));
+            }
+        };
+        serde_json::from_str(&raw).map(Some).map_err(|e| {
+            anyhow!(
+                "{} isn't valid ({e}). Fix it, or move it aside to start over: Bellona won't \
+                 save over it.",
+                path.display()
+            )
+        })
+    }
+
     pub fn save(&self, repo_root: impl AsRef<Path>) -> Result<()> {
         let path = Self::config_path(&repo_root);
         if let Some(parent) = path.parent() {
@@ -100,7 +217,12 @@ impl ProjectConfig {
         }
         let raw = serde_json::to_string_pretty(self)?;
         std::fs::write(path, raw)?;
-        let _ = ProjectRegistry::register(repo_root.as_ref());
+        // Not throwaway folders (tests save configs in the temp folder).
+        if !repo_root.as_ref().starts_with(std::env::temp_dir())
+            && !repo_root.as_ref().starts_with("/private/var/folders")
+        {
+            let _ = ProjectRegistry::register(repo_root.as_ref());
+        }
         Ok(())
     }
 }
@@ -161,8 +283,99 @@ pub fn store_provider_api_key(provider: &str, api_key: &str) -> Result<()> {
     Ok(())
 }
 
-/// Sends an uploaded `.svg` icon to the user's connected AI provider to restyle
-/// into a clean 64x64 2.5D command-map token, saving the result under `out_dir`.
+/// What each role's piece is on the tabletop map, for [`restyle_svg_prompt`].
+fn piece_brief(role_key: &str) -> &'static str {
+    match role_key {
+        "orchestrator" => {
+            "the tallest piece on the board, the one all work flows from: stately and upright, \
+             it may carry a glowing core or crest; about 56 of the 64 units tall"
+        }
+        "coordinator" => {
+            "a mid-sized piece that leads one area of the code, like a standard-bearer or a \
+             tower; about 48 of the 64 units tall"
+        }
+        _ => {
+            "the smallest piece: many stand together and it's often only 30 px tall, so chunky \
+             shapes, a clear silhouette and one accent; about 38 of the 64 units tall"
+        }
+    }
+}
+
+/// The prompt that asks an agent to redraw `raw_svg` as the `role_key` piece of Bellona's
+/// tabletop map, named `role_name` in this project.
+pub fn restyle_svg_prompt(role_key: &str, role_name: &str, raw_svg: &str) -> String {
+    format!(
+        "You are redrawing an SVG icon as a game piece for Bellona, a desktop app whose Command \
+         Center map is a 2.5D tabletop: a dark board seen from above at an isometric angle, \
+         where pieces stand on round bases that the app draws itself.\n\n\
+         This piece is the \"{role_name}\": {brief}.\n\n\
+         Redraw the icon below as that piece:\n\
+         - Keep what makes it recognizable: its silhouette, its parts and its colors. Don't add \
+         text, letters or logos. If it's a one-color line icon (strokes or currentColor), turn \
+         the strokes into solid shapes: grey for the body and one fitting accent.\n\
+         - Make it 3D, like a small painted miniature lit from the top left: each form gets a lit \
+         top face, a mid-tone left face and a dark right face. Shade with <linearGradient> and \
+         <radialGradient> in <defs>, put a thin light rim (stroke=\"#ffffff\", \
+         stroke-opacity 0.5 to 0.7, stroke-width 0.6) on edges facing the light, and dark \
+         see-through shapes (fill=\"#000000\", fill-opacity 0.2 to 0.4) where parts overlap.\n\
+         - Match the app: neutral parts in cool greys from #f4f4f5 (lit) to #3f3f46 (shadow), \
+         and at most two accent colors taken from the original. It stands on a dark board, so \
+         keep the lit faces light enough to stand out.\n\
+         - Frame: viewBox=\"0 0 64 64\" width=\"192\" height=\"192\". Center it on x = 32 with \
+         its feet on y = 60, and leave the 4 units below empty. Draw no base, plinth, ground or \
+         shadow under it: the app draws the base.\n\
+         - Keep it readable at 30 px: bold shapes, no hairlines or tiny details.\n\
+         - Plain SVG only: no <script>, <foreignObject>, <image>, <text>, <filter>, <mask> or \
+         <style>, no CSS, no links to files or URLs, and at most 80 elements.\n\n\
+         Reply with only the SVG, from <svg to </svg>, with no Markdown fences and no \
+         explanation.\n\nThe icon:\n{raw_svg}",
+        brief = piece_brief(role_key),
+    )
+}
+
+/// The SVG in an agent's reply to [`restyle_svg_prompt`], or why it can't be used.
+pub fn restyled_svg(reply: &str) -> Result<String> {
+    let end = reply
+        .rfind("</svg>")
+        .ok_or_else(|| anyhow!("the reply has no </svg>"))?
+        + "</svg>".len();
+    let start = reply[..end]
+        .rfind("<svg")
+        .ok_or_else(|| anyhow!("the reply has no <svg>"))?;
+    let svg = reply[start..end].trim();
+    if svg.len() > 200_000 {
+        return Err(anyhow!(
+            "the SVG is {} KB, over the 200 KB limit",
+            svg.len() / 1000
+        ));
+    }
+    let lower = svg.to_ascii_lowercase();
+    for banned in [
+        "<script",
+        "<foreignobject",
+        "<image",
+        "<iframe",
+        "javascript:",
+        "@import",
+        "href=\"http",
+        "href='http",
+        "url(http",
+        "<!entity",
+        "<!doctype",
+    ] {
+        if lower.contains(banned) {
+            return Err(anyhow!("the SVG contains {banned}, which isn't allowed"));
+        }
+    }
+    let tag_end = svg.find('>').unwrap_or(svg.len());
+    if !svg[..tag_end].contains("viewBox") {
+        return Err(anyhow!("the SVG has no viewBox"));
+    }
+    Ok(svg.to_string())
+}
+
+/// Sends an uploaded `.svg` icon to the user's connected AI provider to redraw as the
+/// `role_key` piece of the tabletop map, saving it under `out_dir`.
 pub fn restyle_svg_with_ai_sync(
     svg_path: &Path,
     role_key: &str,
@@ -170,66 +383,7 @@ pub fn restyle_svg_with_ai_sync(
     provider: &str,
     out_dir: &Path,
 ) -> Result<PathBuf> {
-    let raw_svg = std::fs::read_to_string(svg_path)?;
-    let prompt = format!(
-        "Analyze the parts and silhouette of this SVG icon for '{role_name}' and transform it into a \
-         2.5D isometric tactical game figure (like Age of Empires unit art) while PRESERVING its actual colors:\n\
-         1. Analyze each part of the figure (head/helm/crown, torso/cloak, shield/weapon, base) and assume a top-left 3/4 light source.\n\
-         2. Add explicit 2.5D extruded depth: draw darker shaded side/bottom-right bevel faces on armor, shields, crowns, and weapons so they have real 3D thickness instead of flat 2D shapes.\n\
-         3. Add cast & ambient occlusion shadows: add dark semi-transparent <path> shadow layers (fill=\"#000000\" fill-opacity=\"0.28\"..\"0.45\") where parts overlap (e.g. under crown rims, under helmet visors, behind shields/weapons, and on the right/bottom side of every form).\n\
-         4. Add directional <linearGradient>/<radialGradient> fills in <defs> plus crisp bright top-left specular rim highlights (stroke-opacity=\"0.7\").\n\
-         5. Add a grounded 2.5D contact shadow <ellipse> beneath the figure's feet.\n\
-         6. Do NOT use <filter> or feDropShadow (use explicit vector shadow paths and gradients instead).\n\
-         Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
-    );
-
-    let home = std::env::var("HOME").unwrap_or_default();
-    let path_env = format!(
-        "{home}/bin:{home}/.local/bin:/opt/homebrew/bin:/usr/local/bin:{}",
-        std::env::var("PATH").unwrap_or_default()
-    );
-
-    let (bin, args): (&str, Vec<&str>) = match provider {
-        "anthropic" => ("claude", vec!["-p", &prompt, "--output-format", "text"]),
-        "openai" => ("codex", vec!["exec", &prompt]),
-        "antigravity" => ("agy", vec!["-p", &prompt, "--output-format", "text"]),
-        "gemini" => ("gemini", vec!["-p", &prompt]),
-        "ollama" => ("ollama", vec!["run", "qwen2.5-coder", &prompt]),
-        _ => {
-            return Err(anyhow!(
-                "Unsupported provider for SVG restyling: {provider}"
-            ));
-        }
-    };
-
-    let out = StdCommand::new(bin)
-        .args(&args)
-        .env("PATH", path_env)
-        .stdin(Stdio::null())
-        .output()?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let detail = if err.is_empty() {
-            String::from_utf8_lossy(&out.stdout).trim().to_string()
-        } else {
-            err
-        };
-        return Err(anyhow!("{bin} exited with {}: {detail}", out.status));
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let start = stdout
-        .find("<svg")
-        .ok_or_else(|| anyhow!("AI response did not contain <svg>"))?;
-    let end = stdout
-        .rfind("</svg>")
-        .ok_or_else(|| anyhow!("AI response did not contain </svg>"))?;
-    let cleaned = &stdout[start..end + "</svg>".len()];
-
-    std::fs::create_dir_all(out_dir)?;
-    let dest = out_dir.join(format!("{role_key}_restyled.svg"));
-    std::fs::write(&dest, cleaned)?;
-    Ok(dest)
+    restyle_svg_with_ai_streaming(svg_path, role_key, role_name, provider, out_dir, |_| {})
 }
 
 /// Streaming variant of `restyle_svg_with_ai_sync` emitting live CLI output lines.
@@ -239,32 +393,60 @@ pub fn restyle_svg_with_ai_streaming(
     role_name: &str,
     provider: &str,
     out_dir: &Path,
+    on_line: impl FnMut(&str),
+) -> Result<PathBuf> {
+    restyle_svg_with_ai_streaming_with_binary(
+        svg_path, role_key, role_name, provider, None, out_dir, on_line,
+    )
+}
+
+/// [`restyle_svg_with_ai_streaming`] with the agent's own CLI binary, when it has one. A
+/// reply that can't be used is sent back once, with the reason.
+pub fn restyle_svg_with_ai_streaming_with_binary(
+    svg_path: &Path,
+    role_key: &str,
+    role_name: &str,
+    provider: &str,
+    binary_override: Option<&str>,
+    out_dir: &Path,
     mut on_line: impl FnMut(&str),
 ) -> Result<PathBuf> {
     let raw_svg = std::fs::read_to_string(svg_path)?;
-    let prompt = format!(
-        "Analyze the parts and silhouette of this SVG icon for '{role_name}' and transform it into a \
-         2.5D isometric tactical game figure (like Age of Empires unit art) while PRESERVING its actual colors:\n\
-         1. Analyze each part of the figure (head/helm/crown, torso/cloak, shield/weapon, base) and assume a top-left 3/4 light source.\n\
-         2. Add explicit 2.5D extruded depth: draw darker shaded side/bottom-right bevel faces on armor, shields, crowns, and weapons so they have real 3D thickness instead of flat 2D shapes.\n\
-         3. Add cast & ambient occlusion shadows: add dark semi-transparent <path> shadow layers (fill=\"#000000\" fill-opacity=\"0.28\"..\"0.45\") where parts overlap (e.g. under crown rims, under helmet visors, behind shields/weapons, and on the right/bottom side of every form).\n\
-         4. Add directional <linearGradient>/<radialGradient> fills in <defs> plus crisp bright top-left specular rim highlights (stroke-opacity=\"0.7\").\n\
-         5. Add a grounded 2.5D contact shadow <ellipse> beneath the figure's feet.\n\
-         6. Do NOT use <filter> or feDropShadow (use explicit vector shadow paths and gradients instead).\n\
-         Keep viewBox=\"0 0 64 64\". Return ONLY valid raw <svg>...</svg> markup with no markdown fences or prose.\n\n{raw_svg}"
-    );
-    on_line(&format!("[restyle:{role_name}] Launching {provider}..."));
-    let stdout = run_provider_cli_streaming(provider, &prompt, &mut on_line)?;
-    let start = stdout
-        .find("<svg")
-        .ok_or_else(|| anyhow!("AI response did not contain <svg>"))?;
-    let end = stdout
-        .rfind("</svg>")
-        .ok_or_else(|| anyhow!("AI response did not contain </svg>"))?;
-    let cleaned = &stdout[start..end + "</svg>".len()];
+    let prompt = restyle_svg_prompt(role_key, role_name, &raw_svg);
+    let label = binary_override
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .unwrap_or(provider);
+    on_line(&format!("[restyle:{role_name}] Launching {label}..."));
+    let reply = run_provider_cli_in_dir_streaming_with_binary(
+        None,
+        provider,
+        binary_override,
+        &prompt,
+        &mut on_line,
+    )?;
+    let svg = match restyled_svg(&reply) {
+        Ok(svg) => svg,
+        Err(why) => {
+            on_line(&format!(
+                "[restyle:{role_name}] Can't use that reply ({why}); asking once more..."
+            ));
+            let retry = format!(
+                "{prompt}\n\nYour last reply couldn't be used: {why}. Reply again with only the SVG."
+            );
+            let reply = run_provider_cli_in_dir_streaming_with_binary(
+                None,
+                provider,
+                binary_override,
+                &retry,
+                &mut on_line,
+            )?;
+            restyled_svg(&reply)?
+        }
+    };
     std::fs::create_dir_all(out_dir)?;
     let dest = out_dir.join(format!("{role_key}_restyled.svg"));
-    std::fs::write(&dest, cleaned)?;
+    std::fs::write(&dest, svg)?;
     on_line(&format!("[restyle:{role_name}] Saved {}", dest.display()));
     Ok(dest)
 }
@@ -411,14 +593,6 @@ pub fn generate_rule_suggestions_streaming_with_binary(
         normalized.len()
     ));
     Ok(normalized)
-}
-
-fn run_provider_cli_streaming(
-    provider: &str,
-    prompt: &str,
-    on_line: &mut impl FnMut(&str),
-) -> Result<String> {
-    run_provider_cli_in_dir_streaming(None, provider, prompt, on_line)
 }
 
 pub fn run_provider_cli_in_dir_streaming(
@@ -649,6 +823,33 @@ fn normalize_provider_id(raw: &str) -> &str {
 mod tests {
     use super::*;
     use uuid::Uuid;
+    #[test]
+    fn the_restyle_prompt_describes_the_role_and_the_frame() {
+        let p = restyle_svg_prompt("worker", "Scout", "<svg viewBox=\"0 0 24 24\"/>");
+        assert!(p.contains("\"Scout\""));
+        assert!(p.contains("smallest piece"));
+        assert!(p.contains("viewBox=\"0 0 64 64\" width=\"192\""));
+        assert!(p.ends_with("<svg viewBox=\"0 0 24 24\"/>"));
+        assert!(!p.contains("Age of"));
+    }
+
+    #[test]
+    fn a_restyled_svg_is_taken_from_the_reply_and_checked() {
+        let svg = "<svg viewBox=\"0 0 64 64\"><path d=\"M0 0\"/></svg>";
+        let reply = format!("Here you go:\n```svg\n{svg}\n```");
+        assert_eq!(restyled_svg(&reply).unwrap(), svg);
+        assert!(restyled_svg("no svg here").is_err());
+        let script = "<svg viewBox=\"0 0 64 64\"><script>x()</script></svg>";
+        assert!(
+            restyled_svg(script)
+                .unwrap_err()
+                .to_string()
+                .contains("<script")
+        );
+        let remote = "<svg viewBox=\"0 0 64 64\"><use href=\"https://x/y.svg#a\"/></svg>";
+        assert!(restyled_svg(remote).is_err());
+        assert!(restyled_svg("<svg width=\"64\"></svg>").is_err());
+    }
 
     #[test]
     fn rovo_can_be_a_routing_target_without_running_suggestion_commands() {
@@ -696,13 +897,53 @@ mod tests {
             custom_svg_paths: RoleSvgPaths::default(),
             approval_policy: RoleApprovalPolicy::default(),
             role_capabilities: RoleCapabilityBindings::default(),
+            rules: Vec::new(),
+            coordinators: vec![CoordinatorSpec {
+                id: "core".into(),
+                exclude: vec!["crates/core/migrations/**".into()],
+                protected: vec!["crates/core/schema.sql".into()],
+                budget_usd: Some(20),
+                ask_before_merge: true,
+                brief: "Keep the public API stable.".into(),
+                ..Default::default()
+            }],
         };
 
         cfg.save(&dir).unwrap();
         assert!(ProjectConfig::exists(&dir));
         let loaded = ProjectConfig::load(&dir).unwrap();
         assert_eq!(loaded, cfg);
+        assert_eq!(ProjectConfig::load_if_present(&dir).unwrap(), Some(cfg));
+
+        // A broken file is an error, never "no config" that a save would replace.
+        std::fs::write(ProjectConfig::config_path(&dir), "{ \"domains\": [").unwrap();
+        let err = ProjectConfig::load_if_present(&dir)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("won't save over it"), "{err}");
+        let missing = dir.join("no-such-project");
+        assert_eq!(ProjectConfig::load_if_present(&missing).unwrap(), None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_coordinators_globs_are_its_scope_then_what_it_must_not_touch() {
+        let spec = CoordinatorSpec {
+            id: "payments".into(),
+            include: vec!["libs/billing/**".into(), " ".into()],
+            exclude: vec!["services/payments/migrations/**".into()],
+            protected: vec!["services/payments/keys/**".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            spec.globs("services/payments/**"),
+            vec![
+                "services/payments/**",
+                "libs/billing/**",
+                "!services/payments/migrations/**",
+                "!services/payments/keys/**",
+            ]
+        );
     }
 }

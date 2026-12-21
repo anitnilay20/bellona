@@ -801,12 +801,18 @@ impl ChatView {
                 .into_any_element();
         }
         col = col
-            .child(
-                div()
+            .child(match crate::logo(cx) {
+                Some(logo) => img(logo)
+                    .size_12()
+                    .rounded(px(10.))
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                None => div()
                     .size_10()
                     .text_color(theme.primary)
-                    .child(Lucide::Sparkles),
-            )
+                    .child(Lucide::Sparkles)
+                    .into_any_element(),
+            })
             .child(
                 div()
                     .text_xl()

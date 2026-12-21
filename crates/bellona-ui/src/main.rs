@@ -15,23 +15,65 @@ use gpui_kit::{
 
 actions!(bellona, [Quit, CloseWindow, ToggleFullscreen]);
 
+/// Bellona's icon and notifications. From an app bundle, notifications go to macOS's
+/// notification center as Bellona's own, so a click brings Bellona forward. Run outside
+/// one (`cargo run`), the Dock shows Bellona's icon and bounces instead of notifying.
+fn notifications(cx: &mut gpui_kit::App) {
+    use chat_ui::chat_core::notify;
+    if cx.app_path().is_err() {
+        notify::set_app_icon(bellona_ui::assets::APP_ICON_PNG);
+        return;
+    }
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<(String, String)>();
+    notify::set_sink(move |title, body| {
+        let _ = tx.unbounded_send((title.to_string(), body.to_string()));
+    });
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while let Some((title, body)) = rx.next().await {
+            cx.update(|cx| {
+                cx.show_system_notification(gpui_kit::SystemNotification {
+                    tag: uuid::Uuid::new_v4().to_string().into(),
+                    title: title.into(),
+                    body: body.into(),
+                    actions: Vec::new(),
+                })
+            });
+        }
+    })
+    .detach();
+    cx.on_system_notification_response(|_, cx| cx.activate(true));
+}
+
 fn main() {
     // `bellona-ui --mcp-bridge <socket>`: what the chat's Claude Code runs to reach the
     // unified MCP server (stdio to the app's socket). Nothing else may write to stdout.
+    // A worker's adds `--worker <task id> --domain <area>`, to name itself to the
+    // workers' socket.
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("--mcp-bridge") {
         let Some(socket) = args.next() else {
-            eprintln!("usage: bellona-ui --mcp-bridge <socket>");
+            eprintln!("usage: bellona-ui --mcp-bridge <socket> [--worker <task> --domain <area>]");
             std::process::exit(2);
         };
+        let mut worker: Option<bellona_core::WorkerScope> = None;
+        while let Some(flag) = args.next() {
+            let value = args.next().unwrap_or_default();
+            match flag.as_str() {
+                "--worker" => worker.get_or_insert_with(Default::default).task_id = value,
+                "--domain" => worker.get_or_insert_with(Default::default).domain = value,
+                _ => {}
+            }
+        }
         let result = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
             Ok(runtime) => runtime
-                .block_on(bellona_core::bridge_stdio_to_unix(std::path::Path::new(
-                    &socket,
-                )))
+                .block_on(bellona_core::bridge_stdio_to_unix_as(
+                    std::path::Path::new(&socket),
+                    worker.as_ref(),
+                ))
                 .map_err(|err| err.to_string()),
             Err(err) => Err(err.to_string()),
         };
@@ -46,6 +88,7 @@ fn main() {
     application().with_assets(BellonaAssets).run(|cx| {
         init(cx);
         theme::init(cx);
+        notifications(cx);
 
         cx.bind_keys([
             KeyBinding::new("cmd-b", ToggleSidebar, None),
@@ -98,6 +141,10 @@ fn main() {
             }
         });
 
+        // Bellona's own skills (like the browser guide), kept in step with this build.
+        if let Err(err) = bellona_core::skills::install_builtin_skills() {
+            tracing::warn!(%err, "Couldn't install Bellona's built-in skills");
+        }
         let browser_dir = bellona_core::config_dir::config_root()
             .unwrap_or_else(|| PathBuf::from(".bellona"))
             .join("browser");
@@ -114,6 +161,7 @@ fn main() {
         chat_ui::init(
             chat_ui::Options::new("Bellona")
                 .data_dir(chat_dir)
+                .logo(bellona_ui::assets::APP_ICON)
                 .menus(false),
             cx,
         );
@@ -123,6 +171,16 @@ fn main() {
         ide_ui::init(
             ide_ui::Options::new("Bellona")
                 .settings(ide_ui::IdeSettings { data_dir: ide_dir })
+                .menus(false),
+            cx,
+        );
+        let orchestrator_dir = bellona_core::config_dir::config_root()
+            .unwrap_or_else(|| PathBuf::from(".bellona"))
+            .join("orchestrator");
+        orchestrator_ui::init(
+            orchestrator_ui::Options::new("Bellona")
+                .data_dir(orchestrator_dir)
+                .logo(bellona_ui::assets::APP_ICON)
                 .menus(false),
             cx,
         );

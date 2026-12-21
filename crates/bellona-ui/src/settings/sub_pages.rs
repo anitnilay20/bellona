@@ -49,6 +49,7 @@ impl Settings {
             SettingRoutes::Browser => browser_ui::SETTINGS_PAGES.into(),
             SettingRoutes::Terminal => TERMINAL_PAGES.into(),
             SettingRoutes::Chat => CHAT_PAGES.into(),
+            SettingRoutes::Rules => orchestrator_ui::RULE_SECTIONS.into(),
             SettingRoutes::Ide => ide_ui::SettingsSection::ALL
                 .iter()
                 .map(|s| s.title())
@@ -71,6 +72,7 @@ impl Settings {
             SettingRoutes::Browser => self.browser_settings.read(cx).selected_page(cx),
             SettingRoutes::Terminal => state_page(self.terminal_settings.read(cx).state()),
             SettingRoutes::Chat => state_page(self.chat_settings.read(cx).state()),
+            SettingRoutes::Rules => self.rules.read(cx).section(),
             SettingRoutes::Ide => {
                 let section = self.ide_settings.read(cx).section();
                 ide_ui::SettingsSection::ALL
@@ -103,6 +105,10 @@ impl Settings {
             SettingRoutes::Chat => {
                 let state = self.chat_settings.read(cx).state().clone();
                 select(&state, page_ix, cx);
+            }
+            SettingRoutes::Rules => {
+                self.rules
+                    .update(cx, |view, cx| view.select_section(page_ix, cx));
             }
             SettingRoutes::Ide => {
                 let section = ide_ui::SettingsSection::ALL.get(page_ix).copied();

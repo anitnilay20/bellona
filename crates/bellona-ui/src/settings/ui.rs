@@ -21,6 +21,7 @@ impl Settings {
         match self.active {
             SettingRoutes::AgentOnboarding => self.agent_onboarding.clone().into_any_element(),
             SettingRoutes::ProjectOnboarding => self.project_onboarding.clone().into_any_element(),
+            SettingRoutes::Rules => self.rules.clone().into_any_element(),
             SettingRoutes::Environments => self.environments_settings.clone().into_any_element(),
             SettingRoutes::Skills => self.skills_settings.clone().into_any_element(),
             SettingRoutes::McpRegistry => self.mcp_registry_settings.clone().into_any_element(),

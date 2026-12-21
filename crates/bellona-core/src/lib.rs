@@ -15,6 +15,8 @@ pub mod mcp;
 pub mod mcp_registry;
 pub mod migration;
 pub mod multi_project;
+pub mod orphans;
+pub mod permission;
 pub mod project_config;
 pub mod rules;
 pub mod sandbox;
@@ -53,8 +55,8 @@ pub use discovery::{
     parse_ai_scan_output,
 };
 pub use gates::{
-    ApprovalDecision, ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, apply_approval_decision,
-    evaluate_tool_policy,
+    ApprovalDecision, ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, agent_command,
+    agent_permission_args, apply_approval_decision, evaluate_tool_policy,
 };
 pub use hierarchy::{AgentRole, Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
 pub use hooks::{
@@ -64,7 +66,10 @@ pub use ledger::{
     BudgetCheckOutcome, BudgetPolicy, NamedSpend, ProjectSpendSummary, UnitSpendSummary,
     estimate_turn_cost_usd,
 };
-pub use mcp::{JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, bridge_stdio_to_unix};
+pub use mcp::{
+    JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, WorkerScope, bridge_stdio_to_unix,
+    bridge_stdio_to_unix_as,
+};
 pub use mcp_registry::{
     McpServerEntry, build_role_mcp_config_json, discover_mcp_servers, parse_mcp_json_str,
     save_mcp_server_to_file,
@@ -77,15 +82,19 @@ pub use multi_project::{
     LinkedWorkspace, MultiProjectRollup, RootOrchestratorConfig, load_multi_project_rollup,
 };
 pub use project_config::{
-    ProjectConfig, ProjectRegistry, RoleCapabilityBindings, RoleNames, RoleSvgPaths, RoutingRule,
-    generate_rule_suggestions_streaming, generate_rule_suggestions_streaming_with_binary,
-    generate_rule_suggestions_sync, restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync,
-    run_provider_cli_in_dir_streaming, store_provider_api_key,
+    CoordinatorSpec, ProjectConfig, ProjectRegistry, ProjectRule, RoleCapabilityBindings,
+    RoleNames, RoleSvgPaths, RoutingRule, generate_rule_suggestions_streaming,
+    generate_rule_suggestions_streaming_with_binary, generate_rule_suggestions_sync,
+    restyle_svg_prompt, restyle_svg_with_ai_streaming, restyle_svg_with_ai_streaming_with_binary,
+    restyle_svg_with_ai_sync, restyled_svg, run_provider_cli_in_dir_streaming,
+    store_provider_api_key,
 };
 pub use rules::{LoadedRule, RulesLoader};
-pub use sandbox::{GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease};
+pub use sandbox::{
+    GlobGate, generate_macos_seatbelt_profile, grant_temporary_lease, protected_paths_profile,
+};
 pub use state::{
-    CheckpointRecord, CompactionRecord, DecisionGateRecord, DependencyContractRecord,
+    CheckpointRecord, CompactionRecord, DecisionGateRecord, DependencyContractRecord, EpicRecord,
     HookLogRecord, SandboxDenialRecord, StateStore, ToolApprovalRecord, WorkerRecord,
     WorkerTimelineRecord,
 };

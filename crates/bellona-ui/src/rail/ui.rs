@@ -51,7 +51,9 @@ impl RenderOnce for NavRail {
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .tooltip(|_, cx| cx.new(|_| Tooltip::new("Bellona — Home")).into())
+                            .tooltip(|_, cx| {
+                                cx.new(|_| Tooltip::new("Bellona — Command Center")).into()
+                            })
                             .child(match self.app_icon {
                                 Some(src) => img(src)
                                     .size_full()

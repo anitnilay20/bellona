@@ -48,6 +48,9 @@ pub struct Settings {
     /// The IDE's own settings (language servers, its agent server). Its "Edit JSON" and
     /// install buttons are passed on as [`ide_ui::SettingsEvent`]s for the app's IDE.
     pub ide_settings: Entity<ide_ui::SettingsView>,
+    /// The Command Center's rules for the active project; its sections are listed under
+    /// "Project Rules" in the sidebar.
+    pub rules: Entity<orchestrator_ui::RulesView>,
 }
 
 impl EventEmitter<ide_ui::SettingsEvent> for Settings {}
@@ -145,6 +148,13 @@ impl Settings {
             cx.emit(event.clone())
         })
         .detach();
+        let rules = cx.new(|cx| {
+            let mut view = orchestrator_ui::RulesView::new(window, cx);
+            view.set_embedded(true, cx);
+            view
+        });
+        cx.observe_global::<SettingsStore>(|this: &mut Self, cx| this.sync_rules_project(cx))
+            .detach();
 
         Self {
             active,
@@ -160,13 +170,22 @@ impl Settings {
             terminal_settings,
             chat_settings,
             ide_settings,
+            rules,
         }
+    }
+
+    /// Shows the rules of the project picked in the top bar.
+    fn sync_rules_project(&mut self, cx: &mut Context<Self>) {
+        let project = crate::app::active_project_slug(cx);
+        self.rules
+            .update(cx, |view, cx| view.set_project(project, cx));
     }
 
     pub fn set_active(&mut self, active: SettingRoutes, cx: &mut Context<Self>) {
         if self.active != active {
             self.active = active;
             match active {
+                SettingRoutes::Rules => self.sync_rules_project(cx),
                 SettingRoutes::Skills => {
                     self.skills_settings
                         .update(cx, |page, cx| page.refresh_skills(cx));

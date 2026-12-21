@@ -80,6 +80,7 @@ impl Host {
             // A browser: open the address in a tab.
             ChatEvent::LocalServer(url) => format!("server {url}"),
             ChatEvent::ProviderSelected(id) => format!("provider {id}"),
+            ChatEvent::UsageLimit(info) => format!("usage {info}"),
         };
         self.events.push(line);
         cx.notify();

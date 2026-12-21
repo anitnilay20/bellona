@@ -1,7 +1,8 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError, RwLock};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -13,7 +14,7 @@ use crate::backends::{
 use crate::compaction::{CompactionResult, CompactionTurn, compact_conversation};
 use crate::discovery::{DiscoveredDomain, discover_workspace_domains};
 use crate::gates::{
-    ApprovalDecision, RoleApprovalPolicy, ToolCheckOutcome, apply_approval_decision,
+    ApprovalDecision, ApprovalMode, RoleApprovalPolicy, ToolCheckOutcome, apply_approval_decision,
     evaluate_tool_policy,
 };
 use crate::hierarchy::{Domain, HierarchyBus, HierarchyEvent, WorkerStatus};
@@ -77,13 +78,49 @@ pub struct CoreEngine {
     pub active_epic_id: String,
     pub active_epic_branch: String,
     pub domains: Vec<DiscoveredDomain>,
+    /// Approval modes granted per domain (id or name) on top of the project's policy:
+    /// the user's own Autonomy rules, such as an accepted level-up, which aren't in
+    /// `.bellona/project.json`.
+    granted: RwLock<HashMap<String, ApprovalMode>>,
 }
 
 impl CoreEngine {
+    /// Replaces the per-domain grants (see [`Self::approval_mode`]).
+    pub fn set_granted_modes(&self, modes: HashMap<String, ApprovalMode>) {
+        *self.granted.write().unwrap_or_else(PoisonError::into_inner) = modes;
+    }
+
+    /// The mode a `role` in `domain` runs with: the project's policy for that role,
+    /// raised by a grant for the domain, then held to the coordinator's own cap.
+    pub fn approval_mode(&self, role: &str, domain: &str) -> ApprovalMode {
+        let cfg = ProjectConfig::load(&self.repo_root).ok();
+        let base = cfg
+            .as_ref()
+            .map(|c| c.approval_policy.clone())
+            .unwrap_or_default()
+            .effective_mode(role);
+        let granted = self.granted.read().unwrap_or_else(PoisonError::into_inner);
+        let mode = match granted.get(domain) {
+            Some(mode) => base.at_least(*mode),
+            None => base,
+        };
+        let cap = cfg.as_ref().and_then(|c| {
+            c.coordinators
+                .iter()
+                .find(|s| {
+                    s.id == domain || c.domains.iter().any(|d| d.id == s.id && d.name == domain)
+                })
+                .and_then(|s| s.autonomy_cap)
+        });
+        cap.map_or(mode, |cap| mode.at_most(cap))
+    }
+
     pub fn open_workspace(repo_root: impl AsRef<Path>) -> Result<Self> {
         let root = repo_root.as_ref().to_path_buf();
         let db_path = root.join(".bellona").join("bellona.db");
         let store = StateStore::open(db_path)?;
+        // Workers a quit or crashed Bellona left marked as running.
+        let _ = crate::orphans::reap_orphaned_workers(&store);
         let domains = discover_workspace_domains(&root);
         let bus = HierarchyBus::new(256);
 
@@ -107,6 +144,7 @@ impl CoreEngine {
             active_epic_id: epic_id,
             active_epic_branch: epic_branch,
             domains,
+            granted: Default::default(),
         })
     }
 
@@ -123,6 +161,7 @@ impl CoreEngine {
             active_epic_id: epic_id,
             active_epic_branch: epic_branch,
             domains: Vec::new(),
+            granted: Default::default(),
         })
     }
 
@@ -143,6 +182,7 @@ impl CoreEngine {
             prompt: String::new(),
             command_override: Some(command),
             use_sandbox: false,
+            approval: Default::default(),
         };
         backend.run_task(spec, tx).await
     }
@@ -280,7 +320,7 @@ impl CoreEngine {
             tokens_saved,
             cost,
         )?;
-        let spent = self.store.query_project_spend()?.cost_usd;
+        let spent = self.store.query_project_spend_today()?.cost_usd;
         let policy = self.store.get_budget_policy("project")?;
         if let Some(limit) = policy.limit_usd {
             if spent >= limit {
@@ -399,9 +439,10 @@ impl CoreEngine {
         tool_kind: &str,
         target: &str,
     ) -> Result<ToolCheckOutcome> {
-        let policy = ProjectConfig::load(&self.repo_root)
-            .map(|c| c.approval_policy)
-            .unwrap_or_else(|_| RoleApprovalPolicy::default());
+        let policy = RoleApprovalPolicy {
+            project_mode: self.approval_mode(role, domain),
+            ..Default::default()
+        };
         let outcome = evaluate_tool_policy(
             &self.store,
             &policy,
@@ -445,14 +486,20 @@ impl CoreEngine {
     ) -> Result<WorkerRunOutcome> {
         let task_id = Uuid::new_v4();
         let task_id_str = task_id.to_string();
+        let epic_id = req
+            .epic_id
+            .clone()
+            .unwrap_or_else(|| self.active_epic_id.clone());
         let wt_mgr = WorktreeManager::new(&self.repo_root);
         let worktree_path = wt_mgr.create_worktree(&req.domain, task_id, &req.base_ref)?;
         let branch_name = format!("bellona/{}/{}", req.domain, task_id);
 
-        let backend_label = format!("{:?}", req.backend.kind());
+        let backend_label = req.backend.label();
+        // This process owns the run until it ends; a sweep can tell if it dies mid-run.
+        let claim = crate::orphans::WorkerClaim::claim(&self.store, &task_id_str, &req.domain)?;
         self.store.upsert_worker(&WorkerRecord {
             task_id: task_id_str.clone(),
-            epic_id: self.active_epic_id.clone(),
+            epic_id: epic_id.clone(),
             coordinator_id: req.domain.clone(),
             code: format!("worker-{}", &task_id_str[..8]),
             title: req.prompt.chars().take(72).collect(),
@@ -464,7 +511,81 @@ impl CoreEngine {
             additions: 0,
             deletions: 0,
         })?;
+        self.store.set_worker_prompt(&task_id_str, &req.prompt)?;
+        self.drive_worker(
+            task_id,
+            epic_id,
+            worktree_path,
+            branch_name,
+            claim,
+            req,
+            tx,
+            "Worker started",
+        )
+        .await
+    }
 
+    /// Runs a finished worker again on `req.prompt`, in its own worktree and under its own
+    /// task (the user wrote to it after its run ended). Its area and quest stay as they
+    /// were; `req.domain` and `req.epic_id` are ignored.
+    pub async fn continue_worker(
+        &self,
+        task_id: &str,
+        req: SpawnWorkerRequest,
+        tx: mpsc::Sender<WorkerEvent>,
+    ) -> Result<WorkerRunOutcome> {
+        let record = self
+            .store
+            .list_workers()?
+            .into_iter()
+            .find(|w| w.task_id == task_id)
+            .ok_or_else(|| anyhow::anyhow!("That worker is gone."))?;
+        if crate::orphans::is_live(task_id) {
+            anyhow::bail!("It's still running; it gets your message when its turn ends.");
+        }
+        let worktree_path = PathBuf::from(&record.worktree_path);
+        if !worktree_path.is_dir() {
+            anyhow::bail!("Its worktree is gone: it was merged or cleaned up.");
+        }
+        let uuid = Uuid::parse_str(task_id)?;
+        let claim =
+            crate::orphans::WorkerClaim::claim(&self.store, task_id, &record.coordinator_id)?;
+        self.store.update_worker_status(task_id, "running", false)?;
+        let branch_name = format!("bellona/{}/{}", record.coordinator_id, task_id);
+        let req = SpawnWorkerRequest {
+            domain: record.coordinator_id,
+            epic_id: Some(record.epic_id.clone()),
+            ..req
+        };
+        self.drive_worker(
+            uuid,
+            record.epic_id,
+            worktree_path,
+            branch_name,
+            claim,
+            req,
+            tx,
+            "Continuing with your message",
+        )
+        .await
+    }
+
+    /// Runs `req.backend` for the claimed worker `task_id` in its worktree, records what
+    /// it does, and checks what it changed against its area when it's done.
+    #[allow(clippy::too_many_arguments)]
+    async fn drive_worker(
+        &self,
+        task_id: Uuid,
+        epic_id: String,
+        worktree_path: PathBuf,
+        branch_name: String,
+        claim: crate::orphans::WorkerClaim<'_>,
+        req: SpawnWorkerRequest,
+        tx: mpsc::Sender<WorkerEvent>,
+        started: &str,
+    ) -> Result<WorkerRunOutcome> {
+        let task_id_str = task_id.to_string();
+        let wt_mgr = WorktreeManager::new(&self.repo_root);
         self.bus.publish(HierarchyEvent::WorkerStatusChanged {
             task_id,
             status: WorkerStatus::Running,
@@ -473,12 +594,13 @@ impl CoreEngine {
         let (inner_tx, mut inner_rx) = mpsc::channel::<WorkerEvent>(128);
         let spec = WorkerTaskSpec {
             task_id,
-            epic_id: self.active_epic_id.clone(),
+            epic_id,
             domain: req.domain.clone(),
             worktree_path: worktree_path.clone(),
             prompt: req.prompt.clone(),
             command_override: req.command_override,
             use_sandbox: req.use_sandbox,
+            approval: self.approval_mode("worker", &req.domain),
         };
 
         let backend = req.backend;
@@ -499,9 +621,7 @@ impl CoreEngine {
                         domain: req.domain.clone(),
                         backend: format!("{backend:?}"),
                         kind: "started".into(),
-                        message: external_id
-                            .clone()
-                            .unwrap_or_else(|| "Worker started".into()),
+                        message: external_id.clone().unwrap_or_else(|| started.into()),
                     });
                     if let Some(ext) = external_id {
                         let _ = self.store.record_cloud_receipt(
@@ -577,6 +697,13 @@ impl CoreEngine {
 
         if let Err(e) = exec_handle.await? {
             backend_failed = true;
+            let _ = self.store.append_worker_timeline(&WorkerTimelineRecord {
+                task_id: task_id_str.clone(),
+                domain: req.domain.clone(),
+                backend: "worker".into(),
+                kind: "failed".into(),
+                message: e.to_string(),
+            });
             if summary.is_empty() {
                 summary = e.to_string();
             }
@@ -616,13 +743,15 @@ impl CoreEngine {
         } else if waiting_decision {
             ("waiting_decision", false, WorkerStatus::WaitingDecision)
         } else if backend_failed {
-            ("failed", false, WorkerStatus::Terminated)
+            ("failed", false, WorkerStatus::Failed)
         } else {
-            ("waiting_approval", false, WorkerStatus::WaitingApproval)
+            // Done: it waits for the merge (the Inbox asks when a rule says to).
+            ("completed", false, WorkerStatus::Completed)
         };
 
         self.store
             .update_worker_status(&task_id_str, db_status, is_conflict)?;
+        claim.finish();
         self.bus.publish(HierarchyEvent::WorkerStatusChanged {
             task_id,
             status: bus_status,
@@ -728,6 +857,7 @@ impl CoreEngine {
                 prompt: format!("Review changes for domain {domain}"),
                 command_override: None,
                 use_sandbox: false,
+                approval: Default::default(),
             };
             let _ = cr.run_task(spec, r_tx).await;
             while let Some(ev) = r_rx.recv().await {
@@ -779,8 +909,10 @@ impl CoreEngine {
 
     /// Dispatches a Worker for `domain` by selecting the execution backend (`ssh_remote`,
     /// `coderabbit`, or `local_cli`) from the project's Coordinator `RoutingRule`s (#10).
+    #[allow(clippy::too_many_arguments)]
     pub async fn dispatch_worker_from_rules(
         &self,
+        epic_id: Option<&str>,
         domain: &str,
         domain_globs: Vec<String>,
         rule_tag: &str,
@@ -794,6 +926,7 @@ impl CoreEngine {
         let backend = resolve_backend_from_rules(&rules, rule_tag, domain, ssh_override);
         self.run_worker_in_worktree(
             SpawnWorkerRequest {
+                epic_id: epic_id.map(str::to_string),
                 domain: domain.to_string(),
                 domain_globs,
                 prompt: prompt.to_string(),
@@ -855,6 +988,8 @@ pub fn resolve_backend_from_rules(
 }
 
 pub struct SpawnWorkerRequest {
+    /// The epic it works for; the engine's active epic when `None`.
+    pub epic_id: Option<String>,
     pub domain: String,
     pub domain_globs: Vec<String>,
     pub prompt: String,
@@ -912,6 +1047,233 @@ mod tests {
         dir
     }
 
+    use crate::backends::{BackendKind, BoxFuture};
+
+    /// A backend that records each run's task, worktree and prompt, and finishes.
+    struct Recorder(std::sync::Mutex<Vec<(Uuid, PathBuf, String)>>);
+
+    impl WorkerBackend for Recorder {
+        fn kind(&self) -> BackendKind {
+            BackendKind::LocalCli
+        }
+
+        fn label(&self) -> String {
+            "recorder".into()
+        }
+
+        fn run_task<'a>(
+            &'a self,
+            spec: WorkerTaskSpec,
+            tx: mpsc::Sender<WorkerEvent>,
+        ) -> BoxFuture<'a, Result<()>> {
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push((spec.task_id, spec.worktree_path, spec.prompt));
+                let _ = tx
+                    .send(WorkerEvent::Started {
+                        backend: BackendKind::LocalCli,
+                        external_id: None,
+                    })
+                    .await;
+                let _ = tx
+                    .send(WorkerEvent::Completed {
+                        summary: "done".into(),
+                    })
+                    .await;
+                Ok(())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_finished_worker_continues_in_its_own_worktree_and_task() {
+        let dir = init_temp_git_repo();
+        let engine = CoreEngine::open_workspace(&dir).unwrap();
+        let recorder = Arc::new(Recorder(Default::default()));
+        let request = |prompt: &str| SpawnWorkerRequest {
+            epic_id: Some("epic-7".into()),
+            domain: "core".into(),
+            domain_globs: vec!["crates/core/**".into()],
+            prompt: prompt.into(),
+            base_ref: "HEAD".into(),
+            command_override: None,
+            use_sandbox: false,
+            backend: recorder.clone(),
+        };
+        let (tx, rx) = mpsc::channel(8);
+        drop(rx);
+        let first = engine
+            .run_worker_in_worktree(request("Add a health check"), tx.clone())
+            .await
+            .unwrap();
+        let task = first.task_id.to_string();
+        let again = engine
+            .continue_worker(&task, request("Use port 8080"), tx.clone())
+            .await
+            .unwrap();
+        assert_eq!(again.task_id, first.task_id);
+        assert_eq!(again.worktree_path, first.worktree_path);
+        let runs = recorder.0.lock().unwrap().clone();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            runs[1],
+            (
+                first.task_id,
+                first.worktree_path.clone(),
+                "Use port 8080".into()
+            )
+        );
+        let record = engine
+            .store
+            .list_workers()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task_id == task)
+            .unwrap();
+        assert_eq!(record.epic_id, "epic-7");
+        assert_eq!(record.title, "Add a health check");
+        assert_eq!(record.status, "completed");
+        assert!(
+            engine
+                .store
+                .list_worker_timeline(&task)
+                .unwrap()
+                .iter()
+                .any(|e| e.message == "Continuing with your message")
+        );
+
+        // Nothing to continue in once its worktree is gone, or for a worker that isn't.
+        std::fs::remove_dir_all(&first.worktree_path).unwrap();
+        let gone = engine
+            .continue_worker(&task, request("Again"), tx.clone())
+            .await
+            .unwrap_err();
+        assert!(gone.to_string().contains("worktree is gone"), "{gone}");
+        assert!(
+            engine
+                .continue_worker("no-such-task", request("Hi"), tx)
+                .await
+                .is_err()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_dispatched_worker_runs_its_agent_in_mode_under_its_epic() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = init_temp_git_repo();
+        // A stand-in `claude` that records the arguments it was given.
+        let bin = std::env::temp_dir().join(format!("bellona-fake-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&bin).unwrap();
+        let fake = bin.join("claude");
+        let log = bin.join("args.txt");
+        std::fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\necho done\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let engine = CoreEngine::open_workspace(&dir).unwrap();
+        engine.set_granted_modes(HashMap::from([(
+            "core".to_string(),
+            ApprovalMode::ScopedAutoApprove,
+        )]));
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let outcome = engine
+            .run_worker_in_worktree(
+                SpawnWorkerRequest {
+                    epic_id: Some("epic-42".into()),
+                    domain: "core".into(),
+                    domain_globs: vec!["crates/core/**".into()],
+                    prompt: "Add a health check".into(),
+                    base_ref: "HEAD".into(),
+                    command_override: None,
+                    use_sandbox: false,
+                    backend: Arc::new(LocalCliBackend::new(fake.display().to_string())),
+                },
+                tx,
+            )
+            .await
+            .unwrap();
+        assert!(outcome.passed, "{}", outcome.summary);
+        let args = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            args.lines().collect::<Vec<_>>(),
+            [
+                "-p",
+                "--permission-mode",
+                "acceptEdits",
+                "Add a health check"
+            ]
+        );
+        let record = engine
+            .store
+            .list_workers()
+            .unwrap()
+            .into_iter()
+            .find(|w| w.task_id == outcome.task_id.to_string())
+            .unwrap();
+        assert_eq!(record.epic_id, "epic-42");
+        assert_eq!(record.backend, fake.display().to_string());
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&bin);
+    }
+
+    #[test]
+    fn level_up_grants_raise_a_domain_but_never_lower_it() {
+        let engine = CoreEngine::open_in_memory().unwrap();
+        assert_eq!(
+            engine.approval_mode("worker", "core"),
+            ApprovalMode::AskOnWriteShell
+        );
+        engine.set_granted_modes(HashMap::from([
+            ("core".to_string(), ApprovalMode::ScopedAutoApprove),
+            ("web".to_string(), ApprovalMode::ReadOnlyPlan),
+        ]));
+        assert_eq!(
+            engine.approval_mode("worker", "core"),
+            ApprovalMode::ScopedAutoApprove
+        );
+        assert_eq!(
+            engine.approval_mode("worker", "web"),
+            ApprovalMode::AskOnWriteShell
+        );
+        assert_eq!(
+            engine.approval_mode("worker", "docs"),
+            ApprovalMode::AskOnWriteShell
+        );
+        // A raised domain's writes in scope no longer wait for approval.
+        let in_scope = engine
+            .check_tool_approval(
+                "worker",
+                "t-1",
+                "core",
+                &["src/**".into()],
+                "write",
+                "src/a.rs",
+            )
+            .unwrap();
+        assert_eq!(in_scope, ToolCheckOutcome::Allowed);
+        let elsewhere = engine
+            .check_tool_approval(
+                "worker",
+                "t-2",
+                "web",
+                &["src/**".into()],
+                "write",
+                "src/a.rs",
+            )
+            .unwrap();
+        assert!(matches!(elsewhere, ToolCheckOutcome::PendingPrompt(_)));
+    }
+
     #[tokio::test]
     async fn parallel_worktree_execution_glob_gate_and_merge_gate() {
         let repo = init_temp_git_repo();
@@ -920,6 +1282,7 @@ mod tests {
 
         // Worker 1: stays within crates/core/** -> should pass and merge cleanly
         let req_ok = SpawnWorkerRequest {
+            epic_id: None,
             domain: "core".into(),
             domain_globs: vec!["crates/core/**".into()],
             prompt: "update core".into(),
@@ -935,6 +1298,7 @@ mod tests {
 
         // Worker 2: touches crates/ui/app.rs while scoped to crates/core/** -> GlobGate violation
         let req_violation = SpawnWorkerRequest {
+            epic_id: None,
             domain: "core".into(),
             domain_globs: vec!["crates/core/**".into()],
             prompt: "out of scope edit".into(),
@@ -1003,6 +1367,7 @@ mod tests {
         let r1 = engine
             .run_worker_in_worktree(
                 SpawnWorkerRequest {
+                    epic_id: None,
                     domain: "core".into(),
                     domain_globs: vec!["crates/core/**".into()],
                     prompt: "edit A".into(),
@@ -1023,6 +1388,7 @@ mod tests {
         let r2 = engine
             .run_worker_in_worktree(
                 SpawnWorkerRequest {
+                    epic_id: None,
                     domain: "core".into(),
                     domain_globs: vec!["crates/core/**".into()],
                     prompt: "edit B".into(),

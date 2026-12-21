@@ -260,6 +260,16 @@ impl Transcript {
         self.interrupting = false;
     }
 
+    /// A message the user sent before this chat showed it (or from another chat on the
+    /// same agent): shown like one sent here, without starting a turn.
+    pub fn push_user_sent(&mut self, text: impl Into<String>) {
+        self.push(Entry::User {
+            text: text.into(),
+            images: 0,
+            uuid: None,
+        });
+    }
+
     /// A message sent later (it waited for the last turn to end) started a turn.
     pub fn set_busy(&mut self) {
         self.busy = true;
@@ -592,7 +602,9 @@ impl Transcript {
                 }
             }
             AgentEvent::Notice { kind, text } => self.push_notice(kind, text),
-            AgentEvent::Commands(_) | AgentEvent::Other(_) => return false,
+            AgentEvent::Commands(_) | AgentEvent::RateLimit(_) | AgentEvent::Other(_) => {
+                return false;
+            }
         }
         true
     }

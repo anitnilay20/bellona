@@ -69,6 +69,10 @@ pub struct AgentOptions {
     pub global_skill_dir: Option<PathBuf>,
     /// Skill names disabled by the user (excluded from `/` menu and expansion).
     pub disabled_skills: Vec<String>,
+    /// A macOS Seatbelt profile to run a local agent's program under (`sandbox-exec -p`),
+    /// such as one that keeps it from writing protected files. Not for Claude Code, and
+    /// not for agents that sandbox their own commands: sandboxes don't nest.
+    pub sandbox_profile: Option<String>,
 }
 
 impl AgentOptions {

@@ -54,6 +54,16 @@ pub struct WorkerRecord {
     pub deletions: usize,
 }
 
+/// One epic (a quest, in the Command Center). `created_at` is in Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EpicRecord {
+    pub epic_id: String,
+    pub title: String,
+    pub branch_name: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionRecord {
     pub compaction_id: String,
@@ -108,8 +118,34 @@ pub struct WorkerTimelineRecord {
     pub message: String,
 }
 
+/// A worker's latest progress line and latest checks (passed, what it ran).
+pub type WorkerReports = (Option<String>, Option<(bool, String)>);
+
 pub struct StateStore {
     conn: Mutex<Connection>,
+}
+
+/// Ledger rows from local midnight on. `created_at` is UTC (`CURRENT_TIMESTAMP`), so the
+/// local day's start is turned into UTC to compare.
+const SINCE_MIDNIGHT: &str =
+    " AND created_at >= datetime('now', 'localtime', 'start of day', 'utc')";
+
+/// Switches the file to WAL. That takes an exclusive lock, and when another process is
+/// opening the same new file SQLite says "busy" at once instead of waiting out the busy
+/// timeout, so retry for as long as that timeout would have waited.
+fn use_wal(conn: &Connection) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < give_up =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return Ok(done?),
+        }
+    }
 }
 
 impl StateStore {
@@ -129,7 +165,9 @@ impl StateStore {
     }
 
     fn init_conn(conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
+        // Workers' permission servers write to the same database from their own processes.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        use_wal(&conn)?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
 
         conn.execute_batch(
@@ -281,6 +319,12 @@ impl StateStore {
                 blocked INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
+            CREATE TABLE IF NOT EXISTS worker_owners (
+                task_id TEXT PRIMARY KEY,
+                pid INTEGER NOT NULL,
+                program TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
             CREATE TABLE IF NOT EXISTS worker_timeline (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 task_id TEXT NOT NULL,
@@ -288,6 +332,13 @@ impl StateStore {
                 backend TEXT NOT NULL,
                 kind TEXT NOT NULL,
                 message TEXT NOT NULL,
+                created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS worker_messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                task_id TEXT NOT NULL,
+                text TEXT NOT NULL,
+                delivered INTEGER NOT NULL DEFAULT 0,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );",
         )?;
@@ -303,6 +354,27 @@ impl StateStore {
         );
         let _ = conn.execute(
             "ALTER TABLE token_ledger ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        // The whole task a worker was given (its title is cut short).
+        let _ = conn.execute(
+            "ALTER TABLE workers ADD COLUMN prompt TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        // Finished runs were once left "waiting_approval"; they're "completed" now.
+        let _ = conn.execute(
+            "UPDATE workers SET status = 'completed'
+             WHERE status = 'waiting_approval'
+               AND task_id NOT IN (SELECT task_id FROM worker_owners)
+               AND (SELECT kind FROM worker_timeline t WHERE t.task_id = workers.task_id
+                    ORDER BY t.id DESC LIMIT 1) = 'completed'",
+            [],
+        );
+        // Any other one left waiting with no run behind it died while it waited.
+        let _ = conn.execute(
+            "UPDATE workers SET status = 'failed'
+             WHERE status = 'waiting_approval'
+               AND task_id NOT IN (SELECT task_id FROM worker_owners)",
             [],
         );
 
@@ -346,6 +418,30 @@ impl StateStore {
             params![coordinator_id, epic_id, name, glob_scope],
         )?;
         Ok(())
+    }
+
+    /// Keeps the whole task `task_id` was given.
+    pub fn set_worker_prompt(&self, task_id: &str, prompt: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE workers SET prompt = ?2 WHERE task_id = ?1",
+            params![task_id, prompt],
+        )?;
+        Ok(())
+    }
+
+    /// The whole task `task_id` was given; `None` for workers from before it was kept.
+    pub fn worker_prompt(&self, task_id: &str) -> Result<Option<String>> {
+        let prompt: Option<String> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT prompt FROM workers WHERE task_id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(prompt.filter(|p| !p.is_empty()))
     }
 
     pub fn upsert_worker(&self, w: &WorkerRecord) -> Result<()> {
@@ -483,6 +579,27 @@ impl StateStore {
         Ok(rows)
     }
 
+    /// Every epic, newest first.
+    pub fn list_epics(&self) -> Result<Vec<EpicRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT epic_id, title, branch_name, status, CAST(strftime('%s', created_at) AS INTEGER)
+             FROM epics ORDER BY created_at DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(EpicRecord {
+                    epic_id: r.get(0)?,
+                    title: r.get(1)?,
+                    branch_name: r.get(2)?,
+                    status: r.get(3)?,
+                    created_at: r.get::<_, Option<i64>>(4)?.unwrap_or(0),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn list_workers(&self) -> Result<Vec<WorkerRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -547,13 +664,24 @@ impl StateStore {
     }
 
     pub fn query_unit_spend(&self, unit_id: &str) -> Result<UnitSpendSummary> {
+        self.unit_spend(unit_id, "")
+    }
+
+    /// What `unit_id` has spent since local midnight (daily caps).
+    pub fn query_unit_spend_today(&self, unit_id: &str) -> Result<UnitSpendSummary> {
+        self.unit_spend(unit_id, SINCE_MIDNIGHT)
+    }
+
+    fn unit_spend(&self, unit_id: &str, since: &str) -> Result<UnitSpendSummary> {
         let row = self.conn.lock().unwrap().query_row(
-            "SELECT COALESCE(SUM(input_tokens), 0),
+            &format!(
+                "SELECT COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cached_tokens), 0),
                     COALESCE(SUM(tokens_saved), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger WHERE task_id = ?1 OR domain = ?1",
+             FROM token_ledger WHERE (task_id = ?1 OR domain = ?1){since}"
+            ),
             params![unit_id],
             |r| {
                 Ok(UnitSpendSummary {
@@ -570,14 +698,25 @@ impl StateStore {
     }
 
     pub fn query_project_spend(&self) -> Result<ProjectSpendSummary> {
+        self.project_spend("")
+    }
+
+    /// What the project has spent since local midnight (its daily cap).
+    pub fn query_project_spend_today(&self) -> Result<ProjectSpendSummary> {
+        self.project_spend(SINCE_MIDNIGHT)
+    }
+
+    fn project_spend(&self, since: &str) -> Result<ProjectSpendSummary> {
         let conn = self.conn.lock().unwrap();
         let mut summary = conn.query_row(
-            "SELECT COALESCE(SUM(input_tokens), 0),
+            &format!(
+                "SELECT COALESCE(SUM(input_tokens), 0),
                     COALESCE(SUM(output_tokens), 0),
                     COALESCE(SUM(cached_tokens), 0),
                     COALESCE(SUM(tokens_saved), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger",
+             FROM token_ledger WHERE 1 = 1{since}"
+            ),
             [],
             |r| {
                 Ok(ProjectSpendSummary {
@@ -592,12 +731,12 @@ impl StateStore {
             },
         )?;
 
-        let mut prov_stmt = conn.prepare(
+        let mut prov_stmt = conn.prepare(&format!(
             "SELECT CASE WHEN provider = '' THEN model ELSE provider END AS p,
                     COALESCE(SUM(input_tokens + output_tokens), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger GROUP BY p ORDER BY SUM(cost_usd) DESC",
-        )?;
+             FROM token_ledger WHERE 1 = 1{since} GROUP BY p ORDER BY SUM(cost_usd) DESC"
+        ))?;
         summary.by_provider = prov_stmt
             .query_map([], |r| {
                 Ok(NamedSpend {
@@ -608,12 +747,12 @@ impl StateStore {
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
 
-        let mut dom_stmt = conn.prepare(
+        let mut dom_stmt = conn.prepare(&format!(
             "SELECT CASE WHEN domain = '' THEN task_id ELSE domain END AS d,
                     COALESCE(SUM(input_tokens + output_tokens), 0),
                     COALESCE(SUM(cost_usd), 0.0)
-             FROM token_ledger GROUP BY d ORDER BY SUM(cost_usd) DESC",
-        )?;
+             FROM token_ledger WHERE 1 = 1{since} GROUP BY d ORDER BY SUM(cost_usd) DESC"
+        ))?;
         summary.by_domain = dom_stmt
             .query_map([], |r| {
                 Ok(NamedSpend {
@@ -870,6 +1009,73 @@ impl StateStore {
         Ok(found.is_some())
     }
 
+    /// The status of one tool approval (`pending`, `allow_once`, `allow_session`,
+    /// `denied`), or `None` when there's no such approval.
+    pub fn tool_approval_status(&self, approval_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT status FROM tool_approvals WHERE approval_id = ?1",
+                params![approval_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Records the process running a worker, while it runs.
+    pub fn set_worker_owner(&self, task_id: &str, pid: u32, program: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO worker_owners (task_id, pid, program) VALUES (?1, ?2, ?3)
+             ON CONFLICT(task_id) DO UPDATE SET pid = excluded.pid, program = excluded.program",
+            params![task_id, pid as i64, program],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets a worker's process, once its run is over.
+    pub fn clear_worker_owner(&self, task_id: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "DELETE FROM worker_owners WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        Ok(())
+    }
+
+    /// Every worker that's mid-run, with the process (pid, program name) running it.
+    pub fn list_worker_owners(&self) -> Result<Vec<(String, u32, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT task_id, pid, program FROM worker_owners")?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?.max(0) as u32,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Withdraws a worker's unanswered tool asks, and with `questions` its open questions
+    /// too, once nothing is left to hear the answer. Returns how many were withdrawn.
+    pub fn cancel_worker_asks(&self, task_id: &str, questions: bool) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut n = conn.execute(
+            "UPDATE tool_approvals SET status = 'cancelled' WHERE task_id = ?1 AND status = 'pending'",
+            params![task_id],
+        )?;
+        if questions {
+            n += conn.execute(
+                "UPDATE decision_gates SET status = 'cancelled' WHERE task_id = ?1 AND status = 'pending'",
+                params![task_id],
+            )?;
+        }
+        Ok(n)
+    }
+
     pub fn list_pending_tool_approvals(&self) -> Result<Vec<ToolApprovalRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -960,6 +1166,99 @@ impl StateStore {
             params![e.task_id, e.domain, e.backend, e.kind, e.message],
         )?;
         Ok(())
+    }
+
+    /// A worker's latest progress line, and its latest checks (whether they passed, and
+    /// what it ran), from what it reported through Bellona's tools.
+    pub fn latest_worker_reports(&self, task_id: &str) -> Result<WorkerReports> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT kind, message FROM worker_timeline
+             WHERE task_id = ?1 AND kind IN ('progress', 'checks_passed', 'checks_failed')
+             ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        let (mut progress, mut checks) = (None, None);
+        for row in rows {
+            let (kind, message) = row?;
+            match kind.as_str() {
+                "progress" if progress.is_none() => progress = Some(message),
+                "checks_passed" if checks.is_none() => checks = Some((true, message)),
+                "checks_failed" if checks.is_none() => checks = Some((false, message)),
+                _ => {}
+            }
+            if progress.is_some() && checks.is_some() {
+                break;
+            }
+        }
+        Ok((progress, checks))
+    }
+
+    /// Keeps the user's message for the worker `task_id` until it can take it.
+    pub fn queue_worker_message(&self, task_id: &str, text: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "INSERT INTO worker_messages (task_id, text) VALUES (?1, ?2)",
+            params![task_id, text],
+        )?;
+        Ok(())
+    }
+
+    /// The user's messages for `task_id` it hasn't had yet, oldest first, marked as
+    /// delivered.
+    pub fn take_worker_messages(&self, task_id: &str) -> Result<Vec<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let rows = {
+            let mut stmt = tx.prepare(
+                "SELECT id, text FROM worker_messages
+                 WHERE task_id = ?1 AND delivered = 0 ORDER BY id",
+            )?;
+            stmt.query_map(params![task_id], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        for (id, _) in &rows {
+            tx.execute(
+                "UPDATE worker_messages SET delivered = 1 WHERE id = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(rows.into_iter().map(|(_, text)| text).collect())
+    }
+
+    /// A worker's newest `limit` timeline entries, oldest first, each with when it was
+    /// added (Unix seconds).
+    pub fn worker_history(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(i64, WorkerTimelineRecord)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT CAST(strftime('%s', created_at) AS INTEGER), task_id, domain, backend, kind,
+                    message
+             FROM worker_timeline WHERE task_id = ?1 ORDER BY id DESC LIMIT ?2",
+        )?;
+        let mut rows = stmt
+            .query_map(params![task_id, limit as i64], |r| {
+                Ok((
+                    r.get::<_, Option<i64>>(0)?.unwrap_or_default(),
+                    WorkerTimelineRecord {
+                        task_id: r.get(1)?,
+                        domain: r.get(2)?,
+                        backend: r.get(3)?,
+                        kind: r.get(4)?,
+                        message: r.get(5)?,
+                    },
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows.reverse();
+        Ok(rows)
     }
 
     pub fn list_worker_timeline(&self, task_or_domain: &str) -> Result<Vec<WorkerTimelineRecord>> {
@@ -1175,7 +1474,149 @@ impl StateStore {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn processes_opening_a_new_database_at_once_all_get_in() {
+        // The app and its workers' permission servers open the same file; on a first run
+        // they can race to create it. None may fail with "database is locked".
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("bellona.db");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let opens: Vec<_> = (0..8)
+                .map(|_| {
+                    let (db, start) = (db.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        StateStore::open(&db).map(|_| ())
+                    })
+                })
+                .collect();
+            for open in opens {
+                open.join().unwrap().unwrap();
+            }
+            // The column migrations ignore their errors, so check none lost the race.
+            let store = StateStore::open(&db).unwrap();
+            assert_eq!(store.worker_prompt("none").unwrap(), None);
+            let cols: Vec<String> = {
+                let conn = store.conn.lock().unwrap();
+                let mut q = conn
+                    .prepare("SELECT name FROM pragma_table_info('token_ledger')")
+                    .unwrap();
+                q.query_map([], |r| r.get(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            for col in ["cached_tokens", "provider", "domain"] {
+                assert!(cols.iter().any(|c| c == col), "token_ledger lacks {col}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_workers_messages_are_handed_over_once_in_order() {
+        let store = StateStore::open_in_memory().unwrap();
+        store.queue_worker_message("t1", "Use port 8080").unwrap();
+        store.queue_worker_message("t2", "Not yours").unwrap();
+        store
+            .queue_worker_message("t1", "And keep the old route")
+            .unwrap();
+        assert_eq!(
+            store.take_worker_messages("t1").unwrap(),
+            ["Use port 8080", "And keep the old route"]
+        );
+        assert!(store.take_worker_messages("t1").unwrap().is_empty());
+        assert_eq!(store.take_worker_messages("t2").unwrap(), ["Not yours"]);
+    }
+
     use super::*;
+
+    #[test]
+    fn workers_left_waiting_by_older_builds_are_settled_on_open() {
+        let dir = std::env::temp_dir().join(format!("bellona-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bellona.db");
+        {
+            let store = StateStore::open(&path).unwrap();
+            for (task, last) in [
+                ("done", "completed"),
+                ("died", "started"),
+                ("asking", "started"),
+            ] {
+                store
+                    .upsert_worker(&WorkerRecord {
+                        task_id: task.into(),
+                        epic_id: "e".into(),
+                        coordinator_id: "verify".into(),
+                        code: task.into(),
+                        title: task.into(),
+                        backend: "Claude Code".into(),
+                        model: "default".into(),
+                        worktree_path: "/tmp/x".into(),
+                        status: "waiting_approval".into(),
+                        is_conflict: false,
+                        additions: 0,
+                        deletions: 0,
+                    })
+                    .unwrap();
+                store
+                    .append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task.into(),
+                        domain: "verify".into(),
+                        backend: "worker".into(),
+                        kind: last.into(),
+                        message: String::new(),
+                    })
+                    .unwrap();
+            }
+            // Still running somewhere, waiting on an ask.
+            store.set_worker_owner("asking", 1, "bellona-ui").unwrap();
+        }
+        let store = StateStore::open(&path).unwrap();
+        let status = |task: &str| {
+            store
+                .list_workers()
+                .unwrap()
+                .into_iter()
+                .find(|w| w.task_id == task)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status("done"), "completed");
+        assert_eq!(status("died"), "failed");
+        assert_eq!(status("asking"), "waiting_approval");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_worker_keeps_its_whole_task_through_status_changes() {
+        let store = StateStore::open_in_memory().unwrap();
+        let worker = |status: &str| WorkerRecord {
+            task_id: "w-1".into(),
+            epic_id: "e".into(),
+            coordinator_id: "verify".into(),
+            code: "worker-w1".into(),
+            title: "Add a check that exits 0 when the fi".into(),
+            backend: "Claude Code".into(),
+            model: "default".into(),
+            worktree_path: "/tmp/w-1".into(),
+            status: status.into(),
+            is_conflict: false,
+            additions: 0,
+            deletions: 0,
+        };
+        store.upsert_worker(&worker("running")).unwrap();
+        assert_eq!(store.worker_prompt("w-1").unwrap(), None);
+        let task = "Add a check that exits 0 when the first line of README.md is \"# demo\".";
+        store.set_worker_prompt("w-1", task).unwrap();
+        store.upsert_worker(&worker("completed")).unwrap();
+        store.update_worker_status("w-1", "failed", false).unwrap();
+        assert_eq!(store.worker_prompt("w-1").unwrap().as_deref(), Some(task));
+        assert_eq!(store.worker_prompt("gone").unwrap(), None);
+    }
 
     #[test]
     fn sqlite_wal_epic_worker_and_ledger_roundtrip() {
@@ -1247,6 +1688,30 @@ mod tests {
         let summary = store.query_project_spend().unwrap();
         assert!(summary.cost_usd > 0.05);
         assert_eq!(summary.cached_tokens, 10_000);
+
+        // Daily caps count from local midnight: yesterday's spend doesn't.
+        let today = store.query_project_spend_today().unwrap();
+        assert_eq!(today.cost_usd, summary.cost_usd);
+        store
+            .conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE token_ledger SET created_at = datetime('now', 'localtime', \
+                 'start of day', '-1 hour', 'utc')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.query_project_spend_today().unwrap().cost_usd, 0.0);
+        assert!(
+            store
+                .query_project_spend_today()
+                .unwrap()
+                .by_domain
+                .is_empty()
+        );
+        assert_eq!(store.query_unit_spend_today("w-1").unwrap().cost_usd, 0.0);
+        assert!(store.query_unit_spend("w-1").unwrap().cost_usd > 0.05);
         let paused = store.pause_running_workers_for_budget("epic-1").unwrap();
         assert_eq!(paused, vec!["w-1".to_string()]);
     }

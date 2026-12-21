@@ -463,6 +463,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rate_limit_readings_reach_the_app() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning","utilization":0.93,"resetsAt":1767225600,"rateLimitType":"five_hour"},"session_id":"s"}"#;
+        let event = parse_line(line).expect("parsed");
+        let crate::agent::AgentEvent::RateLimit(info) = crate::agent::AgentEvent::from(event)
+        else {
+            panic!("not a rate limit");
+        };
+        assert_eq!(info["utilization"], 0.93);
+        assert_eq!(info["resetsAt"], 1767225600);
+    }
+
+    #[test]
     fn parses_stream_events() {
         let line = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\": \"ls"}},"parent_tool_use_id":null,"api_message_id":"msg_1"}"#;
         assert_eq!(

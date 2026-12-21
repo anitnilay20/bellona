@@ -5,6 +5,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::compressor::{FilterRule, compress_command_output};
+use crate::gates::agent_command;
 use crate::sandbox::generate_macos_seatbelt_profile;
 
 use super::{BackendKind, BoxFuture, WorkerBackend, WorkerEvent, WorkerTaskSpec};
@@ -28,6 +29,10 @@ impl WorkerBackend for LocalCliBackend {
         BackendKind::LocalCli
     }
 
+    fn label(&self) -> String {
+        self.default_program.clone()
+    }
+
     fn run_task<'a>(
         &'a self,
         spec: WorkerTaskSpec,
@@ -44,7 +49,7 @@ impl WorkerBackend for LocalCliBackend {
             let argv: Vec<String> = if let Some(cmd) = spec.command_override {
                 cmd
             } else {
-                vec![self.default_program.clone(), spec.prompt.clone()]
+                agent_command(&self.default_program, &spec.prompt, spec.approval)?
             };
 
             let (program, args) = if spec.use_sandbox && cfg!(target_os = "macos") {
@@ -144,6 +149,7 @@ mod tests {
                 "echo 'Compiling serde v1.0'; echo 'Compiling tokio v1.54'; echo 'Compiling bellona v0.1.0'; echo 'test result: ok. 1 passed'".into(),
             ]),
             use_sandbox: false,
+            approval: Default::default(),
         };
 
         backend.run_task(spec, tx).await.unwrap();

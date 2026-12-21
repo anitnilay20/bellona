@@ -23,8 +23,8 @@ use gpui_kit::*;
 pub use chat_core::AgentOptions;
 pub use settings::{ChatSettings, update_settings};
 pub use ui::{
-    ChatEvent, ChatOptions, ChatView, ConfiguredEnvironment, ContextUsage, ProviderModels,
-    default_models_for,
+    AttachedAgent, ChatEvent, ChatOptions, ChatView, ConfiguredEnvironment, ConnectAgent,
+    ContextUsage, ProviderModels, default_models_for,
 };
 
 #[derive(Clone, Debug)]
@@ -38,6 +38,8 @@ pub struct Options {
     pub dictation: Option<PathBuf>,
     /// Where [`ChatSettings`] are saved (`settings.json`); not saved when `None`.
     pub data_dir: Option<PathBuf>,
+    /// The app's mark (an image asset path), shown on a new chat.
+    pub logo: Option<SharedString>,
 }
 
 impl Options {
@@ -49,6 +51,7 @@ impl Options {
             agent: None,
             dictation: None,
             data_dir: None,
+            logo: None,
         }
     }
 
@@ -77,6 +80,12 @@ impl Options {
         self.data_dir = Some(dir.into());
         self
     }
+
+    /// Shows this image (an asset path) on a new chat.
+    pub fn logo(mut self, logo: impl Into<SharedString>) -> Self {
+        self.logo = Some(logo.into());
+        self
+    }
 }
 
 impl Default for Options {
@@ -88,6 +97,12 @@ impl Default for Options {
 struct Template {
     agent: Option<AgentOptions>,
     dictation: Option<PathBuf>,
+    logo: Option<SharedString>,
+}
+
+/// The app's mark (an image asset path), from [`Options::logo`].
+pub(crate) fn logo(cx: &App) -> Option<SharedString> {
+    cx.try_global::<Template>().and_then(|t| t.logo.clone())
 }
 
 impl Global for Template {}
@@ -100,6 +115,7 @@ pub fn init(options: Options, cx: &mut App) {
     cx.set_global(Template {
         agent: options.agent.clone(),
         dictation: options.dictation.clone(),
+        logo: options.logo.clone(),
     });
     if options.key_bindings {
         actions::bind_keys(cx);

@@ -20,7 +20,7 @@ pub fn socket_path(root: &std::path::Path) -> PathBuf {
 }
 
 /// The tokio runtime the socket's listener runs on (GPUI has its own executor).
-fn runtime() -> Option<&'static tokio::runtime::Runtime> {
+pub(super) fn runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RUNTIME
         .get_or_init(|| {
@@ -105,8 +105,15 @@ impl App {
         let Some(root) = root else { return };
         let Some(runtime) = runtime() else { return };
 
-        let engine = match CoreEngine::open_workspace(&root) {
-            Ok(engine) => Arc::new(engine),
+        // The Command Center's runtime holds each project's engine, so both see its bus,
+        // and creates the coordinators agents ask for: it's installed before the server.
+        self.ensure_core_runtime(cx);
+        let opened = match &self.core_runtime {
+            Some(core) => core.engine_at(&root),
+            None => CoreEngine::open_workspace(&root).map(Arc::new),
+        };
+        let engine = match opened {
+            Ok(engine) => engine,
             Err(err) => {
                 tracing::error!(root = %root.display(), %err, "Could not open the project for MCP");
                 return;
@@ -119,8 +126,31 @@ impl App {
         if let Some(dispatch) = terminal_ui::agent::dispatch(cx) {
             server = server.with_terminal_dispatch(dispatch);
         }
+        let disabled = cx
+            .global::<SettingsStore>()
+            .settings
+            .disabled_skills
+            .clone();
+        let off = |name: &str| disabled.iter().any(|d| d.eq_ignore_ascii_case(name));
+        // What every agent that connects learns, from the built-in skills the user kept on.
+        let mut instructions = Vec::new();
         if let Some(dispatch) = browser_ui::agent_dispatch(cx) {
             server = server.with_browser_dispatch(dispatch);
+            if !off("browser") {
+                let guide = bellona_core::skills::builtin_skill_path("browser");
+                instructions.push(bellona_core::skills::browser_mcp_instructions(&guide));
+            }
+        }
+        // The Command Center's tools, creating coordinators among them.
+        if let Some(dispatch) = orchestrator_ui::agent::dispatch(cx) {
+            server = server.with_orchestrator_dispatch(dispatch);
+            if !off("coordinators") {
+                let guide = bellona_core::skills::builtin_skill_path("coordinators");
+                instructions.push(bellona_core::skills::coordinators_mcp_instructions(&guide));
+            }
+        }
+        if !instructions.is_empty() {
+            server = server.with_instructions(instructions.join("\n\n"));
         }
         let path = socket_path(&root);
         let _entered = runtime.enter();

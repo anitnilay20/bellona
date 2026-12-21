@@ -1,6 +1,9 @@
 mod agents;
 pub(crate) use agents::local_program;
+mod command_center;
+pub(crate) use command_center::active_project_slug;
 mod mcp;
+mod orchestrator;
 mod panes;
 mod project_picker;
 mod settings_sidebar;
@@ -16,7 +19,6 @@ use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window
 
 actions!(bellona_app, [ToggleSidebar]);
 use ide_ui::IdeWorkspace;
-use orchestrator_ui::OrchestratorView;
 use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalView};
 
 use crate::router::Router;
@@ -66,8 +68,12 @@ pub struct App {
     pub chat: Option<Entity<ChatView>>,
     /// The code editor (the IDE route), created on first use.
     pub ide: Option<Entity<IdeWorkspace>>,
-    /// The 2.5D Command Map (the Orchestrator route), created on first use.
-    pub orchestrator: Option<Entity<OrchestratorView>>,
+    /// The Command Center (the Orchestrator route), created on first use.
+    pub command_center: Option<Entity<orchestrator_ui::CommandCenter>>,
+    /// Its runtime over `bellona-core`, installed at start (`app/command_center.rs`).
+    core_runtime: Option<std::sync::Arc<orchestrator::CoreRuntime>>,
+    /// Items waiting on the user, for the sidebar.
+    needs_count: usize,
     /// The project folder the chat, IDE and terminal were opened on.
     pane_cwd: Option<PathBuf>,
     /// Other projects' IDE and terminal, kept while another project is picked so their
@@ -124,6 +130,8 @@ impl App {
             )
         })));
 
+        Self::handle_inbox_globally(window, cx);
+
         // The socket's listener may not get to clean up before the process ends.
         cx.on_app_quit(|this, _| {
             this.stop_mcp();
@@ -132,7 +140,10 @@ impl App {
         .detach();
         let app = cx.entity().downgrade();
         cx.defer(move |cx| {
-            let _ = app.update(cx, |this, cx| this.sync_mcp(cx));
+            let _ = app.update(cx, |this, cx| {
+                this.ensure_core_runtime(cx);
+                this.sync_mcp(cx);
+            });
         });
 
         Self {
@@ -152,7 +163,9 @@ impl App {
             browser_full_width: false,
             chat: None,
             ide: None,
-            orchestrator: None,
+            command_center: None,
+            core_runtime: None,
+            needs_count: 0,
             pane_cwd: None,
             parked: Default::default(),
             agent_commands: Default::default(),

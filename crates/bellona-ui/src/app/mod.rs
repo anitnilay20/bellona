@@ -1,5 +1,5 @@
 mod agents;
-pub(crate) use agents::split_command;
+pub(crate) use agents::local_program;
 mod mcp;
 mod panes;
 mod project_picker;

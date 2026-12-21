@@ -628,6 +628,13 @@ fn provider_key_for_agent(
     agent: Option<&bellona_core::settings::AgentConnection>,
 ) -> Option<&'static str> {
     let agent = agent?;
+    // A custom name or a parent directory can mention a different provider.
+    if agents::local_program(agent).is_some_and(|program| {
+        let name = agents::program_name(&program);
+        name == "rovo" || name.eq_ignore_ascii_case("acli")
+    }) {
+        return Some("rovo");
+    }
     let name = agent.name.to_lowercase();
     let binary = match &agent.agent_type {
         bellona_core::settings::AgentConnectionType::LocalCli { binary, .. } => {
@@ -643,7 +650,7 @@ fn provider_key_for_agent(
         Some("antigravity")
     } else if binary.contains("gemini") || name.contains("gemini") {
         Some("gemini")
-    } else if binary.contains("acli") || name.contains("rovo") {
+    } else if name.contains("rovo") {
         Some("rovo")
     } else {
         None
@@ -725,5 +732,57 @@ impl App {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bellona_core::settings::{AgentConnectionType, BellonaSettings, RpcTransport};
+    use bellona_core::skills::provider_skills_dir;
+
+    fn local(binary: &str) -> AgentConnection {
+        AgentConnection {
+            id: Uuid::new_v4(),
+            name: "Work assistant".into(),
+            agent_type: AgentConnectionType::LocalCli {
+                binary: binary.into(),
+                args: vec!["acp".into()],
+                env: Default::default(),
+                command_template: None,
+            },
+            commands: Vec::new(),
+            skill_dirs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rovo_skill_folder_follows_the_executable() {
+        let settings = BellonaSettings::default();
+        let mut stdio = local("rovo");
+        stdio.agent_type = AgentConnectionType::Protocol {
+            transport: RpcTransport::Stdio,
+            endpoint: r#""/opt/my tools/rovo" acp"#.into(),
+        };
+        stdio.name = "Claude alternative".into();
+        for agent in [local("rovo"), local("/opt/codex/rovo"), stdio] {
+            assert_eq!(
+                resolved_skill_dirs(&settings, Some(&agent), Vec::new()),
+                [provider_skills_dir("rovo").to_string_lossy()]
+            );
+        }
+    }
+
+    #[test]
+    fn rovo_skill_matching_uses_whole_program_names() {
+        let key = |binary| provider_key_for_agent(Some(&local(binary)));
+        assert_eq!(key("/opt/tools/acli"), Some("rovo"));
+        assert_eq!(key("/opt/ACLI"), Some("rovo"));
+        assert_eq!(key("/opt/claude/acli"), Some("rovo"));
+        assert_eq!(key("/opt/rovo/codex"), Some("openai"));
+        assert_eq!(key("/opt/acli/tools"), None);
+        assert_eq!(key("my-acli"), None);
+        assert_eq!(key("my-rovo"), None);
+        assert_eq!(key("/opt/ROVO"), None);
     }
 }

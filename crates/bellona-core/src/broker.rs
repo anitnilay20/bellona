@@ -91,17 +91,28 @@ impl CoreEngine {
     }
 
     /// The mode a `role` in `domain` runs with: the project's policy for that role,
-    /// raised (never lowered) by a grant for the domain.
+    /// raised by a grant for the domain, then held to the coordinator's own cap.
     pub fn approval_mode(&self, role: &str, domain: &str) -> ApprovalMode {
-        let base = ProjectConfig::load(&self.repo_root)
-            .map(|c| c.approval_policy)
+        let cfg = ProjectConfig::load(&self.repo_root).ok();
+        let base = cfg
+            .as_ref()
+            .map(|c| c.approval_policy.clone())
             .unwrap_or_default()
             .effective_mode(role);
         let granted = self.granted.read().unwrap_or_else(PoisonError::into_inner);
-        match granted.get(domain) {
+        let mode = match granted.get(domain) {
             Some(mode) => base.at_least(*mode),
             None => base,
-        }
+        };
+        let cap = cfg.as_ref().and_then(|c| {
+            c.coordinators
+                .iter()
+                .find(|s| {
+                    s.id == domain || c.domains.iter().any(|d| d.id == s.id && d.name == domain)
+                })
+                .and_then(|s| s.autonomy_cap)
+        });
+        cap.map_or(mode, |cap| mode.at_most(cap))
     }
 
     pub fn open_workspace(repo_root: impl AsRef<Path>) -> Result<Self> {
@@ -500,6 +511,7 @@ impl CoreEngine {
             additions: 0,
             deletions: 0,
         })?;
+        self.store.set_worker_prompt(&task_id_str, &req.prompt)?;
         self.drive_worker(
             task_id,
             epic_id,
@@ -731,9 +743,10 @@ impl CoreEngine {
         } else if waiting_decision {
             ("waiting_decision", false, WorkerStatus::WaitingDecision)
         } else if backend_failed {
-            ("failed", false, WorkerStatus::Terminated)
+            ("failed", false, WorkerStatus::Failed)
         } else {
-            ("waiting_approval", false, WorkerStatus::WaitingApproval)
+            // Done: it waits for the merge (the Inbox asks when a rule says to).
+            ("completed", false, WorkerStatus::Completed)
         };
 
         self.store
@@ -1121,7 +1134,7 @@ mod tests {
             .unwrap();
         assert_eq!(record.epic_id, "epic-7");
         assert_eq!(record.title, "Add a health check");
-        assert_eq!(record.status, "waiting_approval");
+        assert_eq!(record.status, "completed");
         assert!(
             engine
                 .store

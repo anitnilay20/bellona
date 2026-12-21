@@ -31,11 +31,29 @@ impl CommandCenter {
             attachments: Vec::new(),
             source_kind: SourceKind::Text,
         };
+        let ids = |cx: &Context<Self>| -> Vec<String> {
+            Self::store(cx)
+                .map(|s| s.read().coordinators.iter().map(|c| c.id.clone()).collect())
+                .unwrap_or_default()
+        };
+        let before = ids(cx);
         if self.run(cx, |rt| rt.dispatch(request)) {
             self.dock
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.cmdk_open = false;
-            self.show_toast("Sent to the orchestrator", cx);
+            // A new coordinator: the one asked for, or one for a folder nobody owned.
+            let created: Vec<String> = ids(cx)
+                .into_iter()
+                .filter(|id| !before.contains(id))
+                .collect();
+            let toast = match created.first() {
+                Some(id) => {
+                    self.map.selected = Some(id.clone());
+                    format!("Created coordinator {id}")
+                }
+                None => "Sent to the orchestrator".to_string(),
+            };
+            self.show_toast(toast, cx);
         }
     }
 

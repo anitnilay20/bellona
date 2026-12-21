@@ -14,6 +14,7 @@
 //! `hierarchy::Domain`'s fixed variants: events name a domain by id, name or
 //! `Domain::Custom`, and [`Index::coordinator`] resolves all three.
 
+mod coordinators;
 mod rules;
 mod worker;
 pub(crate) mod worker_chat;
@@ -107,6 +108,8 @@ pub(crate) struct Index {
     pub unonboarded: Vec<(String, PathBuf)>,
     /// The onboarded agents, by account id.
     pub accounts: HashMap<AccountId, AccountRef>,
+    /// Tasks held until the user says which coordinator takes them, by their item.
+    pub routing: HashMap<NeedId, coordinators::Pending>,
 }
 
 /// A quest's id: epics are per project, and every project has the default one.
@@ -863,6 +866,7 @@ fn map_status(status: &CoreStatus) -> WorkerStatus {
         CoreStatus::ConflictDetected => WorkerStatus::Conflict,
         CoreStatus::Completed => WorkerStatus::Completed,
         CoreStatus::Terminated => WorkerStatus::Terminated,
+        CoreStatus::Failed => WorkerStatus::Failed,
     }
 }
 
@@ -878,7 +882,8 @@ fn record_status(w: &WorkerRecord) -> WorkerStatus {
         "paused_budget" => WorkerStatus::PausedBudget,
         "conflict" => WorkerStatus::Conflict,
         "completed" | "approved" | "rebased" | "merged" | "done" => WorkerStatus::Completed,
-        "terminated" | "failed" | "cancelled" => WorkerStatus::Terminated,
+        "failed" => WorkerStatus::Failed,
+        "terminated" | "cancelled" => WorkerStatus::Terminated,
         _ => WorkerStatus::Running,
     }
 }
@@ -940,6 +945,28 @@ fn pick_agent(
         .ok_or_else(|| anyhow!("Pick a default agent for this project first."))
 }
 
+/// The onboarded agent a coordinator pinned (`codex`), the project's own account first.
+fn pinned_agent(
+    ix: &Index,
+    project: &ProjectRef,
+    pinned: &str,
+    name: &str,
+) -> anyhow::Result<AccountRef> {
+    let want = agent_id(&provider_program(pinned));
+    let default = project.account.as_ref().map(|(id, _)| id.clone());
+    let mut accounts: Vec<&AccountRef> = ix.accounts.values().filter(|a| a.agent == want).collect();
+    accounts.sort_by(|a, b| a.label.cmp(&b.label));
+    accounts
+        .into_iter()
+        .min_by_key(|a| Some(&a.id) != default.as_ref())
+        .cloned()
+        .ok_or_else(|| {
+            anyhow!(
+                "{name} runs {pinned}, which isn't onboarded. Onboard it, or change {name}'s agent."
+            )
+        })
+}
+
 /// A routing rule's provider as a program name (`anthropic` → `claude`).
 fn provider_program(provider: &str) -> String {
     match provider.trim().to_lowercase().as_str() {
@@ -948,28 +975,6 @@ fn provider_program(provider: &str) -> String {
         "antigravity" => "agy".into(),
         other => other.into(),
     }
-}
-
-/// The coordinator a dispatch goes to: in `project`, the one whose name or id the text
-/// mentions, else its first.
-fn pick_coordinator<'a>(s: &'a Snapshot, project: &str, text: &str) -> Option<&'a Coordinator> {
-    let lower = text.to_lowercase();
-    let words: Vec<&str> = lower
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_')
-        .collect();
-    let named = |name: &str| {
-        let name = name.trim().to_lowercase();
-        !name.is_empty()
-            && if name.contains(' ') {
-                lower.contains(&name)
-            } else {
-                words.contains(&name.as_str())
-            }
-    };
-    let here = || s.coordinators.iter().filter(|c| c.project == project);
-    here()
-        .find(|c| named(&c.title) || named(&c.id))
-        .or_else(|| here().next())
 }
 
 fn autonomy(root: &Path) -> Autonomy {
@@ -1031,16 +1036,39 @@ pub(crate) fn load(
     (s, ix)
 }
 
+/// The SVG pieces picked in Project Onboarding, for the tabletop map: only files that are
+/// there (a relative path is under the project's folder).
+fn role_icons(root: &Path, cfg: Option<&ProjectConfig>) -> RoleIcons {
+    let Some(paths) = cfg.map(|c| &c.custom_svg_paths) else {
+        return RoleIcons::default();
+    };
+    let file = |p: &Option<PathBuf>| {
+        let p = p.as_ref()?;
+        let p = if p.is_absolute() {
+            p.clone()
+        } else {
+            root.join(p)
+        };
+        p.is_file().then_some(p)
+    };
+    RoleIcons {
+        orchestrator: file(&paths.orchestrator),
+        coordinator: file(&paths.coordinator),
+        worker: file(&paths.worker),
+    }
+}
+
 fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: UnixSecs) {
     let pid = project.id.as_str();
+    let cfg = ProjectConfig::load(&project.root).ok();
     s.projects.push(Project {
         id: pid.into(),
         name: project.name.clone(),
         stack: String::new(),
         linked: false,
         paused: false,
+        icons: role_icons(&project.root, cfg.as_ref()),
     });
-    let cfg = ProjectConfig::load(&project.root).ok();
     s.rules.extend(rules::project_rules(project, cfg.as_ref()));
     s.policies
         .push(rules::project_policy(project, cfg.as_ref()));
@@ -1064,18 +1092,32 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
         }
         ix.coordinators
             .insert(id.clone(), (pid.into(), d.id.clone(), d.name.clone()));
-        // Raised by the user's own Autonomy rules, such as an accepted level-up.
+        // Raised by the user's own Autonomy rules, such as an accepted level-up, then
+        // held to the coordinator's own cap.
         let granted = orchestrator_ui::orchestrator_core::levels::granted(&s.rules, &id)
             .map_or(autonomy, |g| g.max(autonomy));
+        let spec = cfg
+            .as_ref()
+            .and_then(|c| c.coordinator(&d.id))
+            .cloned()
+            .unwrap_or_default();
+        let guards = coordinators::guards_of(&spec);
+        let mut scope = vec![d.glob_scope.clone()];
+        scope.extend(spec.include.iter().filter(|g| **g != d.glob_scope).cloned());
         coordinators.push(Coordinator {
             id,
             title: d.name.clone(),
             project: pid.into(),
-            scope: vec![d.glob_scope.clone()],
-            agent: agent.clone(),
+            scope,
+            agent: guards.agent.clone().unwrap_or_else(|| agent.clone()),
             account: account.clone(),
-            autonomy: granted,
+            autonomy: guards.autonomy_cap.map_or(granted, |cap| granted.min(cap)),
             level: 1,
+            memory: CoordinatorMemory {
+                brief: spec.brief.clone(),
+                notes: Vec::new(),
+            },
+            guards,
             ..Default::default()
         });
     }
@@ -1273,13 +1315,15 @@ fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRef, now: Uni
             }),
         );
     }
-    // Completed workers waiting to merge, when the project asks first.
-    if asks_before_merge(&s.rules, pid) {
-        for w in workers
-            .iter()
-            .filter(|w| w.status == "completed" && !w.is_conflict)
-        {
-            if let Some((c, slug, quest)) = ix.workers.get(&w.task_id).cloned() {
+    // Completed workers waiting to merge, when the project or their coordinator asks
+    // first. Only while there's something to merge: its worktree is still there.
+    let project_asks = asks_before_merge(&s.rules, pid);
+    for w in workers.iter().filter(|w| {
+        w.status == "completed" && !w.is_conflict && std::path::Path::new(&w.worktree_path).is_dir()
+    }) {
+        if let Some((c, slug, quest)) = ix.workers.get(&w.task_id).cloned() {
+            let asks = project_asks || s.coordinator(&c).is_some_and(|c| c.guards.ask_before_merge);
+            if asks {
                 needs.push(pr_need(pid, &c, &quest, &w.task_id, &slug, 0, now));
             }
         }
@@ -1475,9 +1519,13 @@ impl CoreRuntime {
         let mut ix = self.index();
         // Ids learned from events since the last load stay mapped.
         let conflicts = std::mem::take(&mut ix.conflicts);
+        let routing = std::mem::take(&mut ix.routing);
         *ix = index;
         for (k, v) in conflicts {
             ix.conflicts.entry(k).or_insert(v);
+        }
+        for (k, v) in routing {
+            ix.routing.entry(k).or_insert(v);
         }
     }
 
@@ -1557,10 +1605,20 @@ impl CoreRuntime {
             .projects
             .get(project)
             .ok_or_else(|| anyhow!("That project isn't onboarded."))?;
-        let routing = ProjectConfig::load(&p.root)
-            .map(|c| c.routing_rules)
+        let cfg = ProjectConfig::load(&p.root).ok();
+        let routing = cfg
+            .as_ref()
+            .map(|c| c.routing_rules.clone())
             .unwrap_or_default();
-        let agent = pick_agent(&ix, p, &routing, &domain, &name)?;
+        // The agent the coordinator always runs, if it has one.
+        let pinned = cfg
+            .as_ref()
+            .and_then(|c| c.coordinator(&domain))
+            .and_then(|s| s.agent.clone());
+        let agent = match pinned {
+            Some(pinned) => pinned_agent(&ix, p, &pinned, &name)?,
+            None => pick_agent(&ix, p, &routing, &domain, &name)?,
+        };
         let options = agent
             .run
             .clone()
@@ -1593,23 +1651,18 @@ impl CoreRuntime {
             root,
             options,
         } = plan;
-        let globs = self
-            .snapshot
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .coordinator(coordinator)
-            .map(|c| c.scope.clone())
-            .unwrap_or_default();
+        let (globs, protected, prompt) = self.worker_bounds(coordinator, prompt);
         let engine = self.engine(project)?;
         let mcp = self.worker_socket(project, &engine);
         let events = self.events.clone();
-        let (epic, quest, prompt) = (epic.to_string(), quest.to_string(), prompt.to_string());
+        let (epic, quest) = (epic.to_string(), quest.to_string());
         let by = Actor::new(ActorKind::Coordinator, coordinator);
         tokio.spawn(async move {
             let backend: Arc<dyn WorkerBackend> = Arc::new(worker::AgentWorker {
                 options,
                 store: root.join(".bellona").join("bellona.db"),
                 globs: globs.clone(),
+                protected,
                 mcp,
             });
             // Nothing reads the worker's own stream here: the store has it.
@@ -1656,6 +1709,20 @@ impl CoreRuntime {
             }
         });
         Ok(())
+    }
+
+    /// A worker of `coordinator`'s globs (with `!` for what it skips and may never change),
+    /// its protected paths, and `prompt` with what it should know about its area.
+    fn worker_bounds(&self, coordinator: &str, prompt: &str) -> (Vec<String>, Vec<String>, String) {
+        let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        match s.coordinator(coordinator) {
+            Some(c) => (
+                coordinators::worker_globs(c),
+                c.guards.protected.clone(),
+                coordinators::worker_prompt(prompt, c),
+            ),
+            None => (Vec::new(), Vec::new(), prompt.to_string()),
+        }
     }
 
     /// Applies events to the shared snapshot now (the host redraws after each action).
@@ -1785,6 +1852,8 @@ impl CoreRuntime {
                 }
             }
             "pr" if choice == Some(0) => self.merge(project, rest)?,
+            // Which coordinator takes a task none owned.
+            "route" => self.route_answered(need, answer)?,
             // A level-up accepted: the answer becomes an Autonomy rule.
             "level" => {
                 let rule = {
@@ -1901,14 +1970,21 @@ async fn follow_ups(
             .list_workers()
             .ok()
             .and_then(|ws| ws.into_iter().find(|w| w.task_id == task));
-        let title = record.as_ref().map_or("", |w| w.title.as_str());
+        // The whole task: the title is cut short.
+        let task_text = engine
+            .store
+            .worker_prompt(&task)
+            .ok()
+            .flatten()
+            .or_else(|| record.as_ref().map(|w| w.title.clone()))
+            .unwrap_or_default();
         let (tx, rx) = tokio::sync::mpsc::channel(1);
         drop(rx);
         let request = bellona_core::SpawnWorkerRequest {
             epic_id: None,
             domain: String::new(),
             domain_globs: globs.clone(),
-            prompt: continuation_prompt(title, &messages),
+            prompt: continuation_prompt(&task_text, &messages),
             base_ref: "HEAD".into(),
             command_override: None,
             use_sandbox: false,
@@ -1933,9 +2009,9 @@ async fn follow_ups(
 }
 
 /// What a finished worker is told when the user writes to it.
-fn continuation_prompt(title: &str, messages: &[String]) -> String {
+fn continuation_prompt(task: &str, messages: &[String]) -> String {
     format!(
-        "You worked on this task before, in this same worktree: \"{title}\". What you \
+        "You worked on this task before, in this same worktree:\n\n{task}\n\nWhat you \
          changed is still here (see git status and git diff). The user wrote to you in \
          Bellona:\n\n{}\n\nPick up from where you left off.",
         messages.join("\n\n")
@@ -2054,17 +2130,12 @@ impl Runtime for CoreRuntime {
                 message: text.to_string(),
             })?;
         if let Some((plan, tokio)) = rerun {
-            let globs = self
-                .snapshot
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .coordinator(coordinator)
-                .map(|c| c.scope.clone())
-                .unwrap_or_default();
+            let (globs, protected, _) = self.worker_bounds(coordinator, "");
             let backend: Arc<dyn WorkerBackend> = Arc::new(worker::AgentWorker {
                 options: plan.options,
                 store: plan.root.join(".bellona").join("bellona.db"),
                 globs: globs.clone(),
+                protected,
                 mcp: self.worker_socket(&project, &engine),
             });
             tokio.spawn(follow_ups(engine, task, backend, globs));
@@ -2093,26 +2164,31 @@ impl Runtime for CoreRuntime {
     }
 
     fn dispatch(&self, request: DispatchRequest) -> anyhow::Result<()> {
+        use coordinators::Routed;
         let text = request.text.trim();
         if text.is_empty() {
             bail!("Say what to do first.");
         }
         // The project the text names, else the first one.
-        let project = {
-            let ix = self.index();
-            let lower = text.to_lowercase();
-            let mut ids: Vec<&ProjectRef> = ix.projects.values().collect();
-            ids.sort_by_key(|p| p.name.to_lowercase());
-            ids.iter()
-                .find(|p| lower.contains(&p.name.to_lowercase()))
-                .or(ids.first())
-                .map(|p| p.id.clone())
+        let project = self
+            .pick_project(text)
+            .ok_or_else(|| anyhow!("Onboard a project first."))?;
+        let folders = self.folders(&project);
+        // "Make a payments coordinator for services/payments…": create it; nothing runs.
+        let asked = {
+            let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            orchestrator_ui::orchestrator_core::coordinators::parse_request(
+                &s, &project, text, &folders,
+            )
+        };
+        if let Some(draft) = asked {
+            self.put_coordinator(draft)?;
+            return Ok(());
         }
-        .ok_or_else(|| anyhow!("Onboard a project first."))?;
         if self.paused(&project) {
             bail!("Resume first: new work is paused.");
         }
-        let (coordinator, running, limit) = {
+        let (running, limit) = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             let running = s
                 .workers()
@@ -2122,16 +2198,36 @@ impl Runtime for CoreRuntime {
                 })
                 .count();
             let limit = usize::from(s.policy(&project).max_parallel_workers.max(1));
-            (
-                pick_coordinator(&s, &project, text).map(|c| c.id.clone()),
-                running,
-                limit,
-            )
+            (running, limit)
         };
         if running >= limit {
             bail!(
                 "{running} workers are already running here, the most at once. Try again when one finishes."
             );
+        }
+        // Where it goes: the coordinator that owns it, a new one for the folder it's
+        // about, or the user says.
+        let mut notes: Vec<(&str, String)> = Vec::new();
+        let coordinator = match self.route(&project, text, &folders) {
+            Routed::To(id, why) => {
+                notes.push(("Sent to", format!("{id}: {}", why.text())));
+                Some(id)
+            }
+            Routed::Create(draft) => {
+                let scope = draft.scope.join(", ");
+                let id = self.put_coordinator(draft)?;
+                notes.push((
+                    "Created coordinator",
+                    format!(
+                        "{id} for {scope}: no coordinator owned it. Set its guards from the map."
+                    ),
+                ));
+                Some(id)
+            }
+            Routed::Ask => None,
+        };
+        if let Some(c) = &coordinator {
+            self.check_guards(&project, c)?;
         }
         let plan = coordinator
             .as_deref()
@@ -2142,26 +2238,52 @@ impl Runtime for CoreRuntime {
             prompt.push_str("\n\n");
             prompt.push_str(a);
         }
-        let epic = self.engine(&project)?.dispatch_epic(&prompt)?;
-        let quest = quest_id(&project, &epic.to_string());
+        let epic = self.engine(&project)?.dispatch_epic(&prompt)?.to_string();
+        let quest = quest_id(&project, &epic);
         self.index()
             .quests
-            .insert(quest.clone(), (project.clone(), epic.to_string()));
+            .insert(quest.clone(), (project.clone(), epic.clone()));
         let at = now();
         let mut q = new_quest(&quest, &project, text, at);
         q.source_kind = request.source_kind;
         let mut events = vec![Event::QuestUpdated(Box::new(q))];
-        let coordinator = coordinator.unwrap_or_default();
-        if let Some(plan) = plan {
-            self.launch(
-                plan,
-                &epic.to_string(),
-                &quest,
-                &coordinator,
-                &prompt,
-                &project,
-            )?;
+        for (i, (verb, note)) in notes.into_iter().enumerate() {
+            events.push(Event::QuestEventAdded {
+                quest: quest.clone(),
+                event: QuestEvent {
+                    id: format!("route-{at}-{i}"),
+                    at,
+                    kind: EventKind::Dispatch,
+                    verb: verb.into(),
+                    text: note,
+                    by: Actor {
+                        kind: ActorKind::Orchestrator,
+                        id: None,
+                    },
+                },
+            });
         }
+        match (&coordinator, plan) {
+            (Some(c), Some(plan)) => self.launch(plan, &epic, &quest, c, &prompt, &project)?,
+            // Nothing says where it goes: held until the user picks in the Inbox.
+            _ => {
+                let (need, choices) = {
+                    let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+                    coordinators::route_need(&s, &project, &quest, text, at)
+                };
+                self.index().routing.insert(
+                    need.id.clone(),
+                    coordinators::Pending {
+                        prompt: prompt.clone(),
+                        epic: epic.clone(),
+                        quest: quest.clone(),
+                        choices,
+                    },
+                );
+                events.push(Event::NeedRaised(Box::new(need)));
+            }
+        }
+        let coordinator = coordinator.unwrap_or_default();
         for name in self.needs_access(text) {
             events.push(Event::NeedRaised(Box::new(access_need(
                 &project,
@@ -2174,6 +2296,13 @@ impl Runtime for CoreRuntime {
         }
         self.send(events);
         Ok(())
+    }
+
+    fn save_coordinator(
+        &self,
+        draft: orchestrator_ui::orchestrator_core::coordinators::CoordinatorDraft,
+    ) -> anyhow::Result<CoordinatorId> {
+        self.put_coordinator(draft)
     }
 
     fn answer(&self, need: &str, answer: NeedAnswer, remember: bool) -> anyhow::Result<()> {
@@ -2291,13 +2420,12 @@ impl Runtime for CoreRuntime {
                 engine
                     .store
                     .upsert_epic(&epic, &q.title, &branch, "cancelled")?;
-                for w in engine.store.list_workers()?.iter().filter(|w| {
-                    w.epic_id == epic
-                        && !matches!(
-                            record_status(w),
-                            WorkerStatus::Completed | WorkerStatus::Terminated
-                        )
-                }) {
+                for w in engine
+                    .store
+                    .list_workers()?
+                    .iter()
+                    .filter(|w| w.epic_id == epic && !record_status(w).is_finished())
+                {
                     engine
                         .store
                         .update_worker_status(&w.task_id, "terminated", false)?;
@@ -2660,13 +2788,21 @@ mod tests {
                 ..Default::default()
             });
         }
-        let pick = |text| pick_coordinator(&s, "p1", text).map(|c| c.id.as_str());
+        use orchestrator_ui::orchestrator_core::coordinators::{Route, route};
+        let pick = |text| match route(&s, "p1", text, &[]) {
+            Route::To(c, _) => Some(c.id.as_str()),
+            _ => None,
+        };
         assert_eq!(pick("Fix the login form in the web app"), Some("web"));
         assert_eq!(pick("web: fix the login form"), Some("web"));
         assert_eq!(pick("Add rate limits to the API"), Some("api"));
-        // "rapid" isn't "api"; nothing named goes to the first.
-        assert_eq!(pick("Make the rapid tests faster"), Some("api"));
-        assert_eq!(pick_coordinator(&s, "p3", "anything"), None);
+        // "rapid" isn't "api": nothing says where it goes, so the user is asked.
+        assert_eq!(
+            route(&s, "p1", "Make the rapid tests faster", &[]),
+            Route::Ask
+        );
+        // A project without coordinators gets one for all of it.
+        assert!(matches!(route(&s, "p3", "anything", &[]), Route::Create(_)));
     }
 
     #[test]
@@ -2784,6 +2920,133 @@ mod tests {
     }
 
     #[test]
+    fn tasks_no_coordinator_owns_create_one_and_requests_set_its_guards() {
+        let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
+        for d in ["api", "services/payments/migrations", "services/search"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        let project = ProjectRef {
+            id: "p1".into(),
+            name: "demo".into(),
+            root: dir.clone(),
+            saved_domains: vec![DiscoveredDomain {
+                id: "api".into(),
+                name: "API".into(),
+                glob_scope: "api/**".into(),
+                source: "saved".into(),
+            }],
+            account: Some(("acct".into(), "claude".into())),
+            ..Default::default()
+        };
+        let agent = AccountRef {
+            id: "acct".into(),
+            agent: "claude".into(),
+            label: "Claude Code".into(),
+            run: Ok(chat_ui::chat_core::AgentOptions::default()),
+        };
+        let (s, ix) = load(
+            std::slice::from_ref(&project),
+            std::slice::from_ref(&agent),
+            Vec::new(),
+            50,
+        );
+        let shared = Arc::new(RwLock::new(s));
+        let tokio: &'static tokio::runtime::Runtime =
+            Box::leak(Box::new(tokio::runtime::Runtime::new().unwrap()));
+        let rt = CoreRuntime::new(
+            shared.clone(),
+            ix,
+            tokio::sync::mpsc::unbounded_channel().0,
+            Some(tokio),
+        );
+        let ask = |text: &str| DispatchRequest {
+            text: text.into(),
+            attachments: Vec::new(),
+            source_kind: SourceKind::Text,
+        };
+
+        // A task about a folder nobody owns: a coordinator for it, saved with the old ones.
+        rt.dispatch(ask("Add refunds to the payments service"))
+            .unwrap();
+        let payments = shared
+            .read()
+            .unwrap()
+            .coordinator("payments")
+            .cloned()
+            .unwrap();
+        assert_eq!(payments.scope, vec!["services/payments/**"]);
+        assert_eq!(payments.guards.created_by, Some(ActorKind::Orchestrator));
+        let quest = shared.read().unwrap().quests[0].clone();
+        assert!(quest.events.iter().any(|e| e.verb == "Created coordinator"));
+        let cfg = ProjectConfig::load(&dir).unwrap();
+        let ids: Vec<&str> = cfg.domains.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(ids, vec!["api", "payments"]);
+
+        // A request in words: a coordinator with guards, and no worker.
+        rt.dispatch(ask(
+            "Create a coordinator called search for services/search, never touch \
+             services/search/index, at most 1 worker, ask before merging",
+        ))
+        .unwrap();
+        assert_eq!(shared.read().unwrap().quests.len(), 1);
+        let search = shared
+            .read()
+            .unwrap()
+            .coordinator("search")
+            .cloned()
+            .unwrap();
+        assert_eq!(search.guards.protected, vec!["services/search/index/**"]);
+        assert_eq!(search.guards.max_workers, Some(1));
+        assert!(search.guards.ask_before_merge);
+
+        // Its guards hold: at its worker limit, it starts no more.
+        shared
+            .write()
+            .unwrap()
+            .coordinators
+            .iter_mut()
+            .find(|c| c.id == "search")
+            .unwrap()
+            .workers
+            .push(Worker {
+                slug: "w1".into(),
+                agent: "claude".into(),
+                model: None,
+                status: WorkerStatus::Running,
+                ctx_pct: 0,
+                worktree: None,
+                disk_bytes: 0,
+                quest: None,
+                last_activity_at: None,
+                spend_usd: 0.0,
+                progress: None,
+                checks: None,
+            });
+        let err = rt.dispatch(ask("search: reindex")).unwrap_err();
+        assert!(err.to_string().contains("the most it may at once"), "{err}");
+
+        // Reloaded from the project's config, guards and all.
+        let (s, _) = load(&[project], &[agent], Vec::new(), 60);
+        let search = s.coordinator("search").unwrap();
+        assert_eq!(search.guards.protected, vec!["services/search/index/**"]);
+        assert_eq!(search.guards.created_by, Some(ActorKind::User));
+
+        // Nothing says where a task goes: it waits in the Inbox, and the answer sends it.
+        rt.dispatch(ask("Make it faster")).unwrap();
+        let need = shared
+            .read()
+            .unwrap()
+            .needs
+            .iter()
+            .find(|n| n.id.starts_with("route:"))
+            .cloned()
+            .unwrap();
+        assert_eq!(need.options[0], "Send to API");
+        assert!(rt.index().routing.contains_key(&need.id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_saved_level_up_raises_the_coordinator_and_its_engine() {
         use bellona_core::{ApprovalMode, ProjectRule};
         let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
@@ -2893,7 +3156,8 @@ mod tests {
             title: "worker".into(),
             backend: "codex".into(),
             model: "gpt-5-codex".into(),
-            worktree_path: "/wt".into(),
+            // A worktree that's there: a completed worker offers its merge.
+            worktree_path: dir.display().to_string(),
             status: status.into(),
             is_conflict: conflict,
             additions: 0,
@@ -2907,6 +3171,13 @@ mod tests {
             .unwrap();
         store
             .upsert_worker(&worker("t3", "completed", false))
+            .unwrap();
+        // Its worktree is gone (merged or cleaned up): nothing to merge.
+        store
+            .upsert_worker(&WorkerRecord {
+                worktree_path: dir.join("gone").display().to_string(),
+                ..worker("t4", "completed", false)
+            })
             .unwrap();
         store
             .upsert_decision_gate(&DecisionGateRecord {
@@ -2965,7 +3236,7 @@ mod tests {
             (Stage::Building, Some(SideState::Conflict))
         );
         let api = s.coordinator("api").unwrap();
-        assert_eq!(api.workers.len(), 3);
+        assert_eq!(api.workers.len(), 4);
         assert_eq!(api.workers[0].agent, "codex");
         let mut kinds: Vec<_> = s.needs.iter().map(|n| n.kind).collect();
         kinds.sort();
@@ -3117,7 +3388,7 @@ mod tests {
         let (s, _) = load(&[project], &[], Vec::new(), 50);
         let api = s.coordinator("api").unwrap();
         assert_eq!(api.workers.len(), 1);
-        assert_eq!(api.workers[0].status, WorkerStatus::Terminated);
+        assert_eq!(api.workers[0].status, WorkerStatus::Failed);
         assert!(!s.needs.iter().any(|n| n.kind == NeedKind::Approval));
         std::fs::remove_dir_all(dir).unwrap();
     }

@@ -61,8 +61,10 @@ pub(crate) struct AgentWorker {
     pub options: AgentOptions,
     /// The project's state store, where asks wait for the user.
     pub store: PathBuf,
-    /// The coordinator's globs: edits inside them are in scope.
+    /// The coordinator's globs: edits inside them are in scope (`!` globs are not).
     pub globs: Vec<String>,
+    /// Globs its workers may never write: refused without asking.
+    pub protected: Vec<String>,
     /// The project's workers' MCP socket: Bellona's tools for this worker.
     pub mcp: Option<PathBuf>,
 }
@@ -184,6 +186,16 @@ pub(crate) fn follow_up(
 }
 
 /// Whether the worker `task` still has a question waiting in the Inbox.
+/// What the worker's chat says while an ask waits in the Inbox: its first line, kept short.
+fn waiting_note(kind: &str, target: &str) -> String {
+    let first = target.lines().next().unwrap_or_default().trim();
+    let mut shown: String = first.chars().take(80).collect();
+    if shown.len() < first.len() || target.trim().lines().count() > 1 {
+        shown.push('…');
+    }
+    format!("Waiting for your OK in the Inbox: {kind} {shown}")
+}
+
 fn asking(gate: &PermissionGate, task: &str) -> bool {
     gate.store
         .list_open_decision_gates()
@@ -236,14 +248,16 @@ impl WorkerBackend for AgentWorker {
                     &spec.domain,
                 ));
             }
-            let gate = Arc::new(PermissionGate::open(
+            let mut gate = PermissionGate::open(
                 &self.store,
                 &spec.task_id.to_string(),
                 &spec.domain,
                 self.globs.clone(),
                 spec.approval,
                 &spec.worktree_path,
-            )?);
+            )?;
+            gate.protected = self.protected.clone();
+            let gate = Arc::new(gate);
 
             let (agent, mut updates) = chat_agent::spawn(&options)?;
             let task = spec.task_id.to_string();
@@ -316,9 +330,28 @@ impl WorkerBackend for AgentWorker {
                         request_id,
                         request,
                     }) => {
-                        let (gate, agent) = (gate.clone(), agent.clone());
+                        let (gate, agent, task) = (gate.clone(), agent.clone(), task.clone());
                         tokio::task::spawn_blocking(move || {
-                            let answer = match gate.decide(&request.tool_name, &request.input) {
+                            // Its chat says when it waits on the Inbox, and the answer.
+                            let mut waited = false;
+                            let decision = gate.decide_with(
+                                &request.tool_name,
+                                &request.input,
+                                |kind, target| {
+                                    waited = true;
+                                    super::worker_chat::note(&task, &waiting_note(kind, target));
+                                },
+                            );
+                            if waited {
+                                super::worker_chat::note(
+                                    &task,
+                                    match decision {
+                                        Decision::Allow => "You allowed it in the Inbox.",
+                                        Decision::Deny(_) => "You declined it in the Inbox.",
+                                    },
+                                );
+                            }
+                            let answer = match decision {
                                 Decision::Allow => PermissionAnswer::Allow {
                                     input: request.input,
                                     remember: Vec::new(),
@@ -417,6 +450,20 @@ mod tests {
     }
 
     #[test]
+    fn the_chat_says_what_waits_in_the_inbox_in_one_short_line() {
+        assert_eq!(
+            waiting_note("write", "tests/readme_check.sh"),
+            "Waiting for your OK in the Inbox: write tests/readme_check.sh"
+        );
+        assert_eq!(
+            waiting_note("shell", "chmod +x a.sh\nd=$(mktemp -d)"),
+            "Waiting for your OK in the Inbox: shell chmod +x a.sh…"
+        );
+        let long = "x".repeat(100);
+        assert!(waiting_note("shell", &long).ends_with(&format!("{}…", "x".repeat(80))));
+    }
+
+    #[test]
     fn each_kind_runs_only_where_its_mode_can_hold_it() {
         use ApprovalMode::*;
         let mode = |k, m| agent_mode(k, "Agent", m);
@@ -508,6 +555,7 @@ while True:
             },
             store: dir.join("bellona.db"),
             globs: vec!["api/**".into()],
+            protected: Vec::new(),
             mcp: None,
         };
         let run = |approval| {
@@ -713,6 +761,7 @@ for line in sys.stdin:
             },
             store: db.clone(),
             globs: vec!["api/**".into()],
+            protected: Vec::new(),
             mcp: None,
         };
         let run = |task: uuid::Uuid| {

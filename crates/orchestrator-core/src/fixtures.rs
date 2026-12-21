@@ -83,6 +83,7 @@ fn coord(
         xp_pct: xp,
         memory: CoordinatorMemory::default(),
         workers,
+        guards: Guards::default(),
     }
 }
 
@@ -212,6 +213,7 @@ fn projects() -> Vec<Project> {
         stack: stack.into(),
         linked,
         paused: false,
+        icons: Default::default(),
     };
     vec![
         p("acme-platform", "Rust + TS", false),

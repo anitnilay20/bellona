@@ -1,5 +1,6 @@
 //! Agent tools: lets agents on the app's MCP server ask about waiting items, quests and
-//! coordinators. Read-only; the answers come from [`crate::store::Store`]'s snapshot.
+//! coordinators, answered from [`crate::store::Store`]'s snapshot, and create coordinators
+//! through its runtime.
 //!
 //! ```ignore
 //! if let Some(dispatch) = orchestrator_ui::agent::dispatch(cx) {
@@ -10,7 +11,7 @@
 use std::sync::{Arc, mpsc};
 
 use gpui_kit::App;
-use orchestrator_core::agent::{Dispatch, answer};
+use orchestrator_core::agent::{Command, Dispatch, ToolOutput, answer};
 
 use crate::store::Store;
 
@@ -20,7 +21,37 @@ pub fn dispatch(cx: &App) -> Option<Dispatch> {
     let store = Store::global(cx)?.clone();
     Some(Arc::new(move |command| {
         let (reply, answer_rx) = mpsc::channel();
-        let _ = reply.send(answer(&store.read(), store.now(), &command));
+        let out = match command {
+            Command::CreateCoordinator(draft) => create(&store, *draft),
+            other => answer(&store.read(), store.now(), &other),
+        };
+        let _ = reply.send(out);
         answer_rx
     }))
+}
+
+fn create(store: &Store, draft: orchestrator_core::coordinators::CoordinatorDraft) -> ToolOutput {
+    let Some(runtime) = store.runtime() else {
+        return ToolOutput::error("No project is open in the Command Center.");
+    };
+    let scope = draft.scope.join(", ");
+    match runtime.save_coordinator(draft) {
+        Ok(id) => {
+            let s = store.read();
+            let guards = s
+                .coordinator(&id)
+                .map(|c| c.guards.clone())
+                .unwrap_or_default();
+            let mut out = format!("Created coordinator {id}, owning {scope}.");
+            if !guards.protected.is_empty() {
+                out.push_str(&format!(" Never changes: {}.", guards.protected.join(", ")));
+            }
+            if !guards.exclude.is_empty() {
+                out.push_str(&format!(" Skips: {}.", guards.exclude.join(", ")));
+            }
+            out.push_str(" The user can change it from its card on the Command Center map.");
+            ToolOutput::text(out)
+        }
+        Err(err) => ToolOutput::error(err.to_string()),
+    }
 }

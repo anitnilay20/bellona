@@ -217,7 +217,7 @@ impl CommandCenter {
                                 .text_sm()
                                 .min_w_0()
                                 .truncate()
-                                .child(n.question.clone()),
+                                .child(orchestrator_core::text::question_title(&n.question)),
                         ),
                 )
                 .children(n.why.text.clone().map(|why| {

@@ -65,6 +65,15 @@ impl ApprovalMode {
             self
         }
     }
+
+    /// The less permissive of `self` and `other`.
+    pub fn at_most(self, other: Self) -> Self {
+        if other.rank() < self.rank() {
+            other
+        } else {
+            self
+        }
+    }
 }
 
 /// The flags that make an agent CLI run in `mode` for one prompt, non-interactively, by

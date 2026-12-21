@@ -131,6 +131,18 @@ pub struct Project {
     /// Owned by another orchestrator and reached through an [`OrchestratorLink`].
     pub linked: bool,
     pub paused: bool,
+    /// The SVG pieces the project picked for its tabletop map.
+    #[serde(default)]
+    pub icons: RoleIcons,
+}
+
+/// A project's own SVG pieces for the tabletop map, one per role. `None`: the built-in
+/// piece.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleIcons {
+    pub orchestrator: Option<std::path::PathBuf>,
+    pub coordinator: Option<std::path::PathBuf>,
+    pub worker: Option<std::path::PathBuf>,
 }
 
 /// One sign-in for an agent (for example Claude, work account) and its usage window.
@@ -196,6 +208,45 @@ pub struct Coordinator {
     pub xp_pct: u8,
     pub memory: CoordinatorMemory,
     pub workers: Vec<Worker>,
+    /// Its boundaries and rules, beyond its scope.
+    #[serde(default)]
+    pub guards: Guards,
+}
+
+/// What a coordinator may not do, and how far it may go: set when the user or the
+/// orchestrator creates one, and editable after.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guards {
+    /// Globs inside its scope it doesn't own: writing there asks.
+    pub exclude: Vec<String>,
+    /// Globs its workers never write: refused, and flagged again at merge.
+    pub protected: Vec<String>,
+    /// The most its workers may do without asking, whatever the project allows.
+    pub autonomy_cap: Option<Autonomy>,
+    /// What its workers may spend in all, in whole USD.
+    pub budget_usd: Option<u32>,
+    /// How many of its workers run at once.
+    pub max_workers: Option<u8>,
+    /// Ask before any of its PRs merges.
+    pub ask_before_merge: bool,
+    /// Words that send a task to it, beyond its name and folders.
+    pub keywords: Vec<String>,
+    /// The agent its workers always run; `None`: the project's routing decides.
+    pub agent: Option<AgentId>,
+    /// Who created it; `None` for one from the project's own areas.
+    pub created_by: Option<ActorKind>,
+}
+
+impl Guards {
+    /// Whether any guard is set (the detail card lists them only then).
+    pub fn any(&self) -> bool {
+        !self.exclude.is_empty()
+            || !self.protected.is_empty()
+            || self.autonomy_cap.is_some()
+            || self.budget_usd.is_some()
+            || self.max_workers.is_some()
+            || self.ask_before_merge
+    }
 }
 
 /// What a coordinator keeps after its chats are compacted and archived.
@@ -228,11 +279,18 @@ pub enum WorkerStatus {
     Conflict,
     Completed,
     Terminated,
+    /// Its run failed; writing to it picks it up again.
+    Failed,
 }
 
 impl WorkerStatus {
     pub fn is_waiting(self) -> bool {
         matches!(self, Self::WaitingApproval | Self::WaitingDecision)
+    }
+
+    /// Its run is over: completed, stopped or failed.
+    pub fn is_finished(self) -> bool {
+        matches!(self, Self::Completed | Self::Terminated | Self::Failed)
     }
 
     pub fn label(self) -> &'static str {
@@ -246,6 +304,7 @@ impl WorkerStatus {
             Self::Conflict => "Conflict",
             Self::Completed => "Completed",
             Self::Terminated => "Terminated",
+            Self::Failed => "Failed",
         }
     }
 }

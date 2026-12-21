@@ -1,6 +1,6 @@
 [package]
 name = "orchestrator-ui"
-description = "The orchestrator Command Center (board, waiting items, settings, agent tools) and the isometric command map for Bellona."
+description = "The orchestrator Command Center (board, waiting items, settings, agent tools) and its 2.5D tabletop map, for Bellona."
 version.workspace = true
 edition.workspace = true
 
@@ -10,8 +10,6 @@ fixtures = ["orchestrator-core/fixtures"]
 
 [dependencies]
 anyhow = { workspace = true }
-bellona-components = { path = "../bellona-components" }
-bellona-core = { path = "../bellona-core" }
 orchestrator-core = { path = "../orchestrator-core" }
 gpui-kit = { workspace = true }
 image = "0.25"

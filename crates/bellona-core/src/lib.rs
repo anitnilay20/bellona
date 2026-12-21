@@ -82,10 +82,11 @@ pub use multi_project::{
     LinkedWorkspace, MultiProjectRollup, RootOrchestratorConfig, load_multi_project_rollup,
 };
 pub use project_config::{
-    ProjectConfig, ProjectRegistry, ProjectRule, RoleCapabilityBindings, RoleNames, RoleSvgPaths,
-    RoutingRule, generate_rule_suggestions_streaming,
+    CoordinatorSpec, ProjectConfig, ProjectRegistry, ProjectRule, RoleCapabilityBindings,
+    RoleNames, RoleSvgPaths, RoutingRule, generate_rule_suggestions_streaming,
     generate_rule_suggestions_streaming_with_binary, generate_rule_suggestions_sync,
-    restyle_svg_with_ai_streaming, restyle_svg_with_ai_sync, run_provider_cli_in_dir_streaming,
+    restyle_svg_prompt, restyle_svg_with_ai_streaming, restyle_svg_with_ai_streaming_with_binary,
+    restyle_svg_with_ai_sync, restyled_svg, run_provider_cli_in_dir_streaming,
     store_provider_api_key,
 };
 pub use rules::{LoadedRule, RulesLoader};

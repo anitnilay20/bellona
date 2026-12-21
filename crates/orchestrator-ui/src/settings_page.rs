@@ -12,8 +12,8 @@ use gpui_kit::component::{
 use gpui_kit::*;
 
 use crate::settings::{
-    Choice, Density, Gamification, InputPlacement, NeedsPlacement, OrchestratorSettings, View,
-    update_settings,
+    Choice, Density, Gamification, InputPlacement, MapStyle, NeedsPlacement, OrchestratorSettings,
+    View, update_settings,
 };
 
 pub struct SettingsPage {
@@ -159,6 +159,13 @@ fn layout_page() -> SettingPage {
                 .item(
                     SettingItem::new("View", choice(|s| s.view, |s, v: View| s.view = v))
                         .description("What the main area shows when the Command Center opens."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Map style",
+                        choice(|s| s.map_style, |s, v: MapStyle| s.map_style = v),
+                    )
+                    .description("A 2.5D tabletop with standing pieces, or the flat map."),
                 )
                 .item(
                     SettingItem::new(

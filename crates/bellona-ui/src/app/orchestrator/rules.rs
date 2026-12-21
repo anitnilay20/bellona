@@ -61,7 +61,7 @@ fn provider(agent: &str) -> String {
     }
 }
 
-fn mode(a: Autonomy) -> ApprovalMode {
+pub(super) fn mode(a: Autonomy) -> ApprovalMode {
     match a {
         Autonomy::ReadOnlyPlan => ApprovalMode::ReadOnlyPlan,
         Autonomy::AskOnWrite => ApprovalMode::AskOnWriteShell,
@@ -70,7 +70,7 @@ fn mode(a: Autonomy) -> ApprovalMode {
     }
 }
 
-fn autonomy_of(m: ApprovalMode) -> Autonomy {
+pub(super) fn autonomy_of(m: ApprovalMode) -> Autonomy {
     match m {
         ApprovalMode::ReadOnlyPlan => Autonomy::ReadOnlyPlan,
         ApprovalMode::AskOnWriteShell => Autonomy::AskOnWrite,
@@ -196,8 +196,20 @@ fn sync_routing(cfg: &mut ProjectConfig) {
     }
 }
 
+/// `project`'s config, or a new one that keeps the domains the project already shows:
+/// those saved at onboarding, else the discovered ones. Saving a rule, a mode or a
+/// coordinator to a project without a `.bellona` config mustn't swap the domains it was
+/// onboarded with for freshly discovered ones.
+pub(super) fn project_config(project: &ProjectRef) -> ProjectConfig {
+    ProjectConfig::load(&project.root).unwrap_or_else(|_| {
+        let mut c = config(&project.root);
+        c.domains = domains(project);
+        c
+    })
+}
+
 /// The repository's config, or a new one for a project onboarded without it.
-fn config(root: &Path) -> ProjectConfig {
+pub(super) fn config(root: &Path) -> ProjectConfig {
     ProjectConfig::load(root).unwrap_or_else(|_| ProjectConfig {
         project_path: root.to_path_buf(),
         initial_provider: "anthropic".into(),
@@ -212,6 +224,7 @@ fn config(root: &Path) -> ProjectConfig {
         approval_policy: RoleApprovalPolicy::default(),
         role_capabilities: Default::default(),
         rules: Vec::new(),
+        coordinators: Vec::new(),
     })
 }
 
@@ -254,7 +267,7 @@ pub(crate) fn apply_personal(settings: &mut OrchestratorProjectSettings, event: 
 }
 
 impl CoreRuntime {
-    fn project_ref(&self, project: &str) -> anyhow::Result<ProjectRef> {
+    pub(super) fn project_ref(&self, project: &str) -> anyhow::Result<ProjectRef> {
         self.index()
             .projects
             .get(project)
@@ -282,7 +295,7 @@ impl CoreRuntime {
         rules: &[Rule],
         removed_tag: Option<String>,
     ) -> anyhow::Result<()> {
-        let mut cfg = config(&project.root);
+        let mut cfg = project_config(project);
         if let Some(tag) = removed_tag {
             cfg.routing_rules
                 .retain(|r| !r.tag.eq_ignore_ascii_case(&tag));
@@ -303,7 +316,7 @@ impl CoreRuntime {
 
     /// Applies `events` now and passes them on to the app, which saves the personal
     /// parts to the user's settings (applying them twice changes nothing).
-    fn publish(&self, events: Vec<Event>) {
+    pub(super) fn publish(&self, events: Vec<Event>) {
         self.send(events.clone());
         let _ = self.events.send(events);
     }
@@ -402,7 +415,7 @@ impl CoreRuntime {
             || before.coordinator_approval != policy.coordinator_approval
             || before.worker_approval != policy.worker_approval;
         if approval_changed {
-            let mut cfg = config(&project.root);
+            let mut cfg = project_config(&project);
             cfg.approval_policy = RoleApprovalPolicy {
                 project_mode: mode(policy.approval),
                 coordinator_mode: policy.coordinator_approval.map(mode),
@@ -502,6 +515,53 @@ mod tests {
         // The editor's three, plus the routing entry none of them owns.
         let ids: Vec<&str> = shown.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(ids, vec!["a", "b", "c", "routing-web"]);
+    }
+
+    #[test]
+    fn saving_without_a_config_keeps_the_onboarded_domains() {
+        let dir = tempfile::tempdir().unwrap();
+        // Discovery would find `web`; the user onboarded the project with `api` instead.
+        std::fs::create_dir_all(dir.path().join("web/src")).unwrap();
+        std::fs::write(dir.path().join("web/package.json"), "{}").unwrap();
+        let api = DiscoveredDomain {
+            id: "api".into(),
+            name: "API".into(),
+            glob_scope: "api/**".into(),
+            source: "onboarding".into(),
+        };
+        let mut project = ProjectRef {
+            id: "p".into(),
+            root: dir.path().to_path_buf(),
+            saved_domains: vec![api.clone()],
+            ..Default::default()
+        };
+        let mut cfg = project_config(&project);
+        assert_eq!(cfg.domains, vec![api.clone()]);
+
+        // Once the config exists, it wins over what onboarding saved.
+        cfg.rules = vec![to_stored(&rule(
+            "m",
+            RuleSection::Merge,
+            "",
+            "merge: squash",
+            true,
+        ))];
+        cfg.save(dir.path()).unwrap();
+        project.saved_domains.clear();
+        let back = project_config(&project);
+        assert_eq!(back.domains, vec![api]);
+        assert_eq!(back.rules.len(), 1);
+
+        // With nothing saved at onboarding, a new config starts from discovery.
+        let bare = tempfile::tempdir().unwrap();
+        let fresh = ProjectRef {
+            root: bare.path().to_path_buf(),
+            ..Default::default()
+        };
+        assert_eq!(
+            project_config(&fresh).domains,
+            discover_workspace_domains(bare.path())
+        );
     }
 
     #[test]

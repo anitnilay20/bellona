@@ -1,13 +1,27 @@
 //! Telling the user something while the window is in the background: a system
 //! notification, and a badge on the Dock icon (macOS).
 //!
-//! Notifications go through `osascript` on macOS and `notify-send` on Linux, so the app
-//! needs no bundle or entitlement. Set `GPUI_CHAT_NOTIFY_LOG` to a file path to write
-//! them there instead (for tests).
+//! The app hands notifications to its own notification center with [`set_sink`], so a
+//! click brings the app forward. Without one: on macOS the Dock icon bounces (posting
+//! through `osascript` would make a click open Script Editor), and on Linux they go
+//! through `notify-send`. Set `GPUI_CHAT_NOTIFY_LOG` to a file path to write them there
+//! instead (for tests).
 
+#[cfg(not(target_os = "macos"))]
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
-/// Shows a system notification (off the calling thread; failures are ignored).
+type Sink = Box<dyn Fn(&str, &str) + Send + Sync>;
+
+static SINK: OnceLock<Sink> = OnceLock::new();
+
+/// Sends notifications (title, body) to `sink` from now on: the app's own notification
+/// center. Only the first call counts.
+pub fn set_sink(sink: impl Fn(&str, &str) + Send + Sync + 'static) {
+    let _ = SINK.set(Box::new(sink));
+}
+
+/// Shows a system notification (failures are ignored).
 pub fn notify(title: &str, body: &str) {
     if let Some(log) = std::env::var_os("GPUI_CHAT_NOTIFY_LOG").filter(|v| !v.is_empty()) {
         use std::io::Write as _;
@@ -20,33 +34,60 @@ pub fn notify(title: &str, body: &str) {
         }
         return;
     }
-    let (title, body) = (title.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        let mut command = if cfg!(target_os = "macos") {
-            let mut c = Command::new("osascript");
-            // Passed as arguments, so quotes in the text can't break the script.
-            c.args([
-                "-e",
-                "on run argv",
-                "-e",
-                "display notification (item 2 of argv) with title (item 1 of argv)",
-                "-e",
-                "end run",
-                &title,
-                &body,
-            ]);
-            c
-        } else {
-            let mut c = Command::new("notify-send");
-            c.args([&title, &body]);
-            c
+    if let Some(sink) = SINK.get() {
+        sink(title, body);
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        request_attention();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let (title, body) = (title.to_string(), body.to_string());
+        std::thread::spawn(move || {
+            let _ = Command::new("notify-send")
+                .args([&title, &body])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        });
+    }
+}
+
+/// Bounces the Dock icon once. Call on the main thread; does nothing elsewhere.
+#[cfg(target_os = "macos")]
+fn request_attention() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    NSApplication::sharedApplication(mtm)
+        .requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+}
+
+/// Shows `png` as the app's Dock icon (for a run outside an app bundle, whose icon comes
+/// from the bundle). Call on the main thread; does nothing elsewhere or on other systems.
+pub fn set_app_icon(png: &[u8]) {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::{AllocAnyThread as _, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSImage};
+        use objc2_foundation::NSData;
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
         };
-        let _ = command
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    });
+        let data = NSData::with_bytes(png);
+        let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+            return;
+        };
+        // SAFETY: on the main thread, with an image AppKit made from the data.
+        unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = png;
 }
 
 /// Sets (or, with `None`, clears) the badge on the app's Dock icon. Call on the main

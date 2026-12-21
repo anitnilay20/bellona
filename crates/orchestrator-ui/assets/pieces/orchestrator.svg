@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64">
+  <!-- Bellona's built-in orchestrator piece: three stacked tiers and a floating core.
+       {{accent}}, {{accent_light}} and {{accent_dark}} are filled in by the app. -->
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4f4f5"/>
+      <stop offset="1" stop-color="#c8c8cf"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a7a7b0"/>
+      <stop offset="1" stop-color="#8a8a94"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6b6b75"/>
+      <stop offset="1" stop-color="#4e4e57"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="{{accent_light}}" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="{{accent}}" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <!-- bottom tier -->
+  <path d="M10 46 L32 57 L32 63 L10 52 Z" fill="url(#left)"/>
+  <path d="M32 57 L54 46 L54 52 L32 63 Z" fill="url(#right)"/>
+  <path d="M10 46 L32 35 L54 46 L32 57 Z" fill="url(#top)"/>
+  <path d="M10 46 L32 57 L54 46" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.6"/>
+  <!-- middle tier -->
+  <path d="M32 49 L48 41 L48 44 L32 52 L16 44 L16 41 Z" fill="#000000" fill-opacity="0.18"/>
+  <path d="M16 36 L32 44 L32 49 L16 41 Z" fill="url(#left)"/>
+  <path d="M32 44 L48 36 L48 41 L32 49 Z" fill="url(#right)"/>
+  <path d="M16 36 L32 28 L48 36 L32 44 Z" fill="url(#top)"/>
+  <path d="M16 36 L32 44 L48 36" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.6"/>
+  <!-- top tier, with an inlaid rune -->
+  <path d="M32 36 L42 31 L42 33 L32 38 L22 33 L22 31 Z" fill="#000000" fill-opacity="0.18"/>
+  <path d="M22 27 L32 32 L32 36 L22 31 Z" fill="url(#left)"/>
+  <path d="M32 32 L42 27 L42 31 L32 36 Z" fill="url(#right)"/>
+  <path d="M22 27 L32 22 L42 27 L32 32 Z" fill="url(#top)"/>
+  <path d="M27 27 L32 24.5 L37 27 L32 29.5 Z" fill="{{accent}}" fill-opacity="0.85"/>
+  <!-- floating core -->
+  <circle cx="32" cy="11" r="11" fill="url(#glow)"/>
+  <ellipse cx="32" cy="27" rx="4" ry="1.8" fill="#000000" fill-opacity="0.22"/>
+  <path d="M26 8 L32 11 L32 18 L26 15 Z" fill="{{accent}}"/>
+  <path d="M32 11 L38 8 L38 15 L32 18 Z" fill="{{accent_dark}}"/>
+  <path d="M26 8 L32 5 L38 8 L32 11 Z" fill="{{accent_light}}"/>
+  <path d="M26 8 L32 11 L38 8" fill="none" stroke="#ffffff" stroke-opacity="0.7" stroke-width="0.6"/>
+</svg>

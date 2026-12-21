@@ -887,7 +887,7 @@ impl RulesView {
                             div()
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .child(n.question.clone()),
+                                .child(orchestrator_core::text::question_title(&n.question)),
                         ),
                 )
                 .children(

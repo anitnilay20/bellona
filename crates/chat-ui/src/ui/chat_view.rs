@@ -887,6 +887,13 @@ impl ChatView {
             match event {
                 AgentUpdate::Event(event) => {
                     match &event {
+                        // An attached agent went on after it stopped (picked up again
+                        // once signed in, say): what the banner said no longer holds.
+                        AgentEvent::MessageStart { .. }
+                            if self.attached.is_some() && self.banner.is_some() =>
+                        {
+                            self.banner = None;
+                        }
                         AgentEvent::RateLimit(info) => {
                             cx.emit(ChatEvent::UsageLimit(info.clone()));
                         }

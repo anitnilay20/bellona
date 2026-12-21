@@ -28,6 +28,8 @@ pub enum WorkerStatus {
     ConflictDetected,
     Completed,
     Terminated,
+    /// Its run failed (the agent errored or exited before finishing).
+    Failed,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

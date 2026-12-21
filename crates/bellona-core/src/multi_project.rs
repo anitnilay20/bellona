@@ -239,6 +239,7 @@ mod tests {
                 approval_policy: RoleApprovalPolicy::default(),
                 role_capabilities: RoleCapabilityBindings::default(),
                 rules: Vec::new(),
+                coordinators: Vec::new(),
             };
             std::fs::create_dir_all(dir.join(".bellona")).unwrap();
             std::fs::write(

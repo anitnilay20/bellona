@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! cargo run -p orchestrator-ui --features fixtures --example command_center -- [quiet|normal|busy|fire | --gallery]
-//!     [--view map|board|map_board|feed|roster] [--game off|light|full]
+//!     [--view map|board|map_board|feed|roster] [--map tabletop|flat] [--game off|light|full]
 //!     [--density calm|standard|detailed] [--needs rail|strip|floating] [--input dock|cmdk|side]
 //!     [--screen inbox | quest:<id> | coordinator:<id> | worker:<coordinator>/<worker>]
 //! ```
@@ -12,7 +12,8 @@
 
 use orchestrator_ui::orchestrator_core::fixtures::Scenario;
 use orchestrator_ui::settings::{
-    Choice as _, Density, Gamification, InputPlacement, NeedsPlacement, View, update_settings,
+    Choice as _, Density, Gamification, InputPlacement, MapStyle, NeedsPlacement, View,
+    update_settings,
 };
 
 /// `--screen`'s value as a screen.
@@ -60,6 +61,9 @@ fn main() {
             update_settings(cx, |s| {
                 if let Some(v) = flag("--view").and_then(|k| View::from_key(&k)) {
                     s.view = v;
+                }
+                if let Some(v) = flag("--map").and_then(|k| MapStyle::from_key(&k)) {
+                    s.map_style = v;
                 }
                 if let Some(v) = flag("--game").and_then(|k| Gamification::from_key(&k)) {
                     s.gamification = v;

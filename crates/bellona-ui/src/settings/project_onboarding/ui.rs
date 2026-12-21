@@ -948,6 +948,7 @@ impl OnboardingView {
     }
 
     fn render_step_5(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let can_restyle = self.suggest_provider(cx) != "rovo";
         let rows = [
             (
                 0usize,
@@ -981,10 +982,10 @@ impl OnboardingView {
                         v_flex()
                             .gap(px(4.0))
                             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(cx.theme().foreground).child("Name Your Units & Icons"))
-                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if self.initial_provider == "rovo" {
-                                "Rename each tier or upload an SVG icon. AI restyling is unavailable for Rovo.".to_string()
+                            .child(div().text_xs().text_color(cx.theme().muted_foreground).child(if !can_restyle {
+                                "Rename each tier, or upload a .svg to use as its piece on the tabletop map. AI restyling is unavailable for Rovo.".to_string()
                             } else {
-                                format!("Keep defaults or rename each tier, and optionally upload a .svg icon (restyled by {} to match Bellona).", provider_short(self.initial_provider))
+                                format!("Rename each tier, or upload a .svg to use as its piece on the tabletop map. Restyle AI has {} redraw it as a 2.5D piece in Bellona's style.", self.suggest_agent_label(cx))
                             })),
                     )
                     .child(
@@ -1055,7 +1056,7 @@ impl OnboardingView {
                                                         this.pick_svg_for_role(idx, cx);
                                                     })),
                                             )
-                                            .when(svg_path.is_some() && self.initial_provider != "rovo", |this| {
+                                            .when(svg_path.is_some() && can_restyle, |this| {
                                                 let busy = self.svg_restyling[idx];
                                                 this.child(
                                                     div()

@@ -12,6 +12,7 @@ mod empty;
 mod feed;
 mod inbox;
 mod map;
+mod new_coordinator;
 mod quest;
 mod recap;
 mod roster;
@@ -103,6 +104,10 @@ pub enum Screen {
     },
     /// The daily recap.
     Recap,
+    /// The New coordinator form, also for changing one's folders and guards.
+    NewCoordinator {
+        project: String,
+    },
 }
 
 impl Screen {
@@ -114,6 +119,7 @@ impl Screen {
             Self::Coordinator(id) => id.clone(),
             Self::Worker { worker, .. } => worker.clone(),
             Self::Recap => "Daily recap".into(),
+            Self::NewCoordinator { .. } => "Coordinator".into(),
         }
     }
 }
@@ -137,6 +143,8 @@ enum Shown {
 pub struct CommandCenter {
     focus_handle: FocusHandle,
     needs_focus: FocusHandle,
+    /// The Inbox was just opened: give its list the keys on the next frame.
+    focus_inbox: bool,
     /// Index into the open waiting items.
     selected: usize,
     /// The option picked for the selected item (else its recommendation).
@@ -200,6 +208,8 @@ pub struct CommandCenter {
     worker_chat: Option<(String, String, AnyView)>,
     /// What the user writes to the open worker.
     worker_input: Entity<InputState>,
+    /// The New coordinator form, while it's open.
+    form: Option<new_coordinator::CoordinatorForm>,
     _subscriptions: Vec<Subscription>,
     #[cfg(feature = "fixtures")]
     simulate: Option<Simulation>,
@@ -257,6 +267,7 @@ impl CommandCenter {
         Self {
             focus_handle: cx.focus_handle(),
             needs_focus: cx.focus_handle(),
+            focus_inbox: false,
             selected: 0,
             picked: None,
             always: false,
@@ -292,6 +303,7 @@ impl CommandCenter {
             history_epoch: 0,
             worker_chat: None,
             worker_input,
+            form: None,
             _subscriptions: vec![activation, enter, reply_events, worker_events],
             #[cfg(feature = "fixtures")]
             simulate: None,
@@ -553,7 +565,10 @@ impl CommandCenter {
             }
             self.screens.push(screen.clone());
         }
-        if screen != Screen::Inbox {
+        if screen == Screen::Inbox {
+            // Its 1–3 / Enter shortcuts work as soon as it opens.
+            self.focus_inbox = true;
+        } else {
             self.receipts.clear();
         }
         cx.emit(CommandCenterEvent::Navigated(self.screen()));
@@ -1143,6 +1158,31 @@ impl CommandCenter {
                             cx.notify();
                         })),
                 )
+                .child({
+                    let tabletop = settings.map_style == crate::settings::MapStyle::Tabletop;
+                    Button::new("map-style")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Sparkles)
+                        .label("Tabletop")
+                        .selected(tabletop)
+                        .tooltip(if tabletop {
+                            "Showing the 2.5D tabletop · click for the flat map"
+                        } else {
+                            "Show the map as a 2.5D tabletop"
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // The camera fits the new style.
+                            this.map.reset_camera();
+                            crate::settings::update_settings(cx, |s| {
+                                s.map_style = if tabletop {
+                                    crate::settings::MapStyle::Flat
+                                } else {
+                                    crate::settings::MapStyle::Tabletop
+                                };
+                            });
+                        }))
+                })
                 .child(
                     Button::new("zoom-out")
                         .xsmall()
@@ -1187,6 +1227,7 @@ impl CommandCenter {
                     .xsmall()
                     .ghost()
                     .icon(IconName::CalendarDays)
+                    .label("Recap")
                     .tooltip("Daily recap")
                     .on_click(cx.listener(|this, _, _, cx| this.navigate(Screen::Recap, cx))),
             )
@@ -1195,6 +1236,7 @@ impl CommandCenter {
                     .xsmall()
                     .ghost()
                     .icon(IconName::ListChecks)
+                    .label("Rules")
                     .tooltip("Project rules")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(CommandCenterEvent::OpenRules))),
             )
@@ -1203,11 +1245,12 @@ impl CommandCenter {
                     .xsmall()
                     .ghost()
                     .icon(IconName::Bell)
+                    .label("Sound")
                     .selected(settings.sound)
                     .tooltip(if settings.sound {
                         "Sound on: a chime when something needs you"
                     } else {
-                        "Sound off"
+                        "Sound off · click for a chime when something needs you"
                     })
                     .on_click(|_, _, cx| update_settings(cx, |s| s.sound = !s.sound)),
             )
@@ -1725,7 +1768,9 @@ impl Render for CommandCenter {
                 })
             });
         }
-        if self.standalone && window.focused(cx).is_none() {
+        if (self.standalone && window.focused(cx).is_none())
+            || std::mem::take(&mut self.focus_inbox)
+        {
             window.focus(&self.needs_focus, cx);
         }
         // While the reply field has focus, the list drops its single-key shortcuts.
@@ -1767,6 +1812,7 @@ impl Render for CommandCenter {
                     let held = OrchestratorSettings::get(cx).levels.held.clone();
                     self.recap_view(&s, now, gates, &held, &theme)
                 }
+                Screen::NewCoordinator { .. } => self.coordinator_form_view(&s, &theme, cx),
                 Screen::Home => unreachable!(),
             };
             let toast = self.toast_element(&theme, cx);

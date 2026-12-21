@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, Token},
-    model::{ActorKind, Coordinator, EventKind, NeedState, Snapshot, UnixSecs, WorkerStatus},
+    model::{ActorKind, Coordinator, EventKind, NeedState, Snapshot, UnixSecs},
     screens::{self, CoordinatorTab},
     text,
 };
@@ -223,7 +223,9 @@ impl CommandCenter {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        const WIDTHS: [f32; 8] = [0., 120., 170., 100., 64., 220., 84., 56.];
+        // The worktree path takes what's left (it truncates); the rest keep their width,
+        // so a narrow window never squeezes the worker's name.
+        const WIDTHS: [f32; 8] = [130., 120., 150., 0., 64., 170., 84., 56.];
         let cell = |ix: usize| {
             let el = div().min_w_0().px_2();
             if WIDTHS[ix] == 0. {
@@ -263,8 +265,7 @@ impl CommandCenter {
                 let status = derive::effective_status(s, c, w);
                 let style = derive::unit_style(status);
                 // Only a live worker compacts.
-                let ctx_warn = w.ctx_pct >= 80
-                    && !matches!(status, WorkerStatus::Completed | WorkerStatus::Terminated);
+                let ctx_warn = w.ctx_pct >= 80 && !status.is_finished();
                 let (coordinator, worker) = (c.id.clone(), w.slug.clone());
                 let row = h_flex()
                     .items_center()
@@ -337,6 +338,8 @@ impl CommandCenter {
                                 .when(ctx_warn, |el| {
                                     el.child(
                                         div()
+                                            .min_w_0()
+                                            .truncate()
                                             .text_color(color(Token::Warn, theme))
                                             .child("compaction soon"),
                                     )
@@ -446,7 +449,7 @@ impl CommandCenter {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(n.question.clone()),
+                                .child(orchestrator_core::text::question_title(&n.question)),
                         )
                         .map(|el| {
                             if is_open {
@@ -564,7 +567,7 @@ impl CommandCenter {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .child(n.question.clone()),
+                                    .child(orchestrator_core::text::question_title(&n.question)),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("coord-conflict-{}", n.id)))
@@ -768,7 +771,7 @@ fn decision_log_tab(s: &Snapshot, c: &Coordinator, theme: &Theme) -> Div {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .child(n.question.clone()),
+                                .child(orchestrator_core::text::question_title(&n.question)),
                         )
                         .child(pill(
                             if n.state == NeedState::Open {

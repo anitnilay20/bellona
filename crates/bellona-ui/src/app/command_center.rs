@@ -185,8 +185,7 @@ impl super::App {
             loop {
                 cx.background_executor().timer(RELOAD_EVERY).await;
                 let alive = this.update(cx, |this, cx| {
-                    let showing = cx.global::<Router>().active_route() == Route::Orchestrator
-                        && !this.classic_map;
+                    let showing = cx.global::<Router>().active_route() == Route::Orchestrator;
                     if showing {
                         this.reload_command_center(cx);
                     }
@@ -237,7 +236,6 @@ impl super::App {
 
     /// Shows the Command Center's home screen (the rail logo, clicked again).
     pub(crate) fn command_center_home(&mut self, cx: &mut Context<Self>) {
-        self.classic_map = false;
         if let Some(view) = self.command_center.clone() {
             view.update(cx, |cc, cx| cc.navigate(orchestrator_ui::Screen::Home, cx));
         }
@@ -258,7 +256,6 @@ impl super::App {
 
     /// Shows the Command Center's inbox (⌘⇧I anywhere in the app).
     pub(crate) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.classic_map = false;
         cx.update_global::<Router, _>(|r, _| r.push(Route::Orchestrator));
         let view = self.ensure_command_center(window, cx);
         view.update(cx, |cc, cx| cc.open_inbox_at(None, cx));

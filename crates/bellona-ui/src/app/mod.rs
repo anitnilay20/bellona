@@ -19,7 +19,6 @@ use gpui_kit::{App as GpuiApp, AppContext, Context, Entity, Global, Task, Window
 
 actions!(bellona_app, [ToggleSidebar]);
 use ide_ui::IdeWorkspace;
-use orchestrator_ui::OrchestratorView;
 use terminal_ui::{PanelOptions as TerminalPanelOptions, TerminalPanel, TerminalView};
 
 use crate::router::Router;
@@ -69,15 +68,10 @@ pub struct App {
     pub chat: Option<Entity<ChatView>>,
     /// The code editor (the IDE route), created on first use.
     pub ide: Option<Entity<IdeWorkspace>>,
-    /// The older 2.5D Command Map, shown on the Orchestrator route when picked in its
-    /// sidebar; created on first use.
-    pub orchestrator: Option<Entity<OrchestratorView>>,
     /// The Command Center (the Orchestrator route), created on first use.
     pub command_center: Option<Entity<orchestrator_ui::CommandCenter>>,
     /// Its runtime over `bellona-core`, installed at start (`app/command_center.rs`).
     core_runtime: Option<std::sync::Arc<orchestrator::CoreRuntime>>,
-    /// The Orchestrator route shows the older Command Map instead.
-    classic_map: bool,
     /// Items waiting on the user, for the sidebar.
     needs_count: usize,
     /// The project folder the chat, IDE and terminal were opened on.
@@ -169,10 +163,8 @@ impl App {
             browser_full_width: false,
             chat: None,
             ide: None,
-            orchestrator: None,
             command_center: None,
             core_runtime: None,
-            classic_map: false,
             needs_count: 0,
             pane_cwd: None,
             parked: Default::default(),

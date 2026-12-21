@@ -58,6 +58,16 @@ choice!(
 );
 
 choice!(
+    /// How the map is drawn.
+    MapStyle {
+        /// A 2.5D board: project tiles on a table, pieces standing on them.
+        #[default]
+        Tabletop = ("tabletop", "Tabletop (2.5D)"),
+        Flat = ("flat", "Flat"),
+    }
+);
+
+choice!(
     /// Where waiting items ("Needs you") appear.
     NeedsPlacement {
         #[default]
@@ -101,6 +111,7 @@ choice!(
 #[serde(default)]
 pub struct OrchestratorSettings {
     pub view: View,
+    pub map_style: MapStyle,
     pub needs_placement: NeedsPlacement,
     pub input: InputPlacement,
     pub density: Density,
@@ -128,6 +139,7 @@ impl Default for OrchestratorSettings {
     fn default() -> Self {
         Self {
             view: View::default(),
+            map_style: MapStyle::default(),
             needs_placement: NeedsPlacement::default(),
             input: InputPlacement::default(),
             density: Density::default(),

@@ -6,6 +6,25 @@
 use crate::derive::{Emote, Token, effective_status};
 use crate::model::*;
 
+/// A waiting item's question on one line: its first line, with `…` when there's more
+/// (a multi-line shell command, say).
+pub fn question_title(question: &str) -> String {
+    let question = question.trim();
+    let mut lines = question.lines();
+    let first = lines.next().unwrap_or_default().trim_end();
+    if lines.next().is_some() {
+        format!("{first} …")
+    } else {
+        first.to_string()
+    }
+}
+
+/// The whole question, when it's longer than its [`question_title`].
+pub fn question_detail(question: &str) -> Option<&str> {
+    let question = question.trim();
+    question.contains('\n').then_some(question)
+}
+
 /// An agent's display name (`"claude"` → `"Claude"`); unknown ids are shown as given.
 pub fn agent_name(agent: &str) -> &str {
     match agent {
@@ -474,6 +493,15 @@ mod tests {
     use super::*;
     use crate::derive::{emote, open_needs};
     use crate::fixtures::{NOW, Scenario, snapshot};
+
+    #[test]
+    fn a_multi_line_question_reads_as_its_first_line() {
+        let q = "Allow shell: chmod +x a.sh\nd=$(mktemp -d)\nrm -rf $d";
+        assert_eq!(question_title(q), "Allow shell: chmod +x a.sh …");
+        assert_eq!(question_detail(q), Some(q));
+        assert_eq!(question_title("Allow write: a.sh?"), "Allow write: a.sh?");
+        assert_eq!(question_detail("Allow write: a.sh?"), None);
+    }
 
     #[test]
     fn formats() {

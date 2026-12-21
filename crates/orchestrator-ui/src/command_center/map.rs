@@ -5,9 +5,15 @@
 //! Positions come from [`orchestrator_core::layout`] in world units; the camera turns them
 //! into pixels. Nodes, units and labels keep their pixel size at every zoom (semantic
 //! zoom: slugs at ≥ 140 %, no units at ≤ 60 %).
+//!
+//! [`MapStyle::Tabletop`] draws the same layout as a 2.5D board instead ([`tabletop`]).
+
+mod tabletop;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -30,7 +36,8 @@ use crate::components::{
     CoordinatorAvatar, CoordinatorNode, Gates, WorkerUnit, agent_color, bar, color, identity,
     mono_chip, pill, tip,
 };
-use crate::state::{IsoGridCanvas, PlateSprites};
+use crate::iso::{IsoGridCanvas, PlateSprites};
+use crate::settings::{MapStyle, OrchestratorSettings};
 
 pub const MIN_ZOOM: f32 = 0.4;
 
@@ -134,6 +141,10 @@ pub struct MapState {
     size: Rc<Cell<(f32, f32)>>,
     drag: Option<(Point<Pixels>, (f32, f32))>,
     sprites: Option<Rc<PlateSprites>>,
+    /// Drawn as the tabletop (set from the settings at each render).
+    tabletop: bool,
+    /// The tabletop's piece pictures, by role and color or by file.
+    pieces: HashMap<String, Arc<Image>>,
 }
 
 impl Default for MapState {
@@ -146,6 +157,8 @@ impl Default for MapState {
             size: Rc::new(Cell::new((960.0, 600.0))),
             drag: None,
             sprites: None,
+            tabletop: false,
+            pieces: HashMap::new(),
         }
     }
 }
@@ -168,6 +181,9 @@ impl Camera {
 
 impl MapState {
     fn fit(&self, l: &MapLayout) -> f32 {
+        if self.tabletop {
+            return tabletop::fit(l, self.size.get());
+        }
         let (w, h) = self.size.get();
         let (min, max) = l.bounds();
         let fit = ((w - 80.0) / (max.x - min.x)).min((h - 80.0) / (max.y - min.y));
@@ -228,6 +244,87 @@ impl CommandCenter {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        self.map.tabletop = OrchestratorSettings::get(cx).map_style == MapStyle::Tabletop;
+        let l = self.map.layout(s);
+        let layers = if self.map.tabletop {
+            self.tabletop_layers(s, &l, now, gates, theme, cx)
+        } else {
+            self.flat_layers(s, &l, now, gates, theme, cx)
+        };
+        let tabletop = self.map.tabletop;
+        let cam = self.map.camera(&l);
+        let dragging = self.map.drag.is_some();
+        div()
+            .id("map")
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .size_full()
+            .overflow_hidden()
+            .bg(theme.background)
+            .when(dragging, |el| el.cursor_grabbing())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                    this.map.drag = Some((ev.position, this.map.pan));
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let Some((start, pan)) = this.map.drag else {
+                    return;
+                };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.map.drag = None;
+                    return;
+                }
+                let d = ev.position - start;
+                this.map.pan = (pan.0 + f32::from(d.x), pan.1 + f32::from(d.y));
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, cx| {
+                    this.map.drag = None;
+                    cx.notify();
+                }),
+            )
+            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                let d = ev.delta.pixel_delta(px(16.));
+                if ev.modifiers.platform {
+                    let Some(store) = Self::store(cx) else { return };
+                    this.map.step_zoom(&store.read(), -f32::from(d.y) / 200.0);
+                } else {
+                    this.map.pan.0 += f32::from(d.x);
+                    this.map.pan.1 += f32::from(d.y);
+                }
+                cx.notify();
+            }))
+            .children(layers)
+            .child(legend(theme))
+            // The minimap follows the flat camera; the tabletop fits on screen.
+            .when(!tabletop, |el| {
+                el.child(minimap(&l, cam, self.map.size.get(), theme))
+            })
+            .when_some(
+                self.map
+                    .selected
+                    .as_deref()
+                    .and_then(|id| s.coordinator(id)),
+                |el, c| el.child(self.detail_card(s, c, gates, theme, cx)),
+            )
+    }
+
+    /// The flat map's layers, back to front.
+    fn flat_layers(
+        &mut self,
+        s: &Snapshot,
+        l: &MapLayout,
+        now: UnixSecs,
+        gates: Gates,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let full_iso = gates.levels && theme.is_dark();
         let sprites = if full_iso {
             Some(
@@ -239,8 +336,7 @@ impl CommandCenter {
         } else {
             None
         };
-        let l = self.map.layout(s);
-        let cam = self.map.camera(&l);
+        let cam = self.map.camera(l);
         let zoom = cam.zoom;
         let size = self.map.size.clone();
 
@@ -447,9 +543,16 @@ impl CommandCenter {
                             .flex()
                             .items_center()
                             .justify_center()
+                            .overflow_hidden()
                             .text_size(px(22.))
                             .text_color(theme.foreground)
-                            .child("✦"),
+                            .child(match crate::logo(cx) {
+                                Some(logo) => img(logo)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element(),
+                                None => "✦".into_any_element(),
+                            }),
                     )
                     .child(
                         div()
@@ -484,72 +587,20 @@ impl CommandCenter {
                 "dispatcher · idle"
             }));
 
-        let dragging = self.map.drag.is_some();
-        div()
-            .id("map")
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .size_full()
-            .overflow_hidden()
-            .bg(theme.background)
-            .when(dragging, |el| el.cursor_grabbing())
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
-                    this.map.drag = Some((ev.position, this.map.pan));
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                let Some((start, pan)) = this.map.drag else {
-                    return;
-                };
-                if ev.pressed_button != Some(MouseButton::Left) {
-                    this.map.drag = None;
-                    return;
-                }
-                let d = ev.position - start;
-                this.map.pan = (pan.0 + f32::from(d.x), pan.1 + f32::from(d.y));
-                cx.notify();
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, cx| {
-                    this.map.drag = None;
-                    cx.notify();
-                }),
-            )
-            .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
-                let d = ev.delta.pixel_delta(px(16.));
-                if ev.modifiers.platform {
-                    let Some(store) = Self::store(cx) else { return };
-                    this.map.step_zoom(&store.read(), -f32::from(d.y) / 200.0);
-                } else {
-                    this.map.pan.0 += f32::from(d.x);
-                    this.map.pan.1 += f32::from(d.y);
-                }
-                cx.notify();
-            }))
-            .child(IsoGridCanvas {
+        let mut layers = vec![
+            IsoGridCanvas {
                 cam_x: cam.origin.0,
                 cam_y: cam.origin.1,
                 cam_scale: zoom,
-            })
-            .children(plates)
-            .child(paint)
-            .child(orchestrator)
-            .child(dispatcher)
-            .children(nodes)
-            .child(legend(theme))
-            .child(minimap(&l, cam, self.map.size.get(), theme))
-            .when_some(
-                self.map
-                    .selected
-                    .as_deref()
-                    .and_then(|id| s.coordinator(id)),
-                |el, c| el.child(self.detail_card(s, c, gates, theme, cx)),
-            )
+            }
+            .into_any_element(),
+        ];
+        layers.extend(plates.map(IntoElement::into_any_element));
+        layers.push(paint);
+        layers.push(orchestrator.into_any_element());
+        layers.push(dispatcher.into_any_element());
+        layers.extend(nodes.map(IntoElement::into_any_element));
+        layers
     }
 
     /// The node's detail card (bottom right, 300 px).
@@ -571,6 +622,7 @@ impl CommandCenter {
         let stats = derive::stats(s, c);
         let id = c.id.clone();
         let ask_id = c.id.clone();
+        let edit_id = c.id.clone();
         let accent = identity(&c.id, theme);
         div()
             .absolute()
@@ -727,10 +779,22 @@ impl CommandCenter {
                             );
                         v_flex().gap(px(2.)).child(row).children(report)
                     })))
+                    .when(c.guards.any(), |el| el.child(guard_pills(&c.guards, theme)))
                     .when(gates.stats, |el| el.child(stat_bars(stats, theme)))
                     .child(
                         h_flex()
                             .gap_1()
+                            .flex_wrap()
+                            .child(
+                                Button::new("detail-guards")
+                                    .xsmall()
+                                    .outline()
+                                    .label("Boundaries")
+                                    .tooltip("Change its folders, guards and brief")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.edit_coordinator(&edit_id, window, cx)
+                                    })),
+                            )
                             .child(
                                 Button::new("detail-open")
                                     .xsmall()
@@ -762,6 +826,36 @@ impl CommandCenter {
                     ),
             )
     }
+}
+
+/// A coordinator's guards, as pills: what it never changes, what it skips, its caps.
+pub(super) fn guard_pills(g: &orchestrator_core::model::Guards, theme: &Theme) -> Div {
+    let mut pills = Vec::new();
+    if !g.protected.is_empty() {
+        pills.push((format!("never · {}", g.protected.join(", ")), Token::Bad));
+    }
+    if !g.exclude.is_empty() {
+        pills.push((format!("skips · {}", g.exclude.join(", ")), Token::Warn));
+    }
+    if let Some(cap) = g.autonomy_cap {
+        pills.push((format!("cap · {}", cap.label()), Token::MutedForeground));
+    }
+    if let Some(usd) = g.budget_usd {
+        pills.push((format!("≤ ${usd}"), Token::MutedForeground));
+    }
+    if let Some(n) = g.max_workers {
+        pills.push((
+            format!("≤ {n} worker{}", if n == 1 { "" } else { "s" }),
+            Token::MutedForeground,
+        ));
+    }
+    if g.ask_before_merge {
+        pills.push(("asks before merge".to_string(), Token::MutedForeground));
+    }
+    h_flex()
+        .gap_1()
+        .flex_wrap()
+        .children(pills.into_iter().map(|(t, tone)| pill(t, tone, theme)))
 }
 
 /// Health, Stamina and Fuel (Full only).

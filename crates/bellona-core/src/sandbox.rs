@@ -9,26 +9,57 @@ use crate::state::{SandboxDenialRecord, StateStore};
 /// Deterministic domain glob boundary gate.
 /// Validates changed file paths (from local worktrees or CodeRabbit Cloud patches)
 /// against a Coordinator's `domain_glob_scope` plus any active `fs:lease:<path>` grants.
+/// A domain glob that starts with `!` takes paths out of the scope (a coordinator's
+/// exclusions and protected paths); a lease still lets one in.
 pub struct GlobGate {
     allowed: GlobSet,
+    excluded: GlobSet,
+    leased: GlobSet,
+    /// Only exclusions were given: everything else is in scope.
+    open: bool,
 }
 
 impl GlobGate {
     pub fn new(domain_globs: &[&str], active_leases: &[&str]) -> Result<Self> {
-        let mut builder = GlobSetBuilder::new();
-        for g in domain_globs.iter().chain(active_leases.iter()) {
-            builder.add(Glob::new(g)?);
+        let (mut allowed, mut excluded, mut leased) = (
+            GlobSetBuilder::new(),
+            GlobSetBuilder::new(),
+            GlobSetBuilder::new(),
+        );
+        let mut open = true;
+        for g in domain_globs {
+            match g.strip_prefix('!') {
+                Some(rest) => {
+                    excluded.add(Glob::new(rest.trim())?);
+                }
+                None => {
+                    open = false;
+                    allowed.add(Glob::new(g)?);
+                }
+            }
+        }
+        for g in active_leases {
+            leased.add(Glob::new(g)?);
         }
         Ok(Self {
-            allowed: builder.build()?,
+            allowed: allowed.build()?,
+            excluded: excluded.build()?,
+            leased: leased.build()?,
+            open,
         })
+    }
+
+    /// Whether the gate lets `path` through.
+    pub fn allows(&self, path: &str) -> bool {
+        self.leased.is_match(path)
+            || ((self.open || self.allowed.is_match(path)) && !self.excluded.is_match(path))
     }
 
     /// Returns any file paths that violate the Coordinator's domain boundary.
     pub fn check_paths<'a>(&self, changed_paths: &'a [String]) -> Vec<&'a str> {
         changed_paths
             .iter()
-            .filter(|p| !self.allowed.is_match(p.as_str()))
+            .filter(|p| !self.allows(p))
             .map(String::as_str)
             .collect()
     }
@@ -127,6 +158,28 @@ mod tests {
             gate_with_lease.check_paths(&files),
             vec!["crates/bellona-ui/src/main.rs"]
         );
+    }
+
+    #[test]
+    fn a_bang_glob_takes_paths_out_of_the_scope_unless_leased() {
+        let gate = GlobGate::new(
+            &["services/payments/**", "!services/payments/migrations/**"],
+            &[],
+        )
+        .unwrap();
+        assert!(gate.allows("services/payments/src/charge.rs"));
+        assert!(!gate.allows("services/payments/migrations/001.sql"));
+        assert!(!gate.allows("web/app.ts"));
+        let leased = GlobGate::new(
+            &["services/payments/**", "!services/payments/migrations/**"],
+            &["services/payments/migrations/002.sql"],
+        )
+        .unwrap();
+        assert!(leased.allows("services/payments/migrations/002.sql"));
+        // Only exclusions: everything else is in scope.
+        let open = GlobGate::new(&["!secrets/**"], &[]).unwrap();
+        assert!(open.allows("src/main.rs"));
+        assert!(!open.allows("secrets/key.pem"));
     }
 
     #[test]

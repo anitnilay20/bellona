@@ -41,18 +41,19 @@ impl Default for NavRail {
 impl NavRail {
     pub fn new() -> Self {
         Self {
+            // Home first.
             items: vec![
-                RailItem {
-                    id: "rail-chat".into(),
-                    icon: RailIcon::Custom(BellonaIcon::Chat),
-                    tooltip: "Chat & Threads".into(),
-                    route: Route::Chats,
-                },
                 RailItem {
                     id: "rail-orchestrator".into(),
                     icon: RailIcon::Kit(IconName::Bot),
                     tooltip: "Home · Command Center".into(),
                     route: Route::Orchestrator,
+                },
+                RailItem {
+                    id: "rail-chat".into(),
+                    icon: RailIcon::Custom(BellonaIcon::Chat),
+                    tooltip: "Chat & Threads".into(),
+                    route: Route::Chats,
                 },
                 RailItem {
                     id: "rail-editor".into(),

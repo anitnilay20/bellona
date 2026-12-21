@@ -111,6 +111,8 @@ pub struct PermissionGate {
     pub domain: String,
     /// The worker's domain globs: writes inside them are in scope.
     pub globs: Vec<String>,
+    /// Globs it may never write, whatever the mode: refused without asking.
+    pub protected: Vec<String>,
     pub mode: ApprovalMode,
     pub worktree: PathBuf,
     /// How often to look for an answer while one is pending.
@@ -132,16 +134,41 @@ impl PermissionGate {
             task_id: task_id.into(),
             domain: domain.into(),
             globs,
+            protected: Vec::new(),
             mode,
             worktree: worktree.into(),
             poll: Duration::from_millis(500),
         })
     }
 
+    /// Whether `path` (relative to the worktree) is one it may never write.
+    pub fn is_protected(&self, path: &str) -> bool {
+        let globs: Vec<&str> = self.protected.iter().map(String::as_str).collect();
+        !globs.is_empty()
+            && crate::sandbox::GlobGate::new(&globs, &[]).is_ok_and(|g| g.allows(path))
+    }
+
     /// Allowed by the mode, refused by it, or what the user answered in the Inbox. Blocks
     /// while the answer is pending; call it off the async runtime.
     pub fn decide(&self, tool: &str, input: &Value) -> Decision {
+        self.decide_with(tool, input, |_, _| {})
+    }
+
+    /// [`decide`](Self::decide), calling `on_wait` with what it asks (`shell`, the command)
+    /// when the answer has to come from the user in the Inbox.
+    pub fn decide_with(
+        &self,
+        tool: &str,
+        input: &Value,
+        on_wait: impl FnOnce(&str, &str),
+    ) -> Decision {
         let (kind, target) = classify(tool, input, &self.worktree);
+        if kind == "write" && self.is_protected(&target) {
+            return Decision::Deny(format!(
+                "`{target}` is protected in this project: workers never change it. Leave it as \
+                 it is, and say in your summary what should change there and why."
+            ));
+        }
         let policy = RoleApprovalPolicy {
             project_mode: self.mode,
             ..Default::default()
@@ -165,19 +192,25 @@ impl PermissionGate {
         let _ = self
             .store
             .update_worker_status(&self.task_id, "waiting_approval", false);
-        loop {
+        on_wait(kind, &target);
+        let decision = loop {
             match self.store.tool_approval_status(&rec.approval_id) {
                 Ok(Some(s)) if s == "pending" => std::thread::sleep(self.poll),
-                Ok(Some(s)) if s.starts_with("allow") => return Decision::Allow,
+                Ok(Some(s)) if s.starts_with("allow") => break Decision::Allow,
                 Ok(_) => {
-                    return Decision::Deny(format!(
+                    break Decision::Deny(format!(
                         "The user declined {kind} `{target}` in Bellona. Don't retry it; find \
                          another way or say what you need."
                     ));
                 }
-                Err(e) => return Decision::Deny(format!("Bellona couldn't check: {e}")),
+                Err(e) => break Decision::Deny(format!("Bellona couldn't check: {e}")),
             }
-        }
+        };
+        // Answered either way: the worker goes on.
+        let _ = self
+            .store
+            .update_worker_status(&self.task_id, "running", false);
+        decision
     }
 }
 
@@ -295,6 +328,8 @@ mod tests {
         app.resolve_tool_approval(&pending.approval_id, "allow_once", false)
             .unwrap();
         assert_eq!(asking.join().unwrap(), Decision::Allow);
+        // Answered: back to running.
+        assert_eq!(app.list_workers().unwrap().pop().unwrap().status, "running");
 
         let asking = {
             let g = g.clone();
@@ -327,6 +362,44 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn protected_paths_are_refused_even_on_full_access() {
+        let dir = temp();
+        let mut full = gate(&dir, ApprovalMode::FullAccess);
+        full.protected = vec!["api/migrations/**".into()];
+        let migration = json!({"file_path": "/wt/t1/api/migrations/001.sql"});
+        assert!(matches!(
+            full.decide("Write", &migration),
+            Decision::Deny(why) if why.contains("protected")
+        ));
+        // Reading it, or writing elsewhere, is as the mode says.
+        assert_eq!(full.decide("Read", &migration), Decision::Allow);
+        assert_eq!(
+            full.decide("Edit", &json!({"file_path": "/wt/t1/api/a.rs"})),
+            Decision::Allow
+        );
+        // An excluded folder is out of scope: scoped auto-approve asks instead.
+        let mut scoped = gate(&dir, ApprovalMode::ScopedAutoApprove);
+        scoped.globs = vec!["api/**".into(), "!api/vendor/**".into()];
+        assert!(matches!(
+            evaluate_tool_policy(
+                &scoped.store,
+                &RoleApprovalPolicy {
+                    project_mode: ApprovalMode::ScopedAutoApprove,
+                    ..Default::default()
+                },
+                "worker",
+                "t1",
+                "api",
+                &scoped.globs,
+                "write",
+                "api/vendor/lib.rs",
+            ),
+            Ok(ToolCheckOutcome::PendingPrompt(_))
+        ));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

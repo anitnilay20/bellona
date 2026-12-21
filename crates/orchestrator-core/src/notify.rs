@@ -139,7 +139,13 @@ impl Notices {
             .first()
             .or(self.reminders.first())
             .and_then(need)
-            .map(|n| format!("{}: {}", n.asker.coordinator, n.question))
+            .map(|n| {
+                format!(
+                    "{}: {}",
+                    n.asker.coordinator,
+                    crate::text::question_title(&n.question)
+                )
+            })
             .or_else(|| {
                 self.failed
                     .first()
@@ -178,7 +184,7 @@ impl Notices {
                 String::new()
             };
             return Some(Toast {
-                text: format!("{lead}: {}{tail}", n.question),
+                text: format!("{lead}: {}{tail}", crate::text::question_title(&n.question)),
                 action: ToastAction::Need(id.clone()),
             });
         }

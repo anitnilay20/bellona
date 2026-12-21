@@ -125,6 +125,24 @@ pub struct StateStore {
     conn: Mutex<Connection>,
 }
 
+/// Switches the file to WAL. That takes an exclusive lock, and when another process is
+/// opening the same new file SQLite says "busy" at once instead of waiting out the busy
+/// timeout, so retry for as long as that timeout would have waited.
+fn use_wal(conn: &Connection) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let give_up = Instant::now() + Duration::from_secs(5);
+    loop {
+        match conn.pragma_update(None, "journal_mode", "WAL") {
+            Err(rusqlite::Error::SqliteFailure(e, _))
+                if e.code == rusqlite::ErrorCode::DatabaseBusy && Instant::now() < give_up =>
+            {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            done => return Ok(done?),
+        }
+    }
+}
+
 impl StateStore {
     pub fn open(db_path: impl AsRef<Path>) -> Result<Self> {
         if let Some(parent) = db_path.as_ref().parent()
@@ -142,10 +160,10 @@ impl StateStore {
     }
 
     fn init_conn(conn: Connection) -> Result<Self> {
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        conn.pragma_update(None, "synchronous", "NORMAL")?;
         // Workers' permission servers write to the same database from their own processes.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        use_wal(&conn)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
 
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS epics (
@@ -333,6 +351,27 @@ impl StateStore {
             "ALTER TABLE token_ledger ADD COLUMN domain TEXT NOT NULL DEFAULT ''",
             [],
         );
+        // The whole task a worker was given (its title is cut short).
+        let _ = conn.execute(
+            "ALTER TABLE workers ADD COLUMN prompt TEXT NOT NULL DEFAULT ''",
+            [],
+        );
+        // Finished runs were once left "waiting_approval"; they're "completed" now.
+        let _ = conn.execute(
+            "UPDATE workers SET status = 'completed'
+             WHERE status = 'waiting_approval'
+               AND task_id NOT IN (SELECT task_id FROM worker_owners)
+               AND (SELECT kind FROM worker_timeline t WHERE t.task_id = workers.task_id
+                    ORDER BY t.id DESC LIMIT 1) = 'completed'",
+            [],
+        );
+        // Any other one left waiting with no run behind it died while it waited.
+        let _ = conn.execute(
+            "UPDATE workers SET status = 'failed'
+             WHERE status = 'waiting_approval'
+               AND task_id NOT IN (SELECT task_id FROM worker_owners)",
+            [],
+        );
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -374,6 +413,30 @@ impl StateStore {
             params![coordinator_id, epic_id, name, glob_scope],
         )?;
         Ok(())
+    }
+
+    /// Keeps the whole task `task_id` was given.
+    pub fn set_worker_prompt(&self, task_id: &str, prompt: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE workers SET prompt = ?2 WHERE task_id = ?1",
+            params![task_id, prompt],
+        )?;
+        Ok(())
+    }
+
+    /// The whole task `task_id` was given; `None` for workers from before it was kept.
+    pub fn worker_prompt(&self, task_id: &str) -> Result<Option<String>> {
+        let prompt: Option<String> = self
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT prompt FROM workers WHERE task_id = ?1",
+                params![task_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(prompt.filter(|p| !p.is_empty()))
     }
 
     pub fn upsert_worker(&self, w: &WorkerRecord) -> Result<()> {
@@ -1386,6 +1449,45 @@ impl StateStore {
 mod tests {
 
     #[test]
+    fn processes_opening_a_new_database_at_once_all_get_in() {
+        // The app and its workers' permission servers open the same file; on a first run
+        // they can race to create it. None may fail with "database is locked".
+        for _ in 0..20 {
+            let dir = tempfile::tempdir().unwrap();
+            let db = dir.path().join("bellona.db");
+            let start = std::sync::Arc::new(std::sync::Barrier::new(8));
+            let opens: Vec<_> = (0..8)
+                .map(|_| {
+                    let (db, start) = (db.clone(), start.clone());
+                    std::thread::spawn(move || {
+                        start.wait();
+                        StateStore::open(&db).map(|_| ())
+                    })
+                })
+                .collect();
+            for open in opens {
+                open.join().unwrap().unwrap();
+            }
+            // The column migrations ignore their errors, so check none lost the race.
+            let store = StateStore::open(&db).unwrap();
+            assert_eq!(store.worker_prompt("none").unwrap(), None);
+            let cols: Vec<String> = {
+                let conn = store.conn.lock().unwrap();
+                let mut q = conn
+                    .prepare("SELECT name FROM pragma_table_info('token_ledger')")
+                    .unwrap();
+                q.query_map([], |r| r.get(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect()
+            };
+            for col in ["cached_tokens", "provider", "domain"] {
+                assert!(cols.iter().any(|c| c == col), "token_ledger lacks {col}");
+            }
+        }
+    }
+
+    #[test]
     fn a_workers_messages_are_handed_over_once_in_order() {
         let store = StateStore::open_in_memory().unwrap();
         store.queue_worker_message("t1", "Use port 8080").unwrap();
@@ -1402,6 +1504,92 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn workers_left_waiting_by_older_builds_are_settled_on_open() {
+        let dir = std::env::temp_dir().join(format!("bellona-settle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("bellona.db");
+        {
+            let store = StateStore::open(&path).unwrap();
+            for (task, last) in [
+                ("done", "completed"),
+                ("died", "started"),
+                ("asking", "started"),
+            ] {
+                store
+                    .upsert_worker(&WorkerRecord {
+                        task_id: task.into(),
+                        epic_id: "e".into(),
+                        coordinator_id: "verify".into(),
+                        code: task.into(),
+                        title: task.into(),
+                        backend: "Claude Code".into(),
+                        model: "default".into(),
+                        worktree_path: "/tmp/x".into(),
+                        status: "waiting_approval".into(),
+                        is_conflict: false,
+                        additions: 0,
+                        deletions: 0,
+                    })
+                    .unwrap();
+                store
+                    .append_worker_timeline(&WorkerTimelineRecord {
+                        task_id: task.into(),
+                        domain: "verify".into(),
+                        backend: "worker".into(),
+                        kind: last.into(),
+                        message: String::new(),
+                    })
+                    .unwrap();
+            }
+            // Still running somewhere, waiting on an ask.
+            store.set_worker_owner("asking", 1, "bellona-ui").unwrap();
+        }
+        let store = StateStore::open(&path).unwrap();
+        let status = |task: &str| {
+            store
+                .list_workers()
+                .unwrap()
+                .into_iter()
+                .find(|w| w.task_id == task)
+                .unwrap()
+                .status
+        };
+        assert_eq!(status("done"), "completed");
+        assert_eq!(status("died"), "failed");
+        assert_eq!(status("asking"), "waiting_approval");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_worker_keeps_its_whole_task_through_status_changes() {
+        let store = StateStore::open_in_memory().unwrap();
+        let worker = |status: &str| WorkerRecord {
+            task_id: "w-1".into(),
+            epic_id: "e".into(),
+            coordinator_id: "verify".into(),
+            code: "worker-w1".into(),
+            title: "Add a check that exits 0 when the fi".into(),
+            backend: "Claude Code".into(),
+            model: "default".into(),
+            worktree_path: "/tmp/w-1".into(),
+            status: status.into(),
+            is_conflict: false,
+            additions: 0,
+            deletions: 0,
+        };
+        store.upsert_worker(&worker("running")).unwrap();
+        assert_eq!(store.worker_prompt("w-1").unwrap(), None);
+        let task = "Add a check that exits 0 when the first line of README.md is \"# demo\".";
+        store.set_worker_prompt("w-1", task).unwrap();
+        store.upsert_worker(&worker("completed")).unwrap();
+        store.update_worker_status("w-1", "failed", false).unwrap();
+        assert_eq!(store.worker_prompt("w-1").unwrap().as_deref(), Some(task));
+        assert_eq!(store.worker_prompt("gone").unwrap(), None);
+    }
 
     #[test]
     fn sqlite_wal_epic_worker_and_ledger_roundtrip() {

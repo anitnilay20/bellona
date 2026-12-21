@@ -21,6 +21,12 @@ impl IconNamed for BellonaIcon {
     }
 }
 
+/// Bellona's icon (the app icon, also its mark inside the app), as an image asset path.
+pub const APP_ICON: &str = "images/bellona-icon.png";
+
+/// The app icon's PNG bytes (for the Dock icon).
+pub const APP_ICON_PNG: &[u8] = include_bytes!("../assets/bellona-icon.png");
+
 /// Bundled Bellona custom SVG assets with fallback to `gpui_kit::assets::AllAssets`.
 pub struct BellonaAssets;
 
@@ -33,13 +39,14 @@ impl AssetSource for BellonaAssets {
             "icons/terminal.svg" => Ok(Some(Cow::Borrowed(include_bytes!(
                 "../assets/icons/terminal.svg"
             )))),
+            APP_ICON => Ok(Some(Cow::Borrowed(APP_ICON_PNG))),
             _ => AllAssets.load(path),
         }
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut items = AllAssets.list(path)?;
-        for extra in ["icons/chat.svg", "icons/terminal.svg"] {
+        for extra in ["icons/chat.svg", "icons/terminal.svg", APP_ICON] {
             if extra.starts_with(path) {
                 items.push(extra.into());
             }

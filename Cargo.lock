@@ -975,6 +975,7 @@ dependencies = [
  "ide-core",
  "keyring",
  "nix 0.32.0",
+ "orchestrator-core",
  "reqwest",
  "rusqlite",
  "serde",
@@ -6590,8 +6591,6 @@ name = "orchestrator-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bellona-components",
- "bellona-core",
  "gpui-kit",
  "image",
  "objc2-app-kit 0.3.2",

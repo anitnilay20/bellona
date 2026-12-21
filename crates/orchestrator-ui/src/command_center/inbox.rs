@@ -312,7 +312,7 @@ impl CommandCenter {
                     .min_w_0()
                     .truncate()
                     .text_color(theme.muted_foreground)
-                    .child(need.question.clone()),
+                    .child(orchestrator_core::text::question_title(&need.question)),
             )
             .child(div().flex_none().text_xs().child(screens::receipt(need)))
             .child(

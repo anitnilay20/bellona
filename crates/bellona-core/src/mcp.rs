@@ -37,6 +37,7 @@ pub struct McpServer {
     browser_dispatch: Option<browser_core::agent::Dispatch>,
     terminal_dispatch: Option<terminal_core::agent::Dispatch>,
     ide_dispatch: Option<ide_core::agent::Dispatch>,
+    orchestrator_dispatch: Option<orchestrator_core::agent::Dispatch>,
     instructions: Option<String>,
     for_workers: bool,
 }
@@ -120,6 +121,7 @@ impl McpServer {
             browser_dispatch: None,
             terminal_dispatch: None,
             ide_dispatch: None,
+            orchestrator_dispatch: None,
             instructions: None,
             for_workers: false,
         }
@@ -157,6 +159,16 @@ impl McpServer {
     /// applies its own permission setting: edits can wait for the user to allow them.
     pub fn with_ide_dispatch(mut self, dispatch: ide_core::agent::Dispatch) -> Self {
         self.ide_dispatch = Some(dispatch);
+        self
+    }
+
+    /// The Command Center's tools: `list_needs`, `quest_status`, `coordinator_brief` (read
+    /// only) and `create_coordinator`. Never on the workers' server.
+    pub fn with_orchestrator_dispatch(
+        mut self,
+        dispatch: orchestrator_core::agent::Dispatch,
+    ) -> Self {
+        self.orchestrator_dispatch = Some(dispatch);
         self
     }
 
@@ -319,6 +331,9 @@ impl McpServer {
                 tools.extend(listed(browser_core::agent::tools::list()));
                 tools.extend(listed(ide_core::agent::tools::list()));
                 tools.extend(listed(terminal_core::agent::tools::list()));
+                if self.orchestrator_dispatch.is_some() {
+                    tools.extend(listed(orchestrator_core::agent::tools::list()));
+                }
                 // `wait_for` is both the browser's and the terminal's: list it once (a call
                 // with a `terminal` argument goes to the terminal).
                 let mut seen = std::collections::HashSet::new();
@@ -720,6 +735,25 @@ impl McpServer {
                     format!("Evidence recorded for {task_id} (passed={passed})"),
                 )
             }
+            other if self.orchestrator_dispatch.is_some() && is_orchestrator_tool(other) => {
+                use orchestrator_core::agent::ToolOutput;
+                let out = match (
+                    orchestrator_core::agent::tools::parse(other, &args),
+                    &self.orchestrator_dispatch,
+                ) {
+                    (Err(err), _) => ToolOutput::error(err),
+                    (Ok(_), None) => ToolOutput::error("The Command Center isn't attached."),
+                    (Ok(cmd), Some(dispatch)) => dispatch(cmd).recv().unwrap_or_else(|_| {
+                        ToolOutput::error("The Command Center closed before answering.")
+                    }),
+                };
+                JsonRpcResponse {
+                    jsonrpc: "2.0",
+                    id,
+                    result: Some(out.to_json()),
+                    error: None,
+                }
+            }
             other if is_ide_tool(other) => {
                 use ide_core::agent::ToolOutput;
                 let out = match (
@@ -1001,6 +1035,13 @@ fn is_ide_tool(name: &str) -> bool {
         .any(|t| t["name"] == name)
 }
 
+/// One of the Command Center's tools.
+fn is_orchestrator_tool(name: &str) -> bool {
+    listed(orchestrator_core::agent::tools::list())
+        .iter()
+        .any(|t| t["name"] == name)
+}
+
 /// The tools in a crate's `tools::list()` (`{ "tools": [...] }`).
 fn listed(list: Value) -> Vec<Value> {
     match list {
@@ -1116,6 +1157,51 @@ mod tests {
         // Bad arguments come back as the IDE's own message.
         let out = call(&attached, "read_file", json!({}));
         assert_eq!(out["isError"], true);
+    }
+
+    #[test]
+    fn the_command_centers_tools_create_coordinators_through_the_app() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let listed = |mcp: &McpServer| {
+            let req = JsonRpcRequest {
+                jsonrpc: "2.0".into(),
+                id: Some(json!(1)),
+                method: "tools/list".into(),
+                params: None,
+            };
+            mcp.handle_request(&req).result.unwrap().to_string()
+        };
+        // Not attached: not listed.
+        assert!(!listed(&McpServer::new(engine.clone())).contains("create_coordinator"));
+
+        let dispatch: orchestrator_core::agent::Dispatch = Arc::new(|command| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let text = match command {
+                orchestrator_core::agent::Command::CreateCoordinator(d) => {
+                    format!("created {} for {}", d.title, d.scope.join(", "))
+                }
+                _ => "other".to_string(),
+            };
+            tx.send(orchestrator_core::agent::ToolOutput::text(text))
+                .unwrap();
+            rx
+        });
+        let mcp = McpServer::new(engine).with_orchestrator_dispatch(dispatch);
+        assert!(listed(&mcp).contains("create_coordinator"));
+        let req = JsonRpcRequest {
+            jsonrpc: "2.0".into(),
+            id: Some(json!(2)),
+            method: "tools/call".into(),
+            params: Some(json!({ "name": "create_coordinator", "arguments": {
+                "name": "payments", "folders": ["services/payments/**"],
+            }})),
+        };
+        let out = mcp.handle_request(&req).result.unwrap();
+        assert!(
+            out.to_string()
+                .contains("created payments for services/payments/**"),
+            "{out}"
+        );
     }
 
     #[tokio::test]

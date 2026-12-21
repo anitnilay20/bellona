@@ -33,6 +33,20 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> Div {
         let controls = h_flex().flex_none().gap_1().items_center();
+        if let Screen::Coordinator(id) = screen {
+            let id = id.clone();
+            return controls.child(
+                Button::new("coordinator-guards")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Settings)
+                    .label("Boundaries")
+                    .tooltip("Change its folders, guards and brief")
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.edit_coordinator(&id, window, cx)
+                    })),
+            );
+        }
         let Screen::Quest(id) = screen else {
             return controls;
         };
@@ -356,7 +370,7 @@ impl CommandCenter {
             .min_by_key(|(c, w)| match derive::effective_status(s, c, w) {
                 st if st.is_waiting() => 0,
                 WorkerStatus::Running => 1,
-                WorkerStatus::Completed | WorkerStatus::Terminated => 3,
+                st if st.is_finished() => 3,
                 _ => 2,
             })
             .map(|(c, w)| (c.id.clone(), w.slug.clone()));

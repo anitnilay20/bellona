@@ -36,6 +36,8 @@ pub struct NeedCard {
     kind: NeedKind,
     path: String,
     question: String,
+    /// The whole question when it runs past one line (a multi-line command).
+    detail: Option<String>,
     why: String,
     age: String,
     escalated_via: Option<String>,
@@ -66,7 +68,8 @@ impl NeedCard {
             mode,
             kind: need.kind,
             path: text::asker_path(need),
-            question: need.question.clone(),
+            question: text::question_title(&need.question),
+            detail: text::question_detail(&need.question).map(str::to_string),
             why: text::why_line(s, need),
             age: match mode {
                 NeedCardMode::Compact => age.rail_text(),
@@ -247,8 +250,28 @@ impl RenderOnce for NeedCard {
                 div()
                     .text_size(if full { px(14.) } else { px(12.5) })
                     .font_weight(FontWeight::SEMIBOLD)
+                    .when(!full, |el| el.truncate())
                     .child(self.question.clone()),
             )
+            // The whole command, in a box that scrolls past a few lines.
+            .when_some(self.detail.clone().filter(|_| full), |el, detail| {
+                el.child(
+                    div()
+                        .id(SharedString::from(format!("{id}-detail")))
+                        .max_h(px(132.))
+                        .overflow_y_scroll()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(8.))
+                        .bg(theme.muted.opacity(0.5))
+                        .border_1()
+                        .border_color(theme.border)
+                        .font_family(theme.mono_font_family.clone())
+                        .text_xs()
+                        .whitespace_normal()
+                        .children(detail.lines().map(|l| div().child(l.to_string()))),
+                )
+            })
             .child(
                 div()
                     .text_xs()

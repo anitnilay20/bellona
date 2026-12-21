@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="192" height="192" viewBox="0 0 64 64">
+  <!-- Bellona's built-in coordinator piece: a banner pillar.
+       {{accent}}, {{accent_light}} and {{accent_dark}} are filled in by the app. -->
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f4f4f5"/>
+      <stop offset="1" stop-color="#c8c8cf"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#a7a7b0"/>
+      <stop offset="1" stop-color="#85858f"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#6b6b75"/>
+      <stop offset="1" stop-color="#4a4a53"/>
+    </linearGradient>
+    <linearGradient id="pole" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#e4e4e7"/>
+      <stop offset="1" stop-color="#71717a"/>
+    </linearGradient>
+    <linearGradient id="flag" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="{{accent_light}}"/>
+      <stop offset="1" stop-color="{{accent}}"/>
+    </linearGradient>
+  </defs>
+  <!-- pillar -->
+  <path d="M20 40 L32 46 L32 61 L20 55 Z" fill="url(#left)"/>
+  <path d="M32 46 L44 40 L44 55 L32 61 Z" fill="url(#right)"/>
+  <path d="M20 47 L32 53 L32 56 L20 50 Z" fill="{{accent}}"/>
+  <path d="M32 53 L44 47 L44 50 L32 56 Z" fill="{{accent_dark}}"/>
+  <path d="M20 40 L32 34 L44 40 L32 46 Z" fill="url(#top)"/>
+  <path d="M20 40 L32 46 L44 40" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.6"/>
+  <ellipse cx="33" cy="40.5" rx="3" ry="1.4" fill="#000000" fill-opacity="0.25"/>
+  <!-- pole and finial -->
+  <rect x="31.2" y="8" width="1.8" height="32.5" rx="0.6" fill="url(#pole)"/>
+  <circle cx="32.1" cy="7" r="2.1" fill="#f4f4f5"/>
+  <circle cx="32.8" cy="7.6" r="1.2" fill="#a1a1aa"/>
+  <!-- swallowtail banner -->
+  <path d="M33 10 L51 12.5 L46 18 L51 23.5 L33 22 Z" fill="url(#flag)"/>
+  <path d="M33 16.5 L48.5 18 L51 23.5 L33 22 Z" fill="{{accent_dark}}" fill-opacity="0.55"/>
+  <path d="M33 10 L51 12.5" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.6"/>
+  <path d="M33 13.5 L38 14 M33 17 L36 17.2" stroke="#ffffff" stroke-opacity="0.35" stroke-width="0.8" stroke-linecap="round"/>
+</svg>

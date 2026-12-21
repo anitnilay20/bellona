@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::coordinators::CoordinatorDraft;
 use crate::model::*;
 
 /// What the user can ask the runtime to do. Every call returns once the request is accepted;
@@ -46,6 +47,12 @@ pub trait Runtime: Send + Sync {
     fn worker_history(&self, coordinator: &str, worker: &str, limit: usize) -> Vec<WorkerLine> {
         let _ = (coordinator, worker, limit);
         Vec::new()
+    }
+    /// Creates a coordinator, or changes the one `draft.id` names, with its scope and
+    /// guards. Returns its id. It shows up through [`Event::CoordinatorUpdated`].
+    fn save_coordinator(&self, draft: CoordinatorDraft) -> anyhow::Result<CoordinatorId> {
+        let _ = draft;
+        anyhow::bail!("This runtime can't create coordinators yet.")
     }
     /// Replaces a project's policy (approval, budgets, limits, accounts).
     fn set_policy(&self, policy: ProjectPolicy) -> anyhow::Result<()> {

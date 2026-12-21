@@ -81,13 +81,18 @@ pub fn kind_tone(kind: NeedKind) -> Token {
     }
 }
 
-/// Coordinators with an unmerged PR whose CI is failing.
+/// Coordinators with an unmerged PR whose CI is failing, or a worker whose run failed.
 pub fn failing_coordinators(s: &Snapshot) -> BTreeSet<&str> {
     s.quests
         .iter()
         .flat_map(|q| &q.prs)
         .filter(|p| p.ci == CiState::Failing && !p.merged)
         .map(|p| p.coordinator.as_str())
+        .chain(
+            s.workers()
+                .filter(|(_, w)| w.status == WorkerStatus::Failed)
+                .map(|(c, _)| c.id.as_str()),
+        )
         .collect()
 }
 
@@ -98,7 +103,7 @@ pub struct Health<'a> {
     pub working: usize,
     /// Open waiting items.
     pub needs: usize,
-    /// Distinct coordinators with failing CI.
+    /// Distinct coordinators with failing CI or a failed worker.
     pub failing: usize,
     pub spend_usd: f64,
     pub limit: Option<LimitChip<'a>>,
@@ -296,6 +301,7 @@ pub fn unit_style(status: WorkerStatus) -> UnitStyle {
         | WorkerStatus::PausedBudget => (Token::Popover, Some(Token::Warn)),
         WorkerStatus::PausedByUser => (Token::Popover, Some(Token::SidebarForeground)),
         WorkerStatus::Terminated => (Token::Popover, None),
+        WorkerStatus::Failed => (Token::Popover, Some(Token::Bad)),
     };
     UnitStyle { fill, ring }
 }
@@ -567,10 +573,7 @@ pub fn active_quests<'a>(s: &'a Snapshot, c: &Coordinator) -> Vec<&'a Quest> {
 /// Has work in hand: an active quest, or a worker that hasn't finished. "Show inactive"
 /// off hides the rest from the map.
 pub fn is_active(s: &Snapshot, c: &Coordinator) -> bool {
-    !active_quests(s, c).is_empty()
-        || c.workers
-            .iter()
-            .any(|w| !matches!(w.status, WorkerStatus::Completed | WorkerStatus::Terminated))
+    !active_quests(s, c).is_empty() || c.workers.iter().any(|w| !w.status.is_finished())
 }
 
 /// Health, Stamina and Fuel (§8), each 0–100.
@@ -599,7 +602,7 @@ pub fn stats(s: &Snapshot, c: &Coordinator) -> Stats {
     let stamina = 100
         - c.workers
             .iter()
-            .filter(|w| !matches!(w.status, WorkerStatus::Completed | WorkerStatus::Terminated))
+            .filter(|w| !w.status.is_finished())
             .map(|w| w.ctx_pct.min(100))
             .max()
             .unwrap_or(0);
@@ -649,5 +652,22 @@ mod roster_tests {
         );
         assert!(!active_quests(&s, auth).is_empty());
         assert!(is_active(&s, auth));
+    }
+    #[test]
+    fn a_failed_worker_counts_as_failing_and_finished() {
+        let mut s = snapshot(Scenario::Normal);
+        let before = failing_coordinators(&s).len();
+        let c = s
+            .coordinators
+            .iter_mut()
+            .find(|c| !c.workers.is_empty() && c.id != "web")
+            .unwrap();
+        let id = c.id.clone();
+        c.workers[0].status = WorkerStatus::Failed;
+        assert!(WorkerStatus::Failed.is_finished());
+        assert_eq!(WorkerStatus::Failed.label(), "Failed");
+        let failing = failing_coordinators(&s);
+        assert!(failing.contains(id.as_str()));
+        assert_eq!(failing.len(), before + 1);
     }
 }

@@ -15,6 +15,36 @@ use gpui_kit::{
 
 actions!(bellona, [Quit, CloseWindow, ToggleFullscreen]);
 
+/// Bellona's icon and notifications. From an app bundle, notifications go to macOS's
+/// notification center as Bellona's own, so a click brings Bellona forward. Run outside
+/// one (`cargo run`), the Dock shows Bellona's icon and bounces instead of notifying.
+fn notifications(cx: &mut gpui_kit::App) {
+    use chat_ui::chat_core::notify;
+    if cx.app_path().is_err() {
+        notify::set_app_icon(bellona_ui::assets::APP_ICON_PNG);
+        return;
+    }
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<(String, String)>();
+    notify::set_sink(move |title, body| {
+        let _ = tx.unbounded_send((title.to_string(), body.to_string()));
+    });
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while let Some((title, body)) = rx.next().await {
+            cx.update(|cx| {
+                cx.show_system_notification(gpui_kit::SystemNotification {
+                    tag: uuid::Uuid::new_v4().to_string().into(),
+                    title: title.into(),
+                    body: body.into(),
+                    actions: Vec::new(),
+                })
+            });
+        }
+    })
+    .detach();
+    cx.on_system_notification_response(|_, cx| cx.activate(true));
+}
+
 fn main() {
     // `bellona-ui --mcp-bridge <socket>`: what the chat's Claude Code runs to reach the
     // unified MCP server (stdio to the app's socket). Nothing else may write to stdout.
@@ -58,6 +88,7 @@ fn main() {
     application().with_assets(BellonaAssets).run(|cx| {
         init(cx);
         theme::init(cx);
+        notifications(cx);
 
         cx.bind_keys([
             KeyBinding::new("cmd-b", ToggleSidebar, None),
@@ -130,6 +161,7 @@ fn main() {
         chat_ui::init(
             chat_ui::Options::new("Bellona")
                 .data_dir(chat_dir)
+                .logo(bellona_ui::assets::APP_ICON)
                 .menus(false),
             cx,
         );
@@ -148,6 +180,7 @@ fn main() {
         orchestrator_ui::init(
             orchestrator_ui::Options::new("Bellona")
                 .data_dir(orchestrator_dir)
+                .logo(bellona_ui::assets::APP_ICON)
                 .menus(false),
             cx,
         );

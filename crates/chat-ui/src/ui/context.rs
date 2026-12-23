@@ -304,32 +304,79 @@ impl ChatView {
         )
     }
 
+    /// What the banner says when the agent isn't signed in: which agent, and where, since
+    /// a sign-in on this computer doesn't reach another one.
+    fn signed_out_text(&self) -> String {
+        let name = self.agent_name();
+        let program = self.agent_program();
+        match &self.environment {
+            chat_core::Environment::Ssh { host } => format!(
+                "{name} isn't signed in on {host}. Your sign-in on this computer doesn't reach it: run `{program}` on {host} and sign in, then try again."
+            ),
+            _ => format!(
+                "{name} isn't signed in. Run `{program}` in a terminal and sign in, then try again."
+            ),
+        }
+    }
+
     /// A line above the message box when something needs attention.
     pub(crate) fn render_banner(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let (icon, color, text, button): (Lucide, Hsla, String, Option<AnyElement>) = match self.banner.clone() {
+        let (icon, color, text, button): (Lucide, Hsla, String, Option<AnyElement>) = match self
+            .banner
+            .clone()
+        {
             Some(Banner::Stopped(why)) => (
                 Lucide::CircleAlert,
                 theme.danger,
                 why,
-                Some(Button::new("reconnect").small().outline().icon(Lucide::RefreshCw).label("Reconnect").on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))).into_any_element()),
+                Some(
+                    Button::new("reconnect")
+                        .small()
+                        .outline()
+                        .icon(Lucide::RefreshCw)
+                        .label("Reconnect")
+                        .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx)))
+                        .into_any_element(),
+                ),
             ),
             Some(Banner::SignedOut) => (
                 Lucide::KeyRound,
                 theme.warning,
-                "Claude Code isn't signed in. Run `claude` in a terminal and sign in, then try again.".into(),
-                Some(Button::new("signin-retry").small().outline().label("Try again").on_click(cx.listener(|this, _, _, cx| this.reconnect(cx))).into_any_element()),
+                self.signed_out_text(),
+                Some(
+                    Button::new("signin-retry")
+                        .small()
+                        .outline()
+                        .label("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| this.reconnect(cx)))
+                        .into_any_element(),
+                ),
             ),
             None => {
                 let usage = self.context_usage.as_ref()?;
-                if usage.percent < NEARLY_FULL || self.context_banner_dismissed || self.transcript.is_busy() {
+                if usage.percent < NEARLY_FULL
+                    || self.context_banner_dismissed
+                    || self.transcript.is_busy()
+                {
                     return None;
                 }
                 (
                     Lucide::Gauge,
                     theme.warning,
-                    format!("Context is {}% full. Compacting summarizes earlier messages to make room.", usage.percent),
-                    Some(Button::new("banner-compact").small().outline().icon(Lucide::Minimize2).label("Compact now").on_click(cx.listener(|this, _, _, cx| this.compact(cx))).into_any_element()),
+                    format!(
+                        "Context is {}% full. Compacting summarizes earlier messages to make room.",
+                        usage.percent
+                    ),
+                    Some(
+                        Button::new("banner-compact")
+                            .small()
+                            .outline()
+                            .icon(Lucide::Minimize2)
+                            .label("Compact now")
+                            .on_click(cx.listener(|this, _, _, cx| this.compact(cx)))
+                            .into_any_element(),
+                    ),
                 )
             }
         };

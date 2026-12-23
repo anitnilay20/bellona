@@ -183,18 +183,19 @@ impl BrowserWindow {
                 .children(suggestions),
             )
             .when(crate::agent::is_running(cx), |el| {
-                let active = crate::agent::recently_active(self.active_tab().id, cx);
+                let tab = self.active_tab().id;
+                let active = crate::agent::recently_active(tab, cx);
+                let tip: SharedString = match crate::agent::agent_use(tab, cx) {
+                    Some(used) => used.line().into(),
+                    None => "AI agents can control this browser".into(),
+                };
                 el.child(
                     Button::new("agent")
                         .ghost()
                         .small()
                         .icon(gpui_kit::assets::IconName::Bot)
                         .selected(active)
-                        .tooltip(if active {
-                            "An AI agent is using this tab"
-                        } else {
-                            "AI agents can control this browser"
-                        })
+                        .tooltip(tip)
                         .on_click(cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx))),
                 )
             })

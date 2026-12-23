@@ -374,7 +374,9 @@ impl SettingsView {
                                 .ghost()
                                 .icon(IconName::ExternalLink)
                                 .label("Homepage")
-                                .on_click(move |_, _, cx| cx.open_url(spec.homepage)),
+                                .on_click(move |_, _, cx| {
+                                    bellona_components::links::open(spec.homepage, cx)
+                                }),
                         ),
                 )
             })

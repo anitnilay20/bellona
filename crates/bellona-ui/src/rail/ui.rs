@@ -22,6 +22,16 @@ impl RenderOnce for NavRail {
         let fg = cx.theme().foreground;
         let on_select = self.on_select;
         let active = self.active;
+        let badge = self.badge;
+        // The vivid one of the theme's two warning colors, with the background on it.
+        let (warn_base, warn_fg) = (cx.theme().warning, cx.theme().warning_foreground);
+        let stands_out = |c: Hsla| (c.l - bg.l).abs();
+        let warn = if warn_fg.s > 0.3 && stands_out(warn_fg) > stands_out(warn_base) {
+            warn_fg
+        } else {
+            warn_base
+        };
+        let warn_on = bg;
         let last_idx = self.items.len().saturating_sub(1);
         let top_items: Vec<_> = self.items.iter().take(last_idx).cloned().collect();
         let bottom_item = self.items.last().cloned();
@@ -76,11 +86,38 @@ impl RenderOnce for NavRail {
                         let route = item.route;
                         let is_active =
                             std::mem::discriminant(&active) == std::mem::discriminant(&route);
-                        RailButton::new(item.id, render_rail_icon(item.icon))
-                            .active(is_active)
-                            .tooltip(item.tooltip)
-                            .when_some(cb, |btn, handler| {
-                                btn.on_click(move |_, window, cx| handler(route, window, cx))
+                        let count = badge.filter(|(r, _)| *r == route).map(|(_, n)| n);
+                        div()
+                            .relative()
+                            .child(
+                                RailButton::new(item.id, render_rail_icon(item.icon))
+                                    .active(is_active)
+                                    .tooltip(item.tooltip)
+                                    .when_some(cb, |btn, handler| {
+                                        btn.on_click(move |_, window, cx| {
+                                            handler(route, window, cx)
+                                        })
+                                    }),
+                            )
+                            .when_some(count, |el, n| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-2.0))
+                                        .right(px(-2.0))
+                                        .min_w(px(14.0))
+                                        .h(px(14.0))
+                                        .px(px(3.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .rounded_full()
+                                        .bg(warn)
+                                        .text_color(warn_on)
+                                        .text_size(px(9.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(n.to_string()),
+                                )
                             })
                     })),
             )

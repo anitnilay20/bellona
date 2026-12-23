@@ -268,6 +268,29 @@ fn notifications_page() -> SettingPage {
                         ),
                     )
                     .description("A reminder for an item that's still waiting after this long."),
+                )
+                .item(
+                    SettingItem::new(
+                        "Pick a coordinator for me after (minutes)",
+                        SettingField::number_input(
+                            NumberFieldOptions {
+                                min: 0.0,
+                                max: 1440.0,
+                                step: 1.0,
+                            },
+                            |cx| settings(cx).auto_route_after_min as f64,
+                            |v, cx| {
+                                update_settings(cx, |s| {
+                                    s.auto_route_after_min = v.clamp(0.0, 1440.0) as u32
+                                })
+                            },
+                        ),
+                    )
+                    .description(
+                        "When nobody owns a task and you haven't said which coordinator takes \
+                         it, the orchestrator sends it to its best guess after this long and \
+                         asks you in the Inbox to check. 0 waits for you.",
+                    ),
                 ),
         )
 }

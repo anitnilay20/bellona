@@ -255,19 +255,24 @@ impl CommandCenter {
     }
 }
 
-/// One entry of a worker's history: when, and what it was.
-fn history_line(line: &WorkerLine, theme: &Theme) -> Div {
-    let tag = |label: &'static str, tone: Token| Some(pill(label, tone, theme));
-    let (tag, muted) = match line.kind {
+/// A history line's tag (label and tone), and whether its text is muted.
+pub(super) fn line_tag(kind: WorkerLineKind) -> (Option<(&'static str, Token)>, bool) {
+    match kind {
         WorkerLineKind::Output => (None, false),
-        WorkerLineKind::Progress => (tag("Progress", Token::Info), false),
-        WorkerLineKind::ChecksPassed => (tag("Checks passed", Token::Ok), false),
-        WorkerLineKind::ChecksFailed => (tag("Checks failed", Token::Bad), false),
-        WorkerLineKind::Answer => (tag("You answered", Token::Warn), false),
-        WorkerLineKind::User => (tag("You", Token::Foreground), false),
-        WorkerLineKind::Failed => (tag("Failed", Token::Bad), false),
+        WorkerLineKind::Progress => (Some(("Progress", Token::Info)), false),
+        WorkerLineKind::ChecksPassed => (Some(("Checks passed", Token::Ok)), false),
+        WorkerLineKind::ChecksFailed => (Some(("Checks failed", Token::Bad)), false),
+        WorkerLineKind::Answer => (Some(("You answered", Token::Warn)), false),
+        WorkerLineKind::User => (Some(("You", Token::Foreground)), false),
+        WorkerLineKind::Failed => (Some(("Failed", Token::Bad)), false),
         WorkerLineKind::Started | WorkerLineKind::Finished | WorkerLineKind::Note => (None, true),
-    };
+    }
+}
+
+/// One entry of a worker's history: when, and what it was.
+pub(super) fn history_line(line: &WorkerLine, theme: &Theme) -> Div {
+    let (tag, muted) = line_tag(line.kind);
+    let tag = tag.map(|(label, tone)| pill(label, tone, theme));
     h_flex()
         .max_w(px(720.))
         .gap_2()
@@ -288,6 +293,21 @@ fn history_line(line: &WorkerLine, theme: &Theme) -> Div {
                 .flex_1()
                 .min_w_0()
                 .when(muted, |el| el.text_color(theme.muted_foreground))
-                .child(line.text.clone()),
+                .child(markdown_line(line)),
         )
+}
+
+/// What an agent wrote, as markdown (its directives read as their titles).
+fn markdown_line(line: &WorkerLine) -> AnyElement {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.text.hash(&mut h);
+    let id = SharedString::from(format!("worker-line-{}-{:x}", line.at, h.finish()));
+    gpui_kit::component::text::TextView::markdown(
+        id,
+        orchestrator_core::text::agent_line(&line.text),
+    )
+    .selectable(true)
+    .on_link_click(|url, _, _, cx| bellona_components::links::open(url, cx))
+    .into_any_element()
 }

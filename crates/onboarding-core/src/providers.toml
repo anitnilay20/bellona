@@ -1,0 +1,114 @@
+# Coding-agent CLIs setup looks for. Add one here and it is detected, tested and offered
+# like the rest: no provider is special. Fields:
+#   binaries        names to look for, first found wins
+#   version_args    what prints the version
+#   status_args     prints sign-in state, if the CLI has such a command (else "unknown")
+#   signed_in_marker / signed_out_marker   text in that output (case-insensitive)
+#   login_hint      what the user runs in Terminal to sign in (Bellona never does)
+#   login_args      the CLI's own sign-in that works without a browser on that computer
+#                   (it prints a link, and a code to enter or a prompt to paste one). Bellona
+#                   runs it only when the user clicks Sign in for another computer; the user
+#                   approves it in their own browser. Bellona never sees or copies the sign-in.
+#   default_args    how workers and chat call it
+#   caps            what the CLI can do at all: chat, run_workers, scan_projects, slash_commands
+#   sandboxes_itself  brings its own sandbox: the macOS one isn't applied on top
+#   kind            "cli" (default) or "protocol"
+#   mono            a two-letter monogram, when the name's own would clash
+
+[[provider]]
+id = "claude"
+name = "Claude Code"
+mono = "CL"
+binaries = ["claude"]
+version_args = ["--version"]
+status_args = ["auth", "status", "--json"]
+signed_in_marker = "\"loggedin\": true"
+signed_out_marker = "\"loggedin\": false"
+login_hint = "claude, then /login"
+login_args = ["auth", "login"]
+default_args = ["-p"]
+caps = ["chat", "run_workers", "scan_projects", "slash_commands"]
+sandboxes_itself = true
+install_url = "https://docs.anthropic.com/en/docs/claude-code/overview"
+
+[[provider]]
+id = "codex"
+name = "Codex CLI"
+mono = "CX"
+binaries = ["codex"]
+version_args = ["--version"]
+status_args = ["login", "status"]
+signed_in_marker = "logged in"
+signed_out_marker = "not logged in"
+login_hint = "codex login"
+login_args = ["login", "--device-auth"]
+default_args = ["exec"]
+caps = ["chat", "run_workers", "scan_projects", "slash_commands"]
+install_url = "https://github.com/openai/codex"
+
+[[provider]]
+id = "gemini"
+name = "Gemini CLI"
+mono = "GM"
+binaries = ["gemini"]
+version_args = ["--version"]
+login_hint = "gemini"
+default_args = ["-p"]
+caps = ["chat", "run_workers", "scan_projects"]
+install_url = "https://github.com/google-gemini/gemini-cli"
+
+[[provider]]
+id = "coderabbit"
+name = "CodeRabbit CLI"
+mono = "CR"
+binaries = ["coderabbit", "cr"]
+version_args = ["--version"]
+login_hint = "coderabbit auth login"
+default_args = ["review", "--plain"]
+caps = ["run_workers"]
+install_url = "https://docs.coderabbit.ai/cli/overview"
+
+[[provider]]
+id = "antigravity"
+name = "Antigravity CLI"
+mono = "AG"
+binaries = ["agy"]
+version_args = ["--version"]
+login_hint = "agy"
+default_args = ["-p"]
+caps = ["chat", "run_workers", "scan_projects"]
+install_url = "https://antigravity.google"
+
+[[provider]]
+id = "aider"
+name = "Aider"
+mono = "AI"
+binaries = ["aider"]
+version_args = ["--version"]
+login_hint = "aider"
+default_args = ["--message"]
+caps = ["chat", "run_workers", "scan_projects"]
+install_url = "https://aider.chat"
+
+[[provider]]
+id = "cursor"
+name = "Cursor Agent"
+mono = "CU"
+binaries = ["cursor-agent"]
+version_args = ["--version"]
+login_hint = "cursor-agent login"
+default_args = ["-p"]
+caps = ["chat", "run_workers", "scan_projects"]
+install_url = "https://docs.cursor.com/en/cli/overview"
+
+[[provider]]
+id = "rovo"
+name = "Rovo"
+mono = "RV"
+binaries = ["rovo"]
+version_args = ["--version"]
+login_hint = "rovo"
+default_args = ["acp"]
+kind = "protocol"
+caps = ["chat", "run_workers"]
+install_url = "https://www.atlassian.com/software/rovo"

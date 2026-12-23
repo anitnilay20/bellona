@@ -37,8 +37,61 @@ pub fn agent_name(agent: &str) -> &str {
 }
 
 /// `"09:40"`.
+/// The user's offset from UTC in seconds, which [`clock`] shows times in. The host sets it
+/// once; until then times are UTC.
+static UTC_OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Sets the offset [`clock`] uses (the host reads it from the system).
+pub fn set_utc_offset(secs: i64) {
+    UTC_OFFSET.store(secs, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A line an agent wrote, for the feed: a UI directive some agents print for their own
+/// app (`::browser-complete{title="Checked the settings"}`) reads as its title.
+pub fn agent_line(text: &str) -> String {
+    text.lines()
+        .map(|l| directive_title(l).unwrap_or_else(|| l.to_string()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn directive_title(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("::")?;
+    let open = rest.find('{')?;
+    let name = &rest[..open];
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return None;
+    }
+    let body = rest[open + 1..].strip_suffix('}')?;
+    let title = body
+        .find("title=\"")
+        .map(|at| &body[at + 7..])
+        .and_then(|t| t.find('"').map(|end| t[..end].to_string()))
+        .unwrap_or_else(|| name.replace(['-', '_'], " "));
+    Some(title)
+}
+
+/// `text` as plain words for a one-line preview: an agent's directives read as their
+/// titles, and markdown's `**`, `__` and backticks are dropped.
+pub fn plain(text: &str) -> String {
+    agent_line(text)
+        .replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+}
+
+/// Which day `at` falls on in the user's time (days since 1970), to tell today from
+/// yesterday.
+pub fn local_day(at: UnixSecs) -> i64 {
+    (at + UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed)).div_euclid(86_400)
+}
+
 pub fn clock(at: UnixSecs) -> String {
-    let secs = at.rem_euclid(86_400);
+    let secs = (at + UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed)).rem_euclid(86_400);
     format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
 }
 
@@ -69,6 +122,9 @@ pub fn bytes(n: u64) -> String {
 
 /// The position of a stage on the 7-pip track, 0–6.
 pub fn stage_index(stage: Stage) -> usize {
+    if stage == Stage::Closed {
+        return Stage::ALL.len() - 1;
+    }
     Stage::ALL.iter().position(|s| *s == stage).unwrap_or(0)
 }
 
@@ -302,9 +358,13 @@ pub fn coordinator_label(c: &Coordinator, show_level: bool) -> String {
     let n = c.workers.len();
     let workers = format!("{n} {}", if n == 1 { "worker" } else { "workers" });
     if show_level {
-        format!("{} · {workers} · Lv {}", c.id, c.level)
+        format!(
+            "{} · {workers} · Lv {}",
+            crate::coordinators::display_name(c),
+            c.level
+        )
     } else {
-        format!("{} · {workers}", c.id)
+        format!("{} · {workers}", crate::coordinators::display_name(c))
     }
 }
 
@@ -488,8 +548,106 @@ pub fn actor_text(s: &Snapshot, a: &Actor) -> String {
     format!("by {who}")
 }
 
+/// Words that say nothing about what a worker does, left out of its name.
+const NAME_FILLER: &[&str] = &[
+    "a", "an", "the", "to", "of", "for", "in", "on", "at", "by", "with", "and", "or", "is", "are",
+    "be", "it", "this", "that", "these", "those", "please", "can", "could", "would", "you", "we",
+    "me", "my", "our", "us", "i", "make", "sure", "so", "as", "from", "into", "https", "http",
+    "www", "com", "app", "issue", "issues", "browse", "ticket", "task", "low", "medium", "high",
+    "urgent", "critical", "p0", "p1", "p2", "p3", "linear", "jira", "github", "pull", "tree",
+    "blob", "main",
+];
+
+/// A ticket key such as `VULN-506` (capital letters, a dash, digits).
+fn ticket_key(token: &str) -> Option<String> {
+    let (letters, digits) = token.split_once('-')?;
+    let key = (2..=10).contains(&letters.len())
+        && letters.chars().all(|c| c.is_ascii_uppercase())
+        && !digits.is_empty()
+        && digits.len() <= 6
+        && digits.chars().all(|c| c.is_ascii_digit());
+    key.then(|| format!("{}-{digits}", letters.to_ascii_lowercase()))
+}
+
+/// A short, readable name for a worker from the task it was given: the ticket key, if
+/// there is one, and its first few telling words, in lowercase with dashes
+/// (`"https://linear.app/acme/issue/VULN-506/low-validate-billing-admin"` →
+/// `"vuln-506-validate-billing-admin"`). `cut` says the task was shortened, so its last
+/// word may be part of one. `"worker"` when nothing is left.
+pub fn worker_name(task: &str, cut: bool) -> String {
+    let tokens: Vec<&str> = task
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let at = tokens.iter().position(|t| ticket_key(t).is_some());
+    let key = at.and_then(|i| ticket_key(tokens[i]));
+    // In a ticket's address the title follows its key; what comes before is the site.
+    let from = match at {
+        Some(i) if i + 1 < tokens.len() => i + 1,
+        _ => 0,
+    };
+    let mut words: Vec<String> = tokens[from..]
+        .iter()
+        .filter(|t| ticket_key(t).is_none())
+        .flat_map(|t| t.split('-'))
+        .filter(|w| !w.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    if cut {
+        words.pop();
+    }
+    let mut parts: Vec<String> = key.into_iter().collect();
+    let room = if parts.is_empty() { 4 } else { 3 };
+    let mut taken = 0;
+    for w in words {
+        if taken == room {
+            break;
+        }
+        let telling = w.len() >= 2
+            && !w.chars().all(|c| c.is_ascii_digit())
+            && !NAME_FILLER.contains(&w.as_str());
+        if telling && !parts.contains(&w) {
+            let len: usize = parts.iter().map(|p| p.len() + 1).sum();
+            if len + w.len() > 36 {
+                break;
+            }
+            parts.push(w);
+            taken += 1;
+        }
+    }
+    if parts.is_empty() {
+        "worker".into()
+    } else {
+        parts.join("-")
+    }
+}
+
+/// Whether `code` is the id-like name a worker was given when it started
+/// (`worker-96ba5e2f`), so [`worker_name`] can stand in for it.
+pub fn is_generated_worker_code(code: &str) -> bool {
+    let code = code.trim();
+    code.is_empty()
+        || code
+            .strip_prefix("worker-")
+            .is_some_and(|rest| rest.len() == 8 && rest.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn agent_lines_read_plainly() {
+        assert_eq!(
+            agent_line("::browser-complete{title=\"Couldn't verify the live picker\"}"),
+            "Couldn't verify the live picker"
+        );
+        assert_eq!(agent_line("::done{}"), "done");
+        assert_eq!(agent_line("a :: b {c}"), "a :: b {c}");
+        assert_eq!(
+            plain("Created **`sso-dev`** and added it."),
+            "Created sso-dev and added it."
+        );
+    }
+
     use super::*;
     use crate::derive::{emote, open_needs};
     use crate::fixtures::{NOW, Scenario, snapshot};
@@ -611,5 +769,25 @@ mod tests {
         let n: usize = since.iter().map(|(_, e)| e.len()).sum();
         assert_eq!(n, crate::derive::since_looked(&s));
         assert_eq!(actor_text(&s, &Actor::user()), "by you");
+    }
+
+    #[test]
+    fn workers_are_named_after_their_task() {
+        assert_eq!(
+            worker_name(
+                "https://linear.app/acme/issue/VULN-506/low-validate-billing-admin-unarchi",
+                true
+            ),
+            "vuln-506-validate-billing-admin"
+        );
+        assert_eq!(
+            worker_name("Please fix the flaky login test in the web app", false),
+            "fix-flaky-login-test"
+        );
+        assert_eq!(worker_name("ENG-12", false), "eng-12");
+        assert_eq!(worker_name("?!", false), "worker");
+        assert!(is_generated_worker_code("worker-96ba5e2f"));
+        assert!(!is_generated_worker_code("w-t1"));
+        assert!(!is_generated_worker_code("vuln-506-billing"));
     }
 }

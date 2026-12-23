@@ -331,7 +331,7 @@ impl Lane {
             Self::Building => "Building",
             Self::Review => "Review",
             Self::PrCi => "PR / CI",
-            Self::Merged => "Merged",
+            Self::Merged => "Done",
         }
     }
 }
@@ -342,7 +342,7 @@ pub fn lane(stage: Stage) -> Lane {
         Stage::Building => Lane::Building,
         Stage::Review => Lane::Review,
         Stage::PrOpen | Stage::Ci => Lane::PrCi,
-        Stage::Merged => Lane::Merged,
+        Stage::Merged | Stage::Closed => Lane::Merged,
     }
 }
 
@@ -358,6 +358,7 @@ pub fn quest_side_pill(q: &Quest) -> Option<(&'static str, Token)> {
         Some(SideState::Paused) => Some(("Paused · budget", Token::Warn)),
         Some(SideState::Blocked) => Some(("Blocked", Token::Warn)),
         Some(SideState::Failed) => Some(("Failed", Token::Bad)),
+        Some(SideState::Cancelled) => Some(("Cancelled", Token::MutedForeground)),
         None if has_failing_pr(q) => Some(("CI failing", Token::Bad)),
         None => None,
     }
@@ -366,15 +367,16 @@ pub fn quest_side_pill(q: &Quest) -> Option<(&'static str, Token)> {
 pub fn quest_border(q: &Quest) -> Token {
     match (q.side, quest_side_pill(q)) {
         (Some(SideState::Needs), _) => Token::Warn,
+        (Some(SideState::Cancelled), _) => Token::Border,
         (_, Some((_, Token::Bad))) => Token::Bad,
-        _ if q.stage == Stage::Merged => Token::Ok,
+        _ if q.stage.is_done() => Token::Ok,
         _ => Token::Border,
     }
 }
 
 /// The color of a quest's filled stage pips.
 pub fn pip_tone(q: &Quest) -> Token {
-    if q.stage == Stage::Merged {
+    if q.stage.is_done() {
         return Token::Ok;
     }
     match q.side {

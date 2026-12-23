@@ -8,7 +8,7 @@ use gpui_kit::*;
 use orchestrator_core::{
     derive::Token,
     model::{Snapshot, UnixSecs},
-    recap::{DayBar, Recap, recap},
+    recap::{DayBar, OpenItem, Recap, recap},
 };
 
 use super::CommandCenter;
@@ -52,8 +52,11 @@ fn heading(text: &'static str, theme: &Theme) -> Div {
         .child(text)
 }
 
+/// A card that shares its row with the others (wrapping below `min`).
 fn card(theme: &Theme) -> Div {
     v_flex()
+        .flex_1()
+        .min_w(px(260.))
         .gap_2()
         .p_3()
         .rounded(px(12.))
@@ -139,6 +142,46 @@ fn list(items: &[String], empty: &'static str, theme: &Theme) -> Div {
 }
 
 impl CommandCenter {
+    /// What's still open, each opening its quest (or its waiting item in the Inbox).
+    fn open_items(&self, items: &[OpenItem], theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let hover = theme.list_hover;
+        v_flex()
+            .gap_0p5()
+            .text_sm()
+            .when(items.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_color(theme.muted_foreground)
+                        .child("Nothing left open."),
+                )
+            })
+            .children(items.iter().enumerate().map(|(ix, item)| {
+                let (quest, need) = (item.quest.clone(), item.need.clone());
+                h_flex()
+                    .id(("recap-open", ix))
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .py_1()
+                    .mx(px(-8.))
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(move |el| el.bg(hover))
+                    .child(div().flex_1().min_w_0().truncate().child(item.text.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(item.stage.clone()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| match &need {
+                        Some(need) => this.open_inbox_at(Some(need), cx),
+                        None => this.open_quest(quest.clone(), cx),
+                    }))
+            }))
+    }
+
     pub(super) fn recap_view(
         &self,
         s: &Snapshot,
@@ -146,6 +189,7 @@ impl CommandCenter {
         gates: Gates,
         held: &[orchestrator_core::levels::LevelUp],
         theme: &Theme,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let mut r: Recap = recap(s, now, utc_offset());
         // Level-ups past the one Inbox item a day (R16).
@@ -157,12 +201,16 @@ impl CommandCenter {
         }));
         let (streak, levels) = (gates.streak, gates.levels);
         let stats = h_flex()
+            .w_full()
             .flex_wrap()
+            .items_stretch()
             .gap_2()
             .children(r.stats.iter().map(|(label, value)| {
                 v_flex()
-                    .w(px(130.))
-                    .p_2()
+                    .flex_1()
+                    .min_w(px(140.))
+                    .gap_0p5()
+                    .p_3()
                     .rounded(px(10.))
                     .border_1()
                     .border_color(theme.border)
@@ -175,6 +223,7 @@ impl CommandCenter {
                     .child(
                         div()
                             .text_xs()
+                            .truncate()
                             .text_color(theme.muted_foreground)
                             .child(label.clone()),
                     )
@@ -235,9 +284,10 @@ impl CommandCenter {
             .child(stats)
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
                     .gap_3()
-                    .items_start()
+                    .items_stretch()
                     .child(
                         card(theme)
                             .child(heading("THIS WEEK", theme))
@@ -266,28 +316,28 @@ impl CommandCenter {
             )
             .child(
                 h_flex()
+                    .w_full()
                     .flex_wrap()
                     .gap_3()
-                    .items_start()
+                    .items_stretch()
                     .child(
                         card(theme)
-                            .w(px(320.))
                             .child(heading("FINISHED TODAY", theme))
                             .child(list(&r.finished, "Nothing merged yet today.", theme)),
                     )
                     .when(levels, |el| {
                         el.child(
                             card(theme)
-                                .w(px(320.))
                                 .child(heading("COORDINATORS", theme))
                                 .child(list(&r.coordinators, "No level changes today.", theme)),
                         )
                     })
                     .child(
                         card(theme)
-                            .w(px(320.))
+                            .flex_grow(2.)
+                            .min_w(px(360.))
                             .child(heading("STILL OPEN OVERNIGHT", theme))
-                            .child(list(&r.still_open, "Nothing left open.", theme)),
+                            .child(self.open_items(&r.still_open, theme, cx)),
                     ),
             )
             .children(r.cleanup.map(|line| {

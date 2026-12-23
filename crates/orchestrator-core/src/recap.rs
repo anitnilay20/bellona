@@ -3,11 +3,22 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{ActorKind, EventKind, NeedState, Snapshot, Stage, UnixSecs};
+use crate::model::{ActorKind, EventKind, NeedId, NeedState, QuestId, Snapshot, Stage, UnixSecs};
 use crate::text;
 
 const DAY: i64 = 86_400;
 const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+
+/// Something still open: what it says, and the quest (and waiting item) it opens.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenItem {
+    pub text: String,
+    /// Where it stands ("Review", "Needs you").
+    pub stage: String,
+    pub quest: QuestId,
+    /// The waiting item, when it is one.
+    pub need: Option<NeedId>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Recap {
@@ -28,7 +39,7 @@ pub struct Recap {
     /// `auth · Lv 3 · 40% to Lv 4`, for coordinators that worked today.
     pub coordinators: Vec<String>,
     /// Waiting items and unfinished quests going into the night.
-    pub still_open: Vec<String>,
+    pub still_open: Vec<OpenItem>,
     /// `Cleanup: 6 worktrees archived · 3 merged branches deleted · 4.1 GB freed`.
     pub cleanup: Option<String>,
 }
@@ -179,17 +190,27 @@ pub fn recap(s: &Snapshot, now: UnixSecs, utc_offset: i64) -> Recap {
         .map(|c| format!("{} · {}", c.id, text::level_text(c)))
         .collect();
 
-    let mut still_open: Vec<String> = s
+    let mut still_open: Vec<OpenItem> = s
         .needs
         .iter()
         .filter(|n| matches!(n.state, NeedState::Open | NeedState::Snoozed))
-        .map(|n| format!("{} — {}", n.kind.label(), n.question))
+        .map(|n| OpenItem {
+            text: n.question.clone(),
+            stage: n.kind.label().to_string(),
+            quest: n.quest.clone(),
+            need: Some(n.id.clone()),
+        })
         .collect();
     still_open.extend(
         s.quests
             .iter()
-            .filter(|q| q.stage != Stage::Merged && q.side != Some(crate::model::SideState::Failed))
-            .map(|q| format!("{} — {}", q.title, q.stage.label())),
+            .filter(|q| !q.stage.is_done() && q.side != Some(crate::model::SideState::Failed))
+            .map(|q| OpenItem {
+                text: q.title.clone(),
+                stage: q.stage.label().to_string(),
+                quest: q.id.clone(),
+                need: None,
+            }),
     );
 
     let c = s.cleanup;

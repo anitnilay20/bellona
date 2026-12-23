@@ -14,6 +14,23 @@ use crate::model::*;
 pub trait Runtime: Send + Sync {
     /// Hands a task (a ticket, link, message or plain text) to the orchestrator.
     fn dispatch(&self, request: DispatchRequest) -> anyhow::Result<()>;
+    /// Asks the orchestrator something ("what happened with LIN-482?") instead of giving
+    /// it work: it answers in the conversation ([`Event::Said`]) and starts nothing.
+    fn ask(&self, request: DispatchRequest) -> anyhow::Result<()> {
+        let _ = request;
+        anyhow::bail!("This runtime can't answer questions yet.")
+    }
+    /// Asks one coordinator something, in its own chat: it answers there ([`Event::Said`],
+    /// with the line's `coordinator` set) and starts nothing.
+    fn ask_coordinator(&self, coordinator: &str, request: DispatchRequest) -> anyhow::Result<()> {
+        let _ = (coordinator, request);
+        anyhow::bail!("This runtime can't talk to coordinators yet.")
+    }
+    /// Hands a task straight to `coordinator`, skipping the orchestrator's routing.
+    fn dispatch_to(&self, coordinator: &str, request: DispatchRequest) -> anyhow::Result<()> {
+        let _ = (coordinator, request);
+        anyhow::bail!("This runtime can't send tasks to a coordinator yet.")
+    }
     /// Answers a waiting item. `remember` saves the answer as a project rule ("Always do this").
     fn answer(&self, need: &str, answer: NeedAnswer, remember: bool) -> anyhow::Result<()>;
     fn snooze(&self, need: &str, until: UnixSecs) -> anyhow::Result<()>;
@@ -54,6 +71,12 @@ pub trait Runtime: Send + Sync {
         let _ = draft;
         anyhow::bail!("This runtime can't create coordinators yet.")
     }
+    /// Asks the user to add an SSH machine to Bellona's environments: an Inbox item they
+    /// confirm. Returns what to tell the agent that asked.
+    fn add_environment(&self, draft: crate::agent::EnvironmentDraft) -> anyhow::Result<String> {
+        let _ = draft;
+        anyhow::bail!("This runtime can't add environments yet.")
+    }
     /// Replaces a project's policy (approval, budgets, limits, accounts).
     fn set_policy(&self, policy: ProjectPolicy) -> anyhow::Result<()> {
         let _ = policy;
@@ -73,6 +96,8 @@ pub enum QuestCommand {
     },
     /// Stop its workers and close its PRs.
     Cancel,
+    /// Done with it, without merging: it leaves the open work.
+    Close,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +106,36 @@ pub struct DispatchRequest {
     /// Links, issue keys or file paths attached to the request.
     pub attachments: Vec<String>,
     pub source_kind: SourceKind,
+    /// What the user picked in the input for this task: how far its worker may go, which
+    /// agent and model, how hard it thinks, and where it runs. Unset: the coordinator's
+    /// and project's own settings.
+    #[serde(default)]
+    pub picks: TaskPicks,
+}
+
+/// The input's pickers, for one task. Every field left `None` keeps what the
+/// coordinator and the project's rules say.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskPicks {
+    /// How far its worker may go without asking.
+    pub mode: Option<Autonomy>,
+    /// The agent its worker runs (an onboarded agent id such as `"codex"`).
+    pub agent: Option<AgentId>,
+    /// The model, as the agent names it; `None` is the agent's default.
+    pub model: Option<String>,
+    /// How hard the model thinks (`"low"`, `"medium"`, `"high"`); `None` is the model's
+    /// default.
+    pub effort: Option<String>,
+    /// Where its worker runs: an environment's id. `None` is here, unless the text names
+    /// a machine.
+    pub environment: Option<String>,
+}
+
+impl TaskPicks {
+    /// Nothing picked.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -178,6 +233,8 @@ pub enum Event {
     },
     /// A project's policy after an edit.
     PolicyChanged(Box<ProjectPolicy>),
+    /// A message in the conversation with the orchestrator (replaces one with the same id).
+    Said(Box<TalkLine>),
 }
 
 impl Snapshot {
@@ -248,6 +305,10 @@ impl Snapshot {
                     }
                     w.last_activity_at = Some(at);
                 }
+            }
+            Event::Said(line) => {
+                upsert(&mut self.talk, *line, |a, b| a.id == b.id);
+                self.talk.sort_by_key(|l| l.at);
             }
             Event::QuestUpdated(quest) => upsert(&mut self.quests, *quest, |a, b| a.id == b.id),
             Event::QuestStageChanged { quest, stage, side } => self.with_quest(&quest, |q| {

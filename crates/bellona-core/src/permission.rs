@@ -52,9 +52,26 @@ fn bellona_tool(tool: &str) -> Option<&str> {
         Some(rest) => rest.strip_prefix("bellona__")?,
         None => tool,
     };
-    (name.starts_with("bellona_") || BROWSER_READS.contains(&name) || BROWSER_ACTS.contains(&name))
-        .then_some(name)
+    (name.starts_with("bellona_")
+        || BROWSER_READS.contains(&name)
+        || BROWSER_ACTS.contains(&name)
+        || COMMAND_CENTER.contains(&name))
+    .then_some(name)
 }
+
+/// The Command Center's tools a worker can get (setup workers get the ones that change
+/// Bellona's setup). They act through Bellona, which asks the user where it should (adding
+/// a machine), never on the worktree's files, so a coordinator's protected paths don't
+/// apply to them.
+const COMMAND_CENTER: &[&str] = &[
+    "list_needs",
+    "quest_status",
+    "coordinator_brief",
+    "list_coordinators",
+    "list_environments",
+    "create_coordinator",
+    "add_environment",
+];
 
 /// Browser tools that only look, or move around without acting on a page.
 const BROWSER_READS: &[&str] = &[
@@ -83,7 +100,10 @@ fn classify_bellona(name: &str, input: &Value) -> (&'static str, String) {
         out
     };
     // Bellona's reporting tools only record things for the user.
-    if name.starts_with("bellona_") || BROWSER_READS.contains(&name) {
+    if name.starts_with("bellona_")
+        || BROWSER_READS.contains(&name)
+        || COMMAND_CENTER.contains(&name)
+    {
         let target = match name {
             "navigate" | "new_tab" => text("url").to_string(),
             _ => name.to_string(),
@@ -517,6 +537,32 @@ mod tests {
         );
         // Another server's tool of the same name isn't Bellona's.
         assert_eq!(classify("mcp__other__navigate", &json!({}), wt).0, "shell");
+        // The Command Center's tools act through Bellona, so even a worker kept off every
+        // path can use them (a setup worker used to be refused all of them).
+        assert_eq!(
+            classify("mcp__bellona__list_coordinators", &json!({}), wt),
+            ("read", "list_coordinators".to_string())
+        );
+        assert_eq!(
+            classify(
+                "mcp__bellona__create_coordinator",
+                &json!({"name": "sso"}),
+                wt
+            )
+            .0,
+            "read"
+        );
+        let dir = temp();
+        let mut g = gate(&dir, ApprovalMode::AskOnWriteShell);
+        g.protected = vec!["**".into()];
+        assert_eq!(
+            g.decide("mcp__bellona__list_environments", &json!({})),
+            Decision::Allow
+        );
+        assert!(matches!(
+            g.decide("Edit", &json!({"file_path": "src/a.rs"})),
+            Decision::Deny(_)
+        ));
     }
 
     #[test]

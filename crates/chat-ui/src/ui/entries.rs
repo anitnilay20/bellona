@@ -44,6 +44,7 @@ pub(crate) fn kind_icon(kind: ToolKind) -> Lucide {
 pub(crate) fn markdown(id: impl Into<ElementId>, text: &str, streaming: bool) -> TextView {
     TextView::markdown(id, hard_breaks(text))
         .selectable(true)
+        .on_link_click(|url, _, _, cx| bellona_components::links::open(url, cx))
         .stream_fade(streaming)
         .style(prose_style())
         .inline_code_style(inline_code_style())
@@ -207,7 +208,11 @@ impl ChatView {
                     .child(div().mt(px(3.)).size_3p5().flex_none().child(icon))
                     .child(
                         div().flex_1().min_w_0().child(
-                            TextView::markdown(("notice", ix), text.clone()).selectable(true),
+                            TextView::markdown(("notice", ix), text.clone())
+                                .selectable(true)
+                                .on_link_click(|url, _, _, cx| {
+                                    bellona_components::links::open(url, cx)
+                                }),
                         ),
                     )
                     .into_any_element()

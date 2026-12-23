@@ -1,14 +1,15 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingRoutes {
-    AgentOnboarding,
-    ProjectOnboarding,
+    /// Connected agents.
+    Agents,
+    /// Every onboarded project.
+    Projects,
     /// The Command Center's rules for the active project.
     Rules,
     Environments,
     Skills,
     McpRegistry,
     Automations,
-    Migration,
     Appearance,
     Browser,
     Terminal,
@@ -22,6 +23,8 @@ pub enum Route {
     Chats,
     Orchestrator,
     Ide,
+    /// The full-screen setup flow (agents, then a project, then a first task).
+    Setup,
     Settings(SettingRoutes),
 }
 
@@ -31,14 +34,14 @@ impl Route {
             Self::Chats => "Chat & Threads",
             Self::Orchestrator => "Command Center",
             Self::Ide => "Workspace IDE",
-            Self::Settings(SettingRoutes::AgentOnboarding) => "Agent Onboarding",
-            Self::Settings(SettingRoutes::ProjectOnboarding) => "Project Onboarding",
+            Self::Setup => "Setup",
+            Self::Settings(SettingRoutes::Agents) => "Agents",
+            Self::Settings(SettingRoutes::Projects) => "Projects",
             Self::Settings(SettingRoutes::Rules) => "Project Rules",
             Self::Settings(SettingRoutes::Environments) => "Environments",
             Self::Settings(SettingRoutes::Skills) => "Skills",
             Self::Settings(SettingRoutes::McpRegistry) => "MCP & Role Bindings",
             Self::Settings(SettingRoutes::Automations) => "Automations",
-            Self::Settings(SettingRoutes::Migration) => "Config Importer",
             Self::Settings(SettingRoutes::Appearance) => "Appearance",
             Self::Settings(SettingRoutes::Browser) => "Browser Settings",
             Self::Settings(SettingRoutes::Terminal) => "Terminal Settings",
@@ -52,14 +55,14 @@ impl Route {
             Self::Chats => "chats",
             Self::Orchestrator => "orchestrator",
             Self::Ide => "ide",
-            Self::Settings(SettingRoutes::AgentOnboarding) => "settings/agent-onboarding",
-            Self::Settings(SettingRoutes::ProjectOnboarding) => "settings/project-onboarding",
+            Self::Setup => "setup",
+            Self::Settings(SettingRoutes::Agents) => "settings/agents",
+            Self::Settings(SettingRoutes::Projects) => "settings/projects",
             Self::Settings(SettingRoutes::Rules) => "settings/project-rules",
             Self::Settings(SettingRoutes::Environments) => "settings/environments",
             Self::Settings(SettingRoutes::Skills) => "settings/skills",
             Self::Settings(SettingRoutes::McpRegistry) => "settings/mcp-registry",
             Self::Settings(SettingRoutes::Automations) => "settings/automations",
-            Self::Settings(SettingRoutes::Migration) => "settings/migration",
             Self::Settings(SettingRoutes::Appearance) => "settings/appearance",
             Self::Settings(SettingRoutes::Browser) => "settings/browser",
             Self::Settings(SettingRoutes::Terminal) => "settings/terminal",
@@ -73,14 +76,19 @@ impl Route {
             // "command-map" is the old name.
             "orchestrator" | "command-center" | "command-map" => Self::Orchestrator,
             "ide" => Self::Ide,
-            "settings/agent-onboarding" => Self::Settings(SettingRoutes::AgentOnboarding),
-            "settings/project-onboarding" => Self::Settings(SettingRoutes::ProjectOnboarding),
+            "setup" => Self::Setup,
+            // The old onboarding pages became the Agents and Projects lists.
+            "settings/agents" | "settings/agent-onboarding" => {
+                Self::Settings(SettingRoutes::Agents)
+            }
+            "settings/projects" | "settings/project-onboarding" => {
+                Self::Settings(SettingRoutes::Projects)
+            }
             "settings/project-rules" => Self::Settings(SettingRoutes::Rules),
             "settings/environments" => Self::Settings(SettingRoutes::Environments),
             "settings/skills" => Self::Settings(SettingRoutes::Skills),
             "settings/mcp-registry" => Self::Settings(SettingRoutes::McpRegistry),
             "settings/automations" => Self::Settings(SettingRoutes::Automations),
-            "settings/migration" => Self::Settings(SettingRoutes::Migration),
             "settings/appearance" => Self::Settings(SettingRoutes::Appearance),
             "settings/browser" => Self::Settings(SettingRoutes::Browser),
             "settings/terminal" => Self::Settings(SettingRoutes::Terminal),
@@ -185,7 +193,7 @@ mod tests {
 
         // Pushing after back clears forward stack
         assert_eq!(router.back(), Some(Route::Orchestrator));
-        router.push(Route::Settings(SettingRoutes::AgentOnboarding));
+        router.push(Route::Settings(SettingRoutes::Agents));
         assert!(!router.can_forward());
 
         // Replace swaps top without adding history
@@ -200,8 +208,9 @@ mod tests {
             Route::Chats,
             Route::Orchestrator,
             Route::Ide,
-            Route::Settings(SettingRoutes::AgentOnboarding),
-            Route::Settings(SettingRoutes::ProjectOnboarding),
+            Route::Setup,
+            Route::Settings(SettingRoutes::Agents),
+            Route::Settings(SettingRoutes::Projects),
             Route::Settings(SettingRoutes::Browser),
             Route::Settings(SettingRoutes::Terminal),
             Route::Settings(SettingRoutes::Chat),
@@ -211,6 +220,10 @@ mod tests {
         }
         assert_eq!(Route::from_path("unknown/route"), Route::Chats);
         assert_eq!(Route::from_path("command-map"), Route::Orchestrator);
+        assert_eq!(
+            Route::from_path("settings/agent-onboarding"),
+            Route::Settings(SettingRoutes::Agents)
+        );
         assert_eq!(Route::Orchestrator.title(), "Command Center");
     }
 }

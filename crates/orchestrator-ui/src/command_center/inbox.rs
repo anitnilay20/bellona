@@ -8,7 +8,7 @@ use gpui_kit::component::{
     Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::Input,
+    input::Textarea,
     list::ListItem,
     v_flex,
 };
@@ -25,7 +25,7 @@ use crate::actions::*;
 use crate::components::{Gates, NeedCard, NeedCardMode, pill};
 
 /// The shortcut legend at the foot of the Inbox.
-const LEGEND: &str = "j / k move · 1–3 pick · enter send · r reply · s snooze 1 h · d delegate · a always · ⌘Z undo · esc back";
+const LEGEND: &str = "j / k move · 1–3 pick · enter send · r reply · s snooze 1 h · d delegate · a always · e explain · ⌘Z undo · esc back";
 
 impl CommandCenter {
     pub(super) fn inbox_view(
@@ -89,6 +89,7 @@ impl CommandCenter {
                     })
                     .child(
                         ListItem::new(SharedString::from(format!("inbox-{}", filter.key())))
+                            .cursor_pointer()
                             .px_2()
                             .py_1()
                             .rounded(px(6.))
@@ -136,6 +137,7 @@ impl CommandCenter {
         let filter = self.inbox_filter;
         let list = v_flex()
             .id("inbox-list")
+            .track_scroll(&self.inbox_scroll)
             .track_focus(&self.needs_focus)
             .when(!self.replying, |el| el.key_context(NEEDS_CONTEXT))
             .flex_1()
@@ -201,17 +203,102 @@ impl CommandCenter {
         );
         rows.sort_by_key(|(n, _)| (n.kind, n.created_at));
         let selected = self.selected.min(open.len().saturating_sub(1));
-        let column = column
-            .when(open.is_empty(), |el| el.child(all_clear(theme)))
+        // Keep the selected item in view when it changes (a card clicked elsewhere, j/k).
+        if let Some(row) = rows.iter().position(|(_, ix)| *ix == Some(selected))
+            && self.inbox_scrolled.replace(Some(selected)) != Some(selected)
+        {
+            self.inbox_scroll.scroll_to_item(row + 1);
+        }
+        let column = column.when(open.is_empty(), |el| el.child(all_clear(theme)));
+        // Rows are the list's own children, so one can be scrolled to.
+        list.child(column)
             .children(rows.into_iter().map(|(need, ix)| {
-                match ix {
-                    Some(ix) => self
-                        .inbox_card(s, need, ix, ix == selected, now, gates, theme, cx)
+                let row = match ix {
+                    Some(ix) => v_flex()
+                        .gap_1()
+                        .child(self.inbox_card(s, need, ix, ix == selected, now, gates, theme, cx))
+                        .child(self.explain_row(s, need, theme, cx))
                         .into_any_element(),
                     None => self.receipt_row(need, theme, cx).into_any_element(),
-                }
-            }));
-        list.child(column)
+                };
+                div().w_full().max_w(px(760.)).pt_2().child(row)
+            }))
+    }
+
+    /// "Explain" under a card, and the explanation when it's open.
+    fn explain_row(&self, s: &Snapshot, need: &Need, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let open = self.explaining.as_deref() == Some(need.id.as_str());
+        let id = need.id.clone();
+        let toggle = Button::new(SharedString::from(format!("explain-{}", need.id)))
+            .xsmall()
+            .ghost()
+            .label(if open {
+                "Hide explanation"
+            } else {
+                "Explain this (e)"
+            })
+            .tooltip("What it's asking, why it came to you, and what each choice does")
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_explain(&id, cx)));
+        let row = h_flex().px_1().child(toggle);
+        if !open {
+            return v_flex().child(row);
+        }
+        let e = orchestrator_core::explain::explain(s, need);
+        let heading = |t: &str| {
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(t.to_string())
+        };
+        let body = |t: String| div().text_sm().child(t);
+        let panel = v_flex()
+            .p_3()
+            .gap_2()
+            .rounded(px(12.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.muted.opacity(0.45))
+            .child(heading("What it's asking"))
+            .child(body(e.asking))
+            .child(heading("Why it came to you"))
+            .child(body(e.why))
+            .child(heading("Your choices"))
+            .child(
+                v_flex()
+                    .gap_1()
+                    .children(e.choices.into_iter().map(|(o, effect)| {
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .px_1p5()
+                                    .rounded(px(6.))
+                                    .bg(theme.muted)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(o),
+                            )
+                            .child(div().flex_1().min_w_0().child(effect))
+                    })),
+            )
+            .child(heading("If you don't answer"))
+            .child(body(e.waiting))
+            .when(!e.context.is_empty(), |el| {
+                el.child(heading("What's known"))
+                    .child(v_flex().gap_0p5().children(e.context.into_iter().map(|c| {
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("• {c}"))
+                    })))
+            })
+            .when_some(e.change, |el, c| {
+                el.child(div().text_xs().text_color(theme.muted_foreground).child(c))
+            });
+        v_flex().gap_1().child(row).child(panel)
     }
 
     /// A full card, wired to the same actions as the keys.
@@ -242,10 +329,12 @@ impl CommandCenter {
         let on_pick = {
             let this = this.clone();
             Rc::new(move |option: usize, window: &mut Window, cx: &mut App| {
+                // A click on an answer sends it.
                 let _ = this.update(cx, |this, cx| {
                     window.focus(&this.needs_focus, cx);
                     this.select(ix, cx);
                     this.pick(option, cx);
+                    this.answer_picked(cx);
                 });
             })
         };
@@ -254,7 +343,18 @@ impl CommandCenter {
             .picked(focused.then_some(self.picked).flatten())
             .always(focused && self.always)
             .evidence(screens::evidence(s, need))
-            .on_click(on(|_, _, _| {}))
+            .on_click({
+                // A click inside the reply field bubbles up here: it keeps the field's focus.
+                let this = this.clone();
+                Rc::new(move |window: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        if !this.reply.focus_handle(cx).is_focused(window) {
+                            window.focus(&this.needs_focus, cx);
+                        }
+                        this.select(ix, cx);
+                    });
+                }) as crate::components::Handler
+            })
             .on_pick(on_pick)
             .on_send(on(|this, w, cx| this.send_answer(&SendAnswer, w, cx)))
             .on_snooze(on(|this, w, cx| this.snooze(&Snooze, w, cx)))
@@ -264,12 +364,14 @@ impl CommandCenter {
             .on_always(on(|this, w, cx| this.toggle_always(&ToggleAlways, w, cx)))
             .on_reply(on(|this, w, cx| this.reply_action(&Reply, w, cx)));
         if focused {
+            let typed = !self.reply.read(cx).value().trim().is_empty();
             card.reply(
-                div()
-                    .h(px(34.))
+                h_flex()
+                    .min_h(px(34.))
                     .px_1()
-                    .flex()
-                    .items_center()
+                    .py_0p5()
+                    .gap_1()
+                    .items_end()
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if self.replying {
@@ -278,10 +380,25 @@ impl CommandCenter {
                         theme.border
                     })
                     .child(
-                        Input::new(&self.reply)
-                            .appearance(false)
-                            .aria_label("Reply in your own words"),
-                    ),
+                        div().flex_1().min_w_0().child(
+                            Textarea::new(&self.reply)
+                                .appearance(false)
+                                .aria_label("Reply in your own words"),
+                        ),
+                    )
+                    // Once there's something to send.
+                    .when(typed, |el| {
+                        el.child(
+                            Button::new("reply-send")
+                                .small()
+                                .primary()
+                                .label("Send")
+                                .tooltip("Send your reply (Enter)")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.send_reply(window, cx)),
+                                ),
+                        )
+                    }),
             )
         } else {
             card

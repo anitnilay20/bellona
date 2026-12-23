@@ -10,6 +10,8 @@ members = [
     "crates/chat-ui",
     "crates/ide-core",
     "crates/ide-ui",
+    "crates/onboarding-core",
+    "crates/onboarding-ui",
     "crates/orchestrator-core",
     "crates/orchestrator-ui",
     "crates/terminal-core",

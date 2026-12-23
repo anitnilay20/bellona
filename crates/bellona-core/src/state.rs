@@ -558,6 +558,38 @@ impl StateStore {
         Ok(())
     }
 
+    /// Records `kind` on `epic` itself and returns its row id (for a stable event id).
+    pub fn record_epic_event(&self, epic: &str, kind: &str, payload_json: &str) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO events (epic_id, correlation_id, kind, payload_json)
+             VALUES (?1, ?1, ?2, ?3)",
+            params![epic, kind, payload_json],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// What was recorded about `epic` (on it, or with it as the correlation), oldest
+    /// first: row id, kind, payload JSON, and when (Unix seconds).
+    pub fn epic_events(&self, epic: &str) -> Result<Vec<(i64, String, String, i64)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, kind, payload_json, CAST(strftime('%s', created_at) AS INTEGER)
+             FROM events WHERE correlation_id = ?1 OR epic_id = ?1 ORDER BY id",
+        )?;
+        let rows = stmt
+            .query_map(params![epic], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn count_workers(&self, epic_id: &str) -> Result<usize> {
         let c: i64 = self.conn.lock().unwrap().query_row(
             "SELECT COUNT(*) FROM workers WHERE epic_id = ?1",

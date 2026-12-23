@@ -63,6 +63,87 @@ pub fn worker_hello(scope: &WorkerScope) -> String {
     .to_string()
 }
 
+/// The notification a bridge may send first, naming who is on the other end
+/// ("Chat · Claude Code"), so what they do in the browser can say so.
+pub const CALLER_HELLO: &str = "bellona/caller";
+
+/// The line a bridge sends to name its caller.
+pub fn caller_hello(name: &str) -> String {
+    json!({ "jsonrpc": "2.0", "method": CALLER_HELLO, "params": { "name": name } }).to_string()
+}
+
+/// The notification a bridge sends first when its caller may only read: the
+/// orchestrator's and coordinators' answers. Such a connection sees only the Command
+/// Center's read-only tools.
+pub const READ_ONLY_HELLO: &str = "bellona/read-only";
+
+/// The line a read-only bridge sends before anything else.
+pub fn read_only_hello() -> String {
+    json!({ "jsonrpc": "2.0", "method": READ_ONLY_HELLO }).to_string()
+}
+
+fn is_read_only_hello(line: &str) -> bool {
+    serde_json::from_str::<Value>(line.trim()).is_ok_and(|v| {
+        v.get("method").and_then(Value::as_str) == Some(READ_ONLY_HELLO) && v.get("id").is_none()
+    })
+}
+
+/// What a read-only caller is told when it connects.
+const READ_ONLY_INSTRUCTIONS: &str = "Bellona's Command Center, read only: what waits on the \
+user (list_needs), how a quest is going (quest_status), the coordinators (list_coordinators, \
+coordinator_brief) and where workers can run (list_environments). You can't change anything \
+here: say what you found, and for changes tell the user to ask for them as a task.";
+
+fn read_caller_hello(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("method")?.as_str()? != CALLER_HELLO || v.get("id").is_some() {
+        return None;
+    }
+    let name = v.get("params")?.get("name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.chars().take(80).collect())
+}
+
+/// The client's own name from an `initialize` request (`"claude-code"`), for callers
+/// whose bridge didn't name them.
+fn client_name(line: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(line.trim()).ok()?;
+    if v.get("method")?.as_str()? != "initialize" {
+        return None;
+    }
+    let name = v.pointer("/params/clientInfo/name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.chars().take(80).collect())
+}
+
+/// A client's name as people know it (`"claude-code"` → `"Claude Code"`).
+fn client_display(client: &str) -> String {
+    match client {
+        "claude-code" => "Claude Code".into(),
+        "codex-mcp-client" | "codex" => "Codex".into(),
+        "gemini-cli-mcp-client" | "gemini-cli" => "Gemini".into(),
+        other => other
+            .split(['-', '_'])
+            .filter(|w| !w.is_empty() && *w != "mcp" && *w != "client")
+            .map(|w| {
+                let mut c = w.chars();
+                c.next()
+                    .map(|f| f.to_uppercase().chain(c).collect::<String>())
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+/// "Chat · Claude Code": the bridge's name for the caller and its client's.
+fn caller_name(label: Option<&str>, client: Option<&str>) -> Option<String> {
+    let client = client.map(client_display).filter(|c| !c.is_empty());
+    match (label, client) {
+        (Some(l), Some(c)) => Some(format!("{l} · {c}")),
+        (Some(l), None) => Some(l.to_string()),
+        (None, c) => c,
+    }
+}
+
 fn read_worker_hello(line: &str) -> Option<WorkerScope> {
     let v: Value = serde_json::from_str(line.trim()).ok()?;
     if v.get("method")?.as_str()? != WORKER_HELLO || v.get("id").is_some() {
@@ -103,8 +184,10 @@ These tools report to the user's Command Center; your task and area are filled i
 - bellona_submit_evidence: once you've run the tests or checks, whether they passed and what you ran.\n\
 - bellona_request_lease: before you must change a file outside your area.\n\
 - bellona_request_dependency: when another area has to change something for you.\n\
-- bellona_ask_decision: when only the user can choose, instead of guessing. The question \
-goes to their Inbox; end your turn saying what you're waiting for, and their answer comes \
+- bellona_ask_decision: when only the user can choose, instead of guessing; when you need \
+them to do something you can't (sign in somewhere, run a command on their machine, look at \
+something); and when your checks failed and you can't fix it. Don't only say it in your \
+reply: ask, saying exactly what they need to do. The question goes to their Inbox; end your turn saying what you're waiting for, and their answer comes \
 back as your next message."
     )
 }
@@ -180,6 +263,75 @@ impl McpServer {
 
     /// [`Self::handle_line`] for a connection from `worker`.
     pub fn handle_line_as(&self, line: &str, worker: Option<&WorkerScope>) -> Option<String> {
+        self.handle_line_from(line, worker, None)
+    }
+
+    /// [`Self::handle_line_from`] for a caller that may only read (see
+    /// [`READ_ONLY_HELLO`]): it lists and calls only the Command Center's read-only tools.
+    pub fn handle_line_read_only(&self, line: &str, caller: Option<&str>) -> Option<String> {
+        use orchestrator_core::agent::READ_ONLY_TOOLS;
+        let req: JsonRpcRequest = match serde_json::from_str(line.trim()) {
+            Ok(r) => r,
+            Err(_) => return self.handle_line_from(line, None, caller),
+        };
+        req.id.as_ref()?;
+        let id = req.id.clone().unwrap_or(Value::Null);
+        let mut resp = match req.method.as_str() {
+            "tools/call" => {
+                let name = req
+                    .params
+                    .as_ref()
+                    .and_then(|p| p.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !READ_ONLY_TOOLS.contains(&name) || self.orchestrator_dispatch.is_none() {
+                    JsonRpcResponse {
+                        jsonrpc: "2.0",
+                        id,
+                        result: Some(tool_error(format!(
+                            "{name} isn't available here: this connection only reads. Tell \
+                             the user to ask for the change as a task."
+                        ))),
+                        error: None,
+                    }
+                } else {
+                    self.handle_request_from(&req, None, caller)
+                }
+            }
+            _ => self.handle_request_from(&req, None, caller),
+        };
+        if let Some(result) = resp.result.as_mut() {
+            match req.method.as_str() {
+                "initialize" => result["instructions"] = json!(READ_ONLY_INSTRUCTIONS),
+                "tools/list" => {
+                    if let Some(tools) = result.get_mut("tools").and_then(Value::as_array_mut) {
+                        tools.retain(|t| {
+                            t["name"]
+                                .as_str()
+                                .is_some_and(|n| READ_ONLY_TOOLS.contains(&n))
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        serde_json::to_string(&resp).ok()
+    }
+
+    /// Whether `worker` is a setup coordinator's: it gets the Command Center's tools that
+    /// change Bellona's setup ([`orchestrator_core::agent::SETUP_TOOLS`]).
+    fn setup_worker(&self, worker: Option<&WorkerScope>) -> bool {
+        self.orchestrator_dispatch.is_some()
+            && worker.is_some_and(|w| orchestrator_core::coordinators::is_setup_id(&w.domain))
+    }
+
+    /// [`Self::handle_line_as`], naming the caller (see [`CALLER_HELLO`]).
+    pub fn handle_line_from(
+        &self,
+        line: &str,
+        worker: Option<&WorkerScope>,
+        caller: Option<&str>,
+    ) -> Option<String> {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             return None;
@@ -200,7 +352,7 @@ impl McpServer {
         // JSON-RPC notifications have no `id` and expect no response.
         req.id.as_ref()?;
 
-        let resp = self.handle_request_as(&req, worker);
+        let resp = self.handle_request_from(&req, worker, caller);
         serde_json::to_string(&resp).ok()
     }
 
@@ -215,8 +367,18 @@ impl McpServer {
         req: &JsonRpcRequest,
         worker: Option<&WorkerScope>,
     ) -> JsonRpcResponse {
+        self.handle_request_from(req, worker, None)
+    }
+
+    /// [`Self::handle_request_as`], naming the caller (see [`CALLER_HELLO`]).
+    pub fn handle_request_from(
+        &self,
+        req: &JsonRpcRequest,
+        worker: Option<&WorkerScope>,
+        caller: Option<&str>,
+    ) -> JsonRpcResponse {
         if self.for_workers {
-            return self.handle_worker_request(req, worker);
+            return self.handle_worker_request(req, worker, caller);
         }
         let id = req.id.clone().unwrap_or(Value::Null);
         match req.method.as_str() {
@@ -345,7 +507,7 @@ impl McpServer {
                     error: None,
                 }
             }
-            "tools/call" => self.handle_tool_call(id, req.params.as_ref()),
+            "tools/call" => self.handle_tool_call(id, req.params.as_ref(), caller),
             other => JsonRpcResponse {
                 jsonrpc: "2.0",
                 id,
@@ -361,6 +523,7 @@ impl McpServer {
         &self,
         req: &JsonRpcRequest,
         worker: Option<&WorkerScope>,
+        caller: Option<&str>,
     ) -> JsonRpcResponse {
         let id = req.id.clone().unwrap_or(Value::Null);
         let ok = |result: Value| JsonRpcResponse {
@@ -418,6 +581,18 @@ impl McpServer {
                         }
                     })
                     .collect();
+                let mut tools = tools;
+                if self.setup_worker(worker) {
+                    tools.extend(
+                        listed(orchestrator_core::agent::tools::list())
+                            .into_iter()
+                            .filter(|t| {
+                                t["name"].as_str().is_some_and(|n| {
+                                    orchestrator_core::agent::SETUP_TOOLS.contains(&n)
+                                })
+                            }),
+                    );
+                }
                 ok(json!({ "tools": tools }))
             }
             "tools/call" => {
@@ -428,6 +603,11 @@ impl McpServer {
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 let browser_tool = self.browser_tool_names().iter().any(|t| t == name);
+                if self.setup_worker(worker)
+                    && orchestrator_core::agent::SETUP_TOOLS.contains(&name)
+                {
+                    return self.handle_tool_call(id, req.params.as_ref(), caller);
+                }
                 if !WORKER_TOOLS.contains(&name) && !browser_tool {
                     return ok(tool_error(format!(
                         "{name} isn't available to workers. Use your own file and shell tools \
@@ -490,7 +670,7 @@ impl McpServer {
                         };
                     }
                 }
-                self.handle_tool_call(id, Some(&params))
+                self.handle_tool_call(id, Some(&params), caller)
             }
             "ping" => ok(json!({})),
             other => JsonRpcResponse {
@@ -563,7 +743,12 @@ impl McpServer {
             .collect()
     }
 
-    fn handle_tool_call(&self, id: Value, params: Option<&Value>) -> JsonRpcResponse {
+    fn handle_tool_call(
+        &self,
+        id: Value,
+        params: Option<&Value>,
+        caller: Option<&str>,
+    ) -> JsonRpcResponse {
         let Some(p) = params else {
             return JsonRpcResponse {
                 jsonrpc: "2.0",
@@ -803,7 +988,10 @@ impl McpServer {
                         error: None,
                     };
                 }
-                if let Ok(cmd) = browser_core::agent::tools::parse(other, &args) {
+                if let Ok(mut cmd) = browser_core::agent::tools::parse(other, &args) {
+                    if let Some(who) = caller {
+                        cmd.set_by(who);
+                    }
                     if let Some(dispatch) = &self.browser_dispatch {
                         let rx = dispatch(cmd);
                         let out = rx.recv().unwrap_or_else(|_| {
@@ -953,20 +1141,46 @@ async fn handle_unix_client(server: Arc<McpServer>, stream: UnixStream) -> Resul
     let mut lines = BufReader::new(reader).lines();
     // On a workers' socket, the bridge names its worker first.
     let mut worker = None;
+    // Who is on the other end: as its bridge named it, and as its client calls itself.
+    let mut label: Option<String> = None;
+    let mut client: Option<String> = None;
+    let mut caller: Option<String> = None;
+    // A read-only caller (the orchestrator's answers) sees only read-only tools.
+    let mut read_only = false;
     while let Some(line) = lines.next_line().await? {
+        if !server.for_workers && is_read_only_hello(&line) {
+            read_only = true;
+            continue;
+        }
         if server.for_workers
             && let Some(scope) = read_worker_hello(&line)
         {
             worker = Some(scope);
             continue;
         }
+        if let Some(name) = read_caller_hello(&line) {
+            label = Some(name);
+            caller = caller_name(label.as_deref(), client.as_deref());
+            continue;
+        }
+        if let Some(name) = client_name(&line) {
+            client = Some(name);
+            caller = caller_name(label.as_deref(), client.as_deref());
+        }
         // Tool calls can wait on the user (a browser page, an IDE edit): off the reactor.
         let srv = server.clone();
         let scope = worker.clone();
-        let reply = tokio::task::spawn_blocking(move || srv.handle_line_as(&line, scope.as_ref()))
-            .await
-            .ok()
-            .flatten();
+        let who = caller.clone();
+        let reply = tokio::task::spawn_blocking(move || {
+            if read_only {
+                srv.handle_line_read_only(&line, who.as_deref())
+            } else {
+                srv.handle_line_from(&line, scope.as_ref(), who.as_deref())
+            }
+        })
+        .await
+        .ok()
+        .flatten();
         if let Some(resp) = reply {
             writer.write_all(resp.as_bytes()).await?;
             writer.write_all(b"\n").await?;
@@ -987,8 +1201,38 @@ pub async fn bridge_stdio_to_unix_as(
     socket_path: &Path,
     worker: Option<&WorkerScope>,
 ) -> Result<()> {
+    bridge_stdio_to_unix_named(socket_path, worker, None).await
+}
+
+/// [`bridge_stdio_to_unix_as`], naming the caller too (see [`CALLER_HELLO`]).
+pub async fn bridge_stdio_to_unix_named(
+    socket_path: &Path,
+    worker: Option<&WorkerScope>,
+    caller: Option<&str>,
+) -> Result<()> {
+    bridge_stdio_to_unix_scoped(socket_path, worker, caller, false).await
+}
+
+/// [`bridge_stdio_to_unix_named`], for a caller that may only read when `read_only`
+/// (see [`READ_ONLY_HELLO`]).
+pub async fn bridge_stdio_to_unix_scoped(
+    socket_path: &Path,
+    worker: Option<&WorkerScope>,
+    caller: Option<&str>,
+    read_only: bool,
+) -> Result<()> {
     let stream = UnixStream::connect(socket_path).await?;
     let (sock_read, mut sock_write) = stream.into_split();
+    if read_only {
+        sock_write.write_all(read_only_hello().as_bytes()).await?;
+        sock_write.write_all(b"\n").await?;
+        sock_write.flush().await?;
+    }
+    if let Some(name) = caller.filter(|n| !n.trim().is_empty()) {
+        sock_write.write_all(caller_hello(name).as_bytes()).await?;
+        sock_write.write_all(b"\n").await?;
+        sock_write.flush().await?;
+    }
     if let Some(worker) = worker {
         sock_write
             .write_all(worker_hello(worker).as_bytes())
@@ -1160,6 +1404,45 @@ mod tests {
     }
 
     #[test]
+    fn a_page_an_agent_opens_says_who_asked_and_why() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let dispatch: browser_core::agent::Dispatch = Arc::new(|command| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let text = match command {
+                browser_core::agent::Command::NewTab { by, reason, .. } => {
+                    format!("{by:?} / {reason:?}")
+                }
+                _ => "other".to_string(),
+            };
+            tx.send(browser_core::agent::ToolOutput::text(text))
+                .unwrap();
+            rx
+        });
+        let mcp = McpServer::new(engine).with_browser_dispatch(dispatch);
+        let line = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "new_tab", "arguments": {
+                "url": "http://localhost:3000", "reason": "to check the sign-in page" } },
+        })
+        .to_string();
+        let who = caller_name(Some("Chat"), Some("claude-code"));
+        assert_eq!(who.as_deref(), Some("Chat · Claude Code"));
+        let out = mcp.handle_line_from(&line, None, who.as_deref()).unwrap();
+        assert!(
+            out.contains(r#"Some(\"Chat · Claude Code\") / Some(\"to check the sign-in page\")"#),
+            "{out}"
+        );
+        assert_eq!(
+            read_caller_hello(&caller_hello("Chat")).as_deref(),
+            Some("Chat")
+        );
+        assert_eq!(
+            caller_name(None, Some("codex-mcp-client")).as_deref(),
+            Some("Codex")
+        );
+    }
+
+    #[test]
     fn the_command_centers_tools_create_coordinators_through_the_app() {
         let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
         let listed = |mcp: &McpServer| {
@@ -1202,6 +1485,82 @@ mod tests {
                 .contains("created payments for services/payments/**"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn read_only_callers_and_setup_workers_get_their_own_tools() {
+        let engine = Arc::new(CoreEngine::open_in_memory().unwrap());
+        let dispatch = || -> orchestrator_core::agent::Dispatch {
+            Arc::new(|command| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                tx.send(orchestrator_core::agent::ToolOutput::text(format!(
+                    "ran {command:?}"
+                )))
+                .unwrap();
+                rx
+            })
+        };
+        let line = |id: u32, method: &str, params: Value| {
+            json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string()
+        };
+        let mcp = McpServer::new(engine.clone()).with_orchestrator_dispatch(dispatch());
+        assert!(is_read_only_hello(&read_only_hello()));
+
+        // Read only: only the Command Center's read tools are listed or run.
+        let list = mcp
+            .handle_line_read_only(&line(1, "tools/list", json!({})), None)
+            .unwrap();
+        assert!(list.contains("list_coordinators") && list.contains("list_needs"));
+        assert!(!list.contains("create_coordinator") && !list.contains("bellona_heartbeat"));
+        let call = |name: &str| {
+            mcp.handle_line_read_only(
+                &line(2, "tools/call", json!({ "name": name, "arguments": {} })),
+                None,
+            )
+            .unwrap()
+        };
+        assert!(call("list_environments").contains("ran ListEnvironments"));
+        let refused = call("create_coordinator");
+        assert!(
+            refused.contains("only reads") && !refused.contains("ran "),
+            "{refused}"
+        );
+        let init = mcp
+            .handle_line_read_only(&line(3, "initialize", json!({})), None)
+            .unwrap();
+        assert!(init.contains("read only"));
+
+        // Workers: the setup coordinator's may change Bellona's setup; others may not.
+        let workers = McpServer::new(engine)
+            .with_orchestrator_dispatch(dispatch())
+            .for_workers();
+        let scope = |domain: &str| WorkerScope {
+            task_id: "t1".into(),
+            domain: domain.into(),
+        };
+        let tools = |domain: &str| {
+            workers
+                .handle_line_as(&line(4, "tools/list", json!({})), Some(&scope(domain)))
+                .unwrap()
+        };
+        assert!(tools("setup").contains("add_environment"));
+        assert!(!tools("web").contains("add_environment"));
+        let add = |domain: &str| {
+            workers
+                .handle_line_as(
+                    &line(
+                        5,
+                        "tools/call",
+                        json!({ "name": "add_environment", "arguments": {
+                            "name": "sso-box", "host": "sso.lan",
+                        }}),
+                    ),
+                    Some(&scope(domain)),
+                )
+                .unwrap()
+        };
+        assert!(add("setup").contains("ran AddEnvironment"));
+        assert!(add("web").contains("isn't available to workers"));
     }
 
     #[tokio::test]

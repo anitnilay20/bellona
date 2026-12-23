@@ -44,7 +44,7 @@ impl CommandCenter {
             CoordinatorTab::Links => self.links_tab(s, c, now, theme, cx),
             CoordinatorTab::Memory => memory_tab(s, c, now, theme),
         };
-        let chat = self.side_chat(&c.id, theme, window, cx);
+        let chat = self.side_chat(s, &c.id, theme, window, cx);
         h_flex()
             .size_full()
             .child(
@@ -80,8 +80,10 @@ impl CommandCenter {
 
     /// The host's chat with this coordinator, made once and kept; a placeholder without a
     /// factory.
+    /// The chat with the coordinator: the host's, if it gave one, else the built-in one.
     fn side_chat(
         &mut self,
+        s: &Snapshot,
         id: &str,
         theme: &Theme,
         window: &mut Window,
@@ -95,30 +97,7 @@ impl CommandCenter {
                 .clone();
             return view.into_any_element();
         }
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Chat with {id}")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "The app shows its chat with this coordinator here: ask about its \
-                         quests, its scope or what it remembers.",
-                    ),
-            )
-            .into_any_element()
+        self.coordinator_chat(id, s, theme, cx).into_any_element()
     }
 
     fn coordinator_tabs(
@@ -192,6 +171,20 @@ impl CommandCenter {
                     .iter()
                     .filter(|w| w.quest.as_deref() == Some(q.id.as_str()))
                     .collect();
+                // Opening a quest shows what's going on: the chat of the worker on it now
+                // (a live one, the latest to act), else Quest detail.
+                let live = workers
+                    .iter()
+                    .filter(|w| !derive::effective_status(s, c, w).is_finished())
+                    .max_by_key(|w| w.last_activity_at.unwrap_or(0))
+                    .or_else(|| {
+                        workers
+                            .iter()
+                            .max_by_key(|w| w.last_activity_at.unwrap_or(0))
+                    })
+                    .map(|w| w.slug.clone());
+                let coordinator = c.id.clone();
+                let detail_id = q.id.clone();
                 v_flex()
                     .gap_1()
                     .child(
@@ -203,11 +196,34 @@ impl CommandCenter {
                                     .small()
                                     .ghost()
                                     .label(q.title.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_quest(id.clone(), cx)
+                                    .tooltip(if live.is_some() {
+                                        "Open the worker's chat: what it's doing now"
+                                    } else {
+                                        "Open the quest"
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| match &live {
+                                        Some(worker) => this.open_worker(
+                                            coordinator.clone(),
+                                            worker.clone(),
+                                            cx,
+                                        ),
+                                        None => this.open_quest(id.clone(), cx),
                                     })),
                             )
-                            .child(pill(stage, tone, theme)),
+                            .child(pill(stage, tone, theme))
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "coord-quest-detail-{}",
+                                    q.id
+                                )))
+                                .xsmall()
+                                .ghost()
+                                .label("Quest details")
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.open_quest(detail_id.clone(), cx),
+                                )),
+                            ),
                     )
                     .child(self.worker_table(s, c, &workers, now, theme, cx))
             }))
@@ -267,6 +283,7 @@ impl CommandCenter {
                 // Only a live worker compacts.
                 let ctx_warn = w.ctx_pct >= 80 && !status.is_finished();
                 let (coordinator, worker) = (c.id.clone(), w.slug.clone());
+                let (row_coordinator, row_worker) = (c.id.clone(), w.slug.clone());
                 let row = h_flex()
                     .items_center()
                     .text_sm()
@@ -381,10 +398,17 @@ impl CommandCenter {
                         })
                 });
                 v_flex()
+                    .id(SharedString::from(format!("coord-worker-row-{}", w.slug)))
                     .py_1p5()
                     .gap_1()
                     .border_t_1()
                     .border_color(theme.border)
+                    .rounded(px(6.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(theme.muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_worker(row_coordinator.clone(), row_worker.clone(), cx)
+                    }))
                     .child(row)
                     .children(report)
             }))

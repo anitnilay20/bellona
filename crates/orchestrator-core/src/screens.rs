@@ -184,11 +184,11 @@ pub fn quest_need<'a>(s: &'a Snapshot, q: &Quest, now: UnixSecs) -> Option<&'a N
 /// `info` (`bad` while CI fails or the quest is in conflict), later ones `border`; all
 /// `ok` once merged.
 pub fn stage_track(q: &Quest) -> [Token; 7] {
-    let current = Stage::ALL.iter().position(|s| *s == q.stage).unwrap_or(0);
+    let current = crate::text::stage_index(q.stage);
     let failing = q.prs.iter().any(|p| !p.merged && p.ci == CiState::Failing)
         || matches!(q.side, Some(SideState::Conflict | SideState::Failed));
     std::array::from_fn(|i| {
-        if q.stage == Stage::Merged {
+        if q.stage.is_done() {
             Token::Ok
         } else if i < current {
             Token::SidebarForeground

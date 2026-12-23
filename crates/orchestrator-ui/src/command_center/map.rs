@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Icon, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -27,7 +27,7 @@ use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, LineColor, Token},
     layout::{self, MapLayout},
-    model::{Coordinator, Snapshot, UnixSecs},
+    model::{Coordinator, Snapshot, UnixSecs, WorkerStatus},
     text,
 };
 
@@ -37,7 +37,7 @@ use crate::components::{
     mono_chip, pill, tip,
 };
 use crate::iso::{IsoGridCanvas, PlateSprites};
-use crate::settings::{MapStyle, OrchestratorSettings};
+use crate::settings::{MapStyle, OrchestratorSettings, update_settings};
 
 pub const MIN_ZOOM: f32 = 0.4;
 
@@ -136,9 +136,15 @@ pub struct MapState {
     /// Pixels the user dragged the map by.
     pub pan: (f32, f32),
     pub selected: Option<String>,
+    /// The piece under the pointer: a coordinator id, `worker:<coordinator>:<slug>`, or
+    /// `orchestrator`.
+    pub hovered: Option<String>,
+    /// Follows the `show_inactive` setting (set at each render).
     pub show_inactive: bool,
     /// The map's size at the last layout, for fitting and the minimap.
     size: Rc<Cell<(f32, f32)>>,
+    /// Pixels at the bottom the dock covers: the map fits and centers above them.
+    pub(super) bottom: f32,
     drag: Option<(Point<Pixels>, (f32, f32))>,
     sprites: Option<Rc<PlateSprites>>,
     /// Drawn as the tabletop (set from the settings at each render).
@@ -153,8 +159,10 @@ impl Default for MapState {
             zoom: None,
             pan: (0.0, 0.0),
             selected: None,
-            show_inactive: true,
+            hovered: None,
+            show_inactive: false,
             size: Rc::new(Cell::new((960.0, 600.0))),
+            bottom: 0.0,
             drag: None,
             sprites: None,
             tabletop: false,
@@ -180,11 +188,17 @@ impl Camera {
 }
 
 impl MapState {
+    /// The part of the map nothing floats over: its size less the dock's room.
+    fn view(&self) -> (f32, f32) {
+        let (w, h) = self.size.get();
+        (w, (h - self.bottom).max(160.0))
+    }
+
     fn fit(&self, l: &MapLayout) -> f32 {
         if self.tabletop {
-            return tabletop::fit(l, self.size.get());
+            return tabletop::fit(l, self.view());
         }
-        let (w, h) = self.size.get();
+        let (w, h) = self.view();
         let (min, max) = l.bounds();
         let fit = ((w - 80.0) / (max.x - min.x)).min((h - 80.0) / (max.y - min.y));
         // Below 70 % labels crowd; the rest is a drag away (and on the minimap).
@@ -193,7 +207,7 @@ impl MapState {
 
     fn camera(&self, l: &MapLayout) -> Camera {
         let zoom = self.zoom.unwrap_or_else(|| self.fit(l));
-        let (w, h) = self.size.get();
+        let (w, h) = self.view();
         let (min, max) = l.bounds();
         let cx = (min.x + max.x) / 2.0;
         let cy = (min.y + max.y) / 2.0;
@@ -252,6 +266,7 @@ impl CommandCenter {
             self.flat_layers(s, &l, now, gates, theme, cx)
         };
         let tabletop = self.map.tabletop;
+        let legend_open = OrchestratorSettings::get(cx).legend_open;
         let cam = self.map.camera(&l);
         let dragging = self.map.drag.is_some();
         div()
@@ -301,10 +316,46 @@ impl CommandCenter {
                 cx.notify();
             }))
             .children(layers)
-            .child(legend(theme))
+            .child(if legend_open {
+                super::chrome::fade_in(
+                    legend(theme).pr(px(28.)).child(
+                        div().absolute().top(px(4.)).right(px(4.)).child(
+                            Button::new("legend-close")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .tooltip("Hide the legend")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    update_settings(cx, |s| s.legend_open = false)
+                                })),
+                        ),
+                    ),
+                    "legend-fade",
+                    gates.motion,
+                )
+            } else {
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(12.))
+                    .child(
+                        Button::new("legend-open")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Info)
+                            .tooltip("What the lines mean")
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                update_settings(cx, |s| s.legend_open = true)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .children(self.project_pill(s, &l, theme, cx))
             // The minimap follows the flat camera; the tabletop fits on screen.
             .when(!tabletop, |el| {
-                el.child(minimap(&l, cam, self.map.size.get(), theme))
+                el.child(
+                    minimap(&l, cam, self.map.size.get(), theme).bottom(px(12.0 + self.map.bottom)),
+                )
             })
             .when_some(
                 self.map
@@ -313,6 +364,86 @@ impl CommandCenter {
                     .and_then(|id| s.coordinator(id)),
                 |el, c| el.child(self.detail_card(s, c, gates, theme, cx)),
             )
+    }
+
+    /// With one project on the map: `📁 name · k coordinators  +` at the bottom centre,
+    /// just above the dock (several projects keep their names on their tiles).
+    fn project_pill(
+        &self,
+        s: &Snapshot,
+        l: &MapLayout,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let [plate] = l.plates.as_slice() else {
+            return None;
+        };
+        let project = s.project(&plate.project)?;
+        let coordinators = s
+            .coordinators
+            .iter()
+            .filter(|c| c.project == project.id)
+            .count();
+        let pid = project.id.clone();
+        Some(
+            h_flex()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(px(self.map.bottom + 6.0))
+                .justify_center()
+                .child(
+                    h_flex()
+                        .h(px(26.))
+                        .pl_2()
+                        .pr_0p5()
+                        .gap_1p5()
+                        .items_center()
+                        .rounded(px(8.))
+                        .bg(theme.popover.opacity(0.94))
+                        .border_1()
+                        .border_color(theme.border)
+                        .text_xs()
+                        .whitespace_nowrap()
+                        .when(project.paused, |el| el.opacity(0.6))
+                        .child(
+                            Icon::new(IconName::Folder)
+                                .xsmall()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(project.name.clone()),
+                        )
+                        .child(div().text_color(theme.muted_foreground).child(format!(
+                            "· {coordinators} {}",
+                            if coordinators == 1 {
+                                "coordinator"
+                            } else {
+                                "coordinators"
+                            }
+                        )))
+                        .when(project.linked, |el| {
+                            el.child(pill("linked", Token::MutedForeground, theme))
+                        })
+                        .when(project.paused, |el| {
+                            el.child(pill("paused", Token::MutedForeground, theme))
+                        })
+                        .when(!project.linked, |el| {
+                            el.child(
+                                Button::new("project-pill-new")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Plus)
+                                    .tooltip(format!("New coordinator in {}", project.name))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.new_coordinator(&pid, window, cx)
+                                    })),
+                            )
+                        }),
+                ),
+        )
     }
 
     /// The flat map's layers, back to front.
@@ -402,6 +533,7 @@ impl CommandCenter {
         let show_units = zoom > 0.6;
         let show_slugs = zoom >= 1.4;
 
+        let several = l.plates.len() > 1;
         let plates = l.plates.iter().filter_map(|p| {
             let project = s.project(&p.project)?;
             let (x, y) = cam.at(p.center);
@@ -424,32 +556,35 @@ impl CommandCenter {
                             .bg(theme.muted.opacity(if full_iso { 0.2 } else { 0.35 }))
                             .when(project.linked, |el| el.border_dashed()),
                     )
-                    .child(
-                        h_flex()
-                            .w(px(w))
-                            .pt_1()
-                            .gap_1()
-                            .justify_center()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(project.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(project.stack.clone()),
-                            )
-                            .when(project.linked, |el| {
-                                el.child(pill("linked", Token::MutedForeground, theme))
-                            })
-                            .when(project.paused, |el| {
-                                el.child(pill("paused", Token::MutedForeground, theme))
-                            }),
-                    ),
+                    // One project: its name is the pill at the bottom instead.
+                    .when(several, |el| {
+                        el.child(
+                            h_flex()
+                                .w(px(w))
+                                .pt_1()
+                                .gap_1()
+                                .justify_center()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(project.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(project.stack.clone()),
+                                )
+                                .when(project.linked, |el| {
+                                    el.child(pill("linked", Token::MutedForeground, theme))
+                                })
+                                .when(project.paused, |el| {
+                                    el.child(pill("paused", Token::MutedForeground, theme))
+                                }),
+                        )
+                    }),
             )
         });
 
@@ -481,7 +616,11 @@ impl CommandCenter {
                         v_flex().items_center().child(
                             CoordinatorNode::new(s, c, now, gates)
                                 .when(zoom < 0.9, |node| {
-                                    node.label(format!("{} · {}", c.id, c.workers.len()))
+                                    node.label(format!(
+                                        "{} · {}",
+                                        orchestrator_core::coordinators::display_name(c),
+                                        c.workers.len()
+                                    ))
                                 })
                                 .selected(selected.as_deref() == Some(id.as_str()))
                                 .label_gap(px(if show_units {
@@ -581,11 +720,13 @@ impl CommandCenter {
             } else {
                 theme.border
             })
+            .cursor_pointer()
             .tooltip(tip(if routing {
-                "dispatcher · routing"
+                "Dispatcher · routing: click to see what it's routing"
             } else {
-                "dispatcher · idle"
-            }));
+                "Dispatcher · idle"
+            }))
+            .on_click(cx.listener(|this, _, _, cx| this.open_dispatcher(cx)));
 
         let mut layers = vec![
             IsoGridCanvas {
@@ -603,7 +744,8 @@ impl CommandCenter {
         layers
     }
 
-    /// The node's detail card (bottom right, 300 px).
+    /// The node's detail card (top right, 300 px), clear of the dock and the decision
+    /// card at the bottom.
     fn detail_card(
         &self,
         s: &Snapshot,
@@ -623,11 +765,12 @@ impl CommandCenter {
         let id = c.id.clone();
         let ask_id = c.id.clone();
         let edit_id = c.id.clone();
+        let split = (c.project.clone(), c.id.clone(), c.title.clone());
         let accent = identity(&c.id, theme);
         div()
             .absolute()
             .right(px(12.))
-            .bottom(px(12.))
+            .top(px(12.))
             .w(px(300.))
             .p_3()
             .rounded(px(14.))
@@ -656,7 +799,10 @@ impl CommandCenter {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(accent)
-                                                    .child(c.id.clone()),
+                                                    .child(
+                                                        orchestrator_core::coordinators::display_name(c)
+                                                            .to_string(),
+                                                    ),
                                             )
                                             .when(gates.levels, |el| {
                                                 el.child(
@@ -676,7 +822,10 @@ impl CommandCenter {
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
                                             .truncate()
-                                            .child(format!("{project} › {}", c.scope.join(", "))),
+                                            .child(format!(
+                                                "{project} › {}",
+                                                orchestrator_core::coordinators::area(c)
+                                            )),
                                     ),
                             )
                             .child(
@@ -717,14 +866,22 @@ impl CommandCenter {
                             )),
                     )
                     .child(v_flex().gap_1().children(c.workers.iter().map(|w| {
+                        let (open_c, open_w) = (c.id.clone(), w.slug.clone());
                         let status = derive::effective_status(s, c, w);
                         let style = derive::unit_style(status);
                         // What it last reported, under its row.
+                        // A finished worker's last report is its result: up to three lines.
+                        let finished = matches!(
+                            w.status,
+                            WorkerStatus::Completed
+                                | WorkerStatus::Failed
+                                | WorkerStatus::Terminated
+                        );
                         let report = (w.progress.is_some() || w.checks.is_some()).then(|| {
                             h_flex()
                                 .pl(px(16.))
                                 .gap_1p5()
-                                .items_center()
+                                .items_start()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
                                 .when_some(w.checks.as_ref(), |el, checks| {
@@ -732,7 +889,18 @@ impl CommandCenter {
                                     el.child(pill(label, tone, theme))
                                 })
                                 .when_some(w.progress.clone(), |el, progress| {
-                                    el.child(div().flex_1().min_w_0().truncate().child(progress))
+                                    el.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .line_clamp(3)
+                                            .when(finished, |el| el.text_color(theme.foreground))
+                                            .child(if finished {
+                                                format!("Result: {progress}")
+                                            } else {
+                                                progress
+                                            }),
+                                    )
                                 })
                         });
                         let row = h_flex()
@@ -777,7 +945,20 @@ impl CommandCenter {
                                     .text_color(theme.muted_foreground)
                                     .child(status.label()),
                             );
-                        v_flex().gap(px(2.)).child(row).children(report)
+                        v_flex()
+                            .id(SharedString::from(format!("detail-worker-{}", w.slug)))
+                            .gap(px(2.))
+                            .px_1()
+                            .py(px(2.))
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(|st| st.bg(theme.muted))
+                            .tooltip(tip("Open this worker: its chat and what it's doing"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_worker(open_c.clone(), open_w.clone(), cx)
+                            }))
+                            .child(row)
+                            .children(report)
                     })))
                     .when(c.guards.any(), |el| el.child(guard_pills(&c.guards, theme)))
                     .when(gates.stats, |el| el.child(stat_bars(stats, theme)))
@@ -796,6 +977,21 @@ impl CommandCenter {
                                     })),
                             )
                             .child(
+                                Button::new("detail-split")
+                                    .xsmall()
+                                    .outline()
+                                    .label("Split…")
+                                    .tooltip("Move some of its folders to a new coordinator")
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let (project, coordinator, title) = split.clone();
+                                        cx.emit(super::CommandCenterEvent::SplitCoordinator {
+                                            project,
+                                            coordinator,
+                                            title,
+                                        })
+                                    })),
+                            )
+                            .child(
                                 Button::new("detail-open")
                                     .xsmall()
                                     .outline()
@@ -809,18 +1005,9 @@ impl CommandCenter {
                                     .xsmall()
                                     .ghost()
                                     .label("Ask orchestrator about it")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let text = format!("About {}: ", ask_id);
-                                        this.dock.update(cx, |input, cx| {
-                                            input.set_value(text, window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                        if crate::settings::OrchestratorSettings::get(cx).input
-                                            == crate::settings::InputPlacement::Cmdk
-                                        {
-                                            this.cmdk_open = true;
-                                        }
-                                        cx.notify();
+                                    .tooltip("It answers in the conversation above its message box")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ask_about(&ask_id, cx)
                                     })),
                             ),
                     ),
@@ -851,6 +1038,9 @@ pub(super) fn guard_pills(g: &orchestrator_core::model::Guards, theme: &Theme) -
     }
     if g.ask_before_merge {
         pills.push(("asks before merge".to_string(), Token::MutedForeground));
+    }
+    if let Some(env) = &g.environment {
+        pills.push((format!("runs on · {env}"), Token::MutedForeground));
     }
     h_flex()
         .gap_1()
@@ -903,14 +1093,15 @@ fn legend(theme: &Theme) -> Div {
         h_flex()
             .gap_1p5()
             .items_center()
-            .child(
-                div()
+            // Drawn as filled bars: a dashed 1 px border vanishes in some themes.
+            .child(if dashed {
+                h_flex()
                     .w(px(16.))
-                    .h(px(0.))
-                    .border_t_1()
-                    .border_color(c)
-                    .when(dashed, |el| el.border_dashed()),
-            )
+                    .gap(px(2.))
+                    .children((0..3).map(|_| div().w(px(4.)).h(px(2.)).rounded_full().bg(c)))
+            } else {
+                h_flex().child(div().w(px(16.)).h(px(2.)).rounded_full().bg(c))
+            })
             .child(label)
     };
     v_flex()
@@ -926,9 +1117,9 @@ fn legend(theme: &Theme) -> Div {
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(line(theme.sidebar_foreground, false, "dispatch"))
-        .child(line(theme.warning, true, "waiting on you"))
+        .child(line(color(Token::Warn, theme), true, "waiting on you"))
         .child(line(theme.sidebar_foreground, true, "shared quest"))
-        .child(line(theme.danger, true, "conflict"))
+        .child(line(color(Token::Bad, theme), true, "conflict"))
 }
 
 /// The minimap (bottom left, 120 × 78): plates, coordinators and the visible area.

@@ -611,6 +611,18 @@ impl ChatView {
         self.template.display_name()
     }
 
+    /// The command that starts the agent (`claude`, `codex`), for telling the user what to
+    /// run.
+    pub(crate) fn agent_program(&self) -> String {
+        self.template
+            .program
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .or_else(|| self.template.remote_program.clone())
+            .unwrap_or_else(|| self.agent_name().to_lowercase())
+    }
+
     /// Runs another agent (a host's configured one): its backend, name, program,
     /// environment variables, extra arguments and where it runs, in `agent.cwd` when it
     /// runs on this Mac (an SSH host keeps its own folder). Starts a new conversation.

@@ -30,6 +30,8 @@ pub struct NavRail {
     pub active: Route,
     pub app_icon: Option<SharedString>,
     pub on_select: Option<RouteSelectCallback>,
+    /// An amber count on a route's button (the Command Center's waiting items).
+    pub badge: Option<(Route, usize)>,
 }
 
 impl Default for NavRail {
@@ -64,18 +66,25 @@ impl NavRail {
                 RailItem {
                     id: "rail-settings".into(),
                     icon: RailIcon::Kit(IconName::Settings),
-                    tooltip: "Settings & Onboarding".into(),
-                    route: Route::Settings(SettingRoutes::AgentOnboarding),
+                    tooltip: "Settings".into(),
+                    route: Route::Settings(SettingRoutes::Agents),
                 },
             ],
             active: Route::Chats,
             app_icon: None,
             on_select: None,
+            badge: None,
         }
     }
 
     pub fn active(mut self, active: Route) -> Self {
         self.active = active;
+        self
+    }
+
+    /// Shows `count` on `route`'s button while it's above 0.
+    pub fn badge(mut self, route: Route, count: usize) -> Self {
+        self.badge = (count > 0).then_some((route, count));
         self
     }
 

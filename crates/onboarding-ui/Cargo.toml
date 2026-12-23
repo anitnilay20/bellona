@@ -1,0 +1,25 @@
+[package]
+name = "onboarding-ui"
+description = "Bellona's setup flow (agents, the project wizard) and the Agents and Projects settings pages."
+version.workspace = true
+edition.workspace = true
+
+[features]
+# An in-memory host with sample agents and a sample project, for the design preview.
+fixtures = ["onboarding-core/fixtures"]
+
+[dependencies]
+onboarding-core = { path = "../onboarding-core" }
+orchestrator-core = { path = "../orchestrator-core" }
+orchestrator-ui = { path = "../orchestrator-ui" }
+gpui-kit = { workspace = true }
+bellona-components = { path = "../bellona-components" }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+onboarding-core = { path = "../onboarding-core", features = ["fixtures"] }
+tempfile = "3"
+
+[[example]]
+name = "setup"
+required-features = ["fixtures"]

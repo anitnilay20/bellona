@@ -12,7 +12,7 @@
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bellona_core::backends::{BackendKind, BoxFuture, WorkerBackend, WorkerEvent, WorkerTaskSpec};
@@ -31,11 +31,17 @@ struct Lines {
     partial: String,
     ready: Vec<String>,
     messages: std::collections::HashSet<String>,
+    /// The current message's whole text, for the question a turn may end with.
+    last: (String, String),
 }
 
 impl Lines {
     fn push(&mut self, message: &str, text: &str) {
         self.messages.insert(message.to_string());
+        if self.last.0 != message {
+            self.last = (message.to_string(), String::new());
+        }
+        self.last.1.push_str(text);
         self.partial.push_str(text);
         while let Some(at) = self.partial.find('\n') {
             let line: String = self.partial.drain(..=at).collect();
@@ -67,22 +73,54 @@ pub(crate) struct AgentWorker {
     pub protected: Vec<String>,
     /// The project's workers' MCP socket: Bellona's tools for this worker.
     pub mcp: Option<PathBuf>,
+    /// Another computer it runs on, over SSH ([`super::remote`]); here when `None`.
+    pub remote: Option<super::remote::RemoteRun>,
+    /// The approval mode the user picked for this task, over its coordinator's (the
+    /// user confirmed it when it went past a rule); the coordinator's when `None`.
+    pub approval: Option<ApprovalMode>,
 }
 
 /// The `--mcp-config` that connects one worker to the workers' socket, through this
 /// app's bridge (which names the worker to it).
+/// Workers told to stop (their quest cancelled, or moved to another coordinator), by task.
+static STOPPING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// How often a running worker checks whether it's been told to stop.
+const STOP_POLL: Duration = Duration::from_secs(1);
+
+/// Tells `task`'s worker to stop: it ends its agent within a second or so.
+pub(crate) fn stop(task: &str) {
+    let mut stopping = STOPPING.lock().unwrap_or_else(PoisonError::into_inner);
+    if !stopping.iter().any(|t| t == task) {
+        stopping.push(task.to_string());
+    }
+}
+
+/// Whether `task`'s worker was told to stop.
+pub(crate) fn stopping(task: &str) -> bool {
+    STOPPING
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .any(|t| t == task)
+}
+
 pub(crate) fn worker_mcp_config(
     exe: &std::path::Path,
     socket: &std::path::Path,
     task_id: &str,
     domain: &str,
+    name: &str,
 ) -> String {
+    let caller = format!("Worker {name} on {domain}");
     serde_json::json!({
         "mcpServers": {
             "bellona": {
                 "type": "stdio",
                 "command": exe,
-                "args": ["--mcp-bridge", socket, "--worker", task_id, "--domain", domain],
+                "args": [
+                    "--mcp-bridge", socket, "--worker", task_id, "--domain", domain,
+                    "--as", caller,
+                ],
             }
         }
     })
@@ -211,6 +249,111 @@ pub(crate) fn follow_up(
 }
 
 /// Whether the worker `task` still has a question waiting in the Inbox.
+/// Opens a question in the Inbox for the one `task` ended its turn with in `said`, unless
+/// it already has one waiting. Returns the question.
+fn ask_from_reply(
+    store: &bellona_core::StateStore,
+    task: &str,
+    domain: &str,
+    said: &str,
+) -> Option<String> {
+    let (question, options) = orchestrator_ui::orchestrator_core::talk::closing_question(said)?;
+    open_ask(store, task, domain, question, options)
+}
+
+/// Opens a question in the Inbox for a worker that ended its turn stuck without asking:
+/// its latest checks failed, or its reply asks the user to do something (see
+/// [`talk::needs_you`]). Each failure is asked about once (`asked`). Returns the question.
+fn ask_if_stuck(
+    store: &bellona_core::StateStore,
+    task: &str,
+    domain: &str,
+    said: &str,
+    asked: &mut HashSet<String>,
+) -> Option<String> {
+    let failed = store
+        .list_worker_timeline(task)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.task_id == task && r.kind.starts_with("checks_"))
+        .filter(|r| r.kind == "checks_failed")
+        .map(|r| r.message);
+    let (question, options) = orchestrator_ui::orchestrator_core::talk::needs_you(
+        said,
+        failed.as_deref().filter(|m| !asked.contains(*m)),
+    )?;
+    if !asked.insert(failed.unwrap_or_else(|| question.clone())) {
+        return None;
+    }
+    open_ask(store, task, domain, question, options)
+}
+
+/// Opens `question` in the Inbox for `task`, unless one is already waiting.
+fn open_ask(
+    store: &bellona_core::StateStore,
+    task: &str,
+    domain: &str,
+    question: String,
+    options: Vec<String>,
+) -> Option<String> {
+    let gates = store.list_all_decision_gates().unwrap_or_default();
+    if gates
+        .iter()
+        .any(|g| g.task_id == task && g.status == "pending")
+    {
+        return None;
+    }
+    store
+        .upsert_decision_gate(&DecisionGateRecord {
+            gate_id: format!("reply-{}", uuid::Uuid::new_v4().simple()),
+            task_id: task.to_string(),
+            domain: domain.to_string(),
+            question: question.clone(),
+            options,
+            answer: None,
+            answered_by: None,
+            status: "pending".into(),
+        })
+        .ok()?;
+    Some(question)
+}
+
+/// Reads a stderr line that is the agent's own log (`2026-12-22T05:22:03Z WARN
+/// codex_mcp_startup: …`): `None` for anything else, `Some(Some(note))` for what the user
+/// should know in plain words (an MCP server it skipped), `Some(None)` for the rest.
+fn agent_log(line: &str) -> Option<Option<String>> {
+    let mut parts = line.trim().splitn(3, char::is_whitespace);
+    let stamp = parts.next()?;
+    let level = parts.next()?;
+    let rest = parts.next().unwrap_or_default().trim();
+    let dated = stamp.len() >= 20
+        && stamp.as_bytes()[4] == b'-'
+        && stamp.as_bytes()[10] == b'T'
+        && stamp.chars().take(4).all(|c| c.is_ascii_digit());
+    if !dated || !["TRACE", "DEBUG", "INFO", "WARN", "ERROR"].contains(&level) {
+        return None;
+    }
+    let field = |key: &str| {
+        let start = rest.find(&format!("{key}=\""))? + key.len() + 2;
+        let end = rest[start..].find('"')?;
+        Some(rest[start..start + end].to_string())
+    };
+    if rest.contains("MCP server unavailable")
+        && let Some(server) = field("server_name")
+    {
+        let why = field("reason").unwrap_or_else(|| "it didn't start".into());
+        // "startup still pending" comes before the real reason; wait for that.
+        if why.starts_with("startup still pending") {
+            return Some(None);
+        }
+        return Some(Some(format!(
+            "The agent skipped the {server} MCP server: {why}. This is in the agent's own \
+             settings, not Bellona's."
+        )));
+    }
+    Some(None)
+}
+
 /// What the worker's chat says while an ask waits in the Inbox: its first line, kept short.
 fn waiting_note(kind: &str, target: &str) -> String {
     let first = target.lines().next().unwrap_or_default().trim();
@@ -258,18 +401,102 @@ impl WorkerBackend for AgentWorker {
                 .name
                 .clone()
                 .unwrap_or_else(|| self.options.kind.default_name().to_string());
+            // On another computer: the agent must be signed in there, or the run stops
+            // now, before anything is copied, and the user is asked to sign it in.
+            if let Some(r) = &self.remote {
+                let program = super::signin::binary(&self.label());
+                let _ = tx
+                    .send(WorkerEvent::PtyLine(format!(
+                        "Checking that {program} is signed in on {} over SSH.",
+                        r.name
+                    )))
+                    .await;
+                let (there, label) = (r.clone(), self.label());
+                let state =
+                    tokio::task::spawn_blocking(move || super::signin::check(&there, &label))
+                        .await
+                        .unwrap_or_default();
+                if state == onboarding_core::model::SignIn::NeedsSignIn {
+                    anyhow::bail!("Not logged in: `{program}` isn't signed in on {}.", r.name);
+                }
+            }
+            // And it must reach the project's git host by itself, to get the project there.
+            let mut settings = Vec::new();
+            if let Some(r) = &self.remote {
+                let _ = tx
+                    .send(WorkerEvent::PtyLine(format!(
+                        "Checking that {} can get this project from its git host.",
+                        r.name
+                    )))
+                    .await;
+                let (there, worktree) = (r.clone(), spec.worktree_path.clone());
+                let access = tokio::task::spawn_blocking(move || {
+                    super::remote::git_access(&there, &worktree, |cli| {
+                        super::signin::check(&there, cli)
+                    })
+                })
+                .await?;
+                match access {
+                    super::remote::Access::Ok(s) => settings = s,
+                    super::remote::Access::SignIn(cli) => {
+                        anyhow::bail!("Not logged in: `{cli}` isn't signed in on {}.", r.name)
+                    }
+                    super::remote::Access::Fail(why) => anyhow::bail!("{why}"),
+                }
+            }
+            // On another computer: the worktree goes there first, and the agent works in
+            // the copy.
+            let sent = match &self.remote {
+                Some(r) => {
+                    let _ = tx
+                        .send(WorkerEvent::PtyLine(format!(
+                            "Setting up the worktree on {} from its git host…",
+                            r.name
+                        )))
+                        .await;
+                    let (r, worktree, task, settings) = (
+                        r.clone(),
+                        spec.worktree_path.clone(),
+                        spec.task_id.to_string(),
+                        settings.clone(),
+                    );
+                    Some(
+                        tokio::task::spawn_blocking(move || {
+                            super::remote::send(&r, &worktree, &task, &settings)
+                        })
+                        .await??,
+                    )
+                }
+                None => None,
+            };
+            // Where the agent works: the worktree, or its copy on the other computer.
+            let workdir = sent
+                .as_ref()
+                .map_or_else(|| spec.worktree_path.clone(), |s| PathBuf::from(&s.dir));
             let mut options = self.options.clone();
-            options.cwd = spec.worktree_path.clone();
+            options.cwd = workdir.clone();
+            let approval = self.approval.unwrap_or(spec.approval);
             options.permission_mode =
-                agent_mode(options.kind, &name, spec.approval).map_err(anyhow::Error::msg)?;
-            protect(
-                &mut options,
-                spec.approval,
-                &spec.worktree_path,
-                &self.protected,
-            );
-            // Bellona's tools: the browser and reporting back, scoped to this worker.
+                agent_mode(options.kind, &name, approval).map_err(anyhow::Error::msg)?;
+            protect(&mut options, approval, &workdir, &self.protected);
+            if let Some(r) = &self.remote {
+                options.environment = chat_ui::chat_core::Environment::Ssh {
+                    host: r.target.clone(),
+                };
+                // macOS's sandbox is for this computer; the gate below and the check of
+                // what changed still keep protected folders out.
+                options.sandbox_profile = None;
+                let _ = tx
+                    .send(WorkerEvent::PtyLine(format!(
+                        "Running on {} over SSH.",
+                        r.name
+                    )))
+                    .await;
+            }
+            // Bellona's tools: the browser and reporting back, scoped to this worker. Over
+            // SSH they stay here.
             if let Some(socket) = &self.mcp
+                && self.remote.is_none()
                 && let Ok(exe) = std::env::current_exe()
             {
                 options.mcp_config = Some(worker_mcp_config(
@@ -277,6 +504,7 @@ impl WorkerBackend for AgentWorker {
                     socket,
                     &spec.task_id.to_string(),
                     &spec.domain,
+                    &orchestrator_ui::orchestrator_core::text::worker_name(&spec.prompt, false),
                 ));
             }
             let mut gate = PermissionGate::open(
@@ -284,8 +512,8 @@ impl WorkerBackend for AgentWorker {
                 &spec.task_id.to_string(),
                 &spec.domain,
                 self.globs.clone(),
-                spec.approval,
-                &spec.worktree_path,
+                approval,
+                &workdir,
             )?;
             gate.protected = self.protected.clone();
             let gate = Arc::new(gate);
@@ -298,13 +526,25 @@ impl WorkerBackend for AgentWorker {
             let mut end = None;
             // Text streams in pieces; it goes out a line at a time.
             let mut text = Lines::default();
+            // Notes already made from the agent's log, so each shows once.
+            let mut noted: HashSet<String> = HashSet::new();
+            // What it got stuck on that the user was already asked about.
+            let mut stuck_asked: HashSet<String> = HashSet::new();
             // After a turn, the worker waits for the user to answer what it asked, then
             // goes on in the same session with their answers. `told` is what it has.
             let mut told = HashSet::new();
             let mut waiting: Option<Duration> = None;
+            let mut stopped = false;
             loop {
+                if stopping(&task) {
+                    stopped = true;
+                    break;
+                }
                 let update = match waiting {
-                    None => updates.next().await,
+                    None => tokio::select! {
+                        update = updates.next() => update,
+                        _ = tokio::time::sleep(STOP_POLL) => continue,
+                    },
                     Some(delay) => tokio::select! {
                         update = updates.next() => update,
                         _ = tokio::time::sleep(delay) => {
@@ -398,15 +638,68 @@ impl WorkerBackend for AgentWorker {
                     AgentUpdate::Event(AgentEvent::TurnEnd(result)) => {
                         text.flush();
                         let failed = result.is_error;
+                        // Asked in its reply rather than through the ask tool: the
+                        // question goes to the Inbox all the same, and it waits for it.
+                        if !failed {
+                            let said = std::mem::take(&mut text.last).1;
+                            // Discovery's report, whole, for the orchestrator to hand out.
+                            if orchestrator_ui::orchestrator_core::coordinators::is_discovery_id(
+                                &spec.domain,
+                            ) && !said.trim().is_empty()
+                            {
+                                let _ = gate.store.append_worker_timeline(
+                                    &bellona_core::WorkerTimelineRecord {
+                                        task_id: task.clone(),
+                                        domain: spec.domain.clone(),
+                                        backend: name.clone(),
+                                        kind: "reply".into(),
+                                        message: said.clone(),
+                                    },
+                                );
+                            }
+                            // Stuck without asking (checks failed, or it wants the
+                            // user to do something): asked in the Inbox too.
+                            let asked = ask_from_reply(&gate.store, &task, &spec.domain, &said)
+                                .or_else(|| {
+                                    ask_if_stuck(
+                                        &gate.store,
+                                        &task,
+                                        &spec.domain,
+                                        &said,
+                                        &mut stuck_asked,
+                                    )
+                                });
+                            if let Some(question) = asked {
+                                let short: String = question.chars().take(90).collect();
+                                let note = format!(
+                                    "Asked you in the Inbox: {short}{}",
+                                    if short.len() < question.len() {
+                                        "…"
+                                    } else {
+                                        ""
+                                    }
+                                );
+                                let _ = tx.send(WorkerEvent::PtyLine(note.clone())).await;
+                                super::worker_chat::note(&task, &note);
+                            }
+                        }
                         end = Some(result);
                         if failed {
                             break;
                         }
                         waiting = Some(Duration::ZERO);
                     }
-                    AgentUpdate::Stderr(line) => {
-                        let _ = tx.send(WorkerEvent::PtyLine(line)).await;
-                    }
+                    AgentUpdate::Stderr(line) => match agent_log(&line) {
+                        // Plain text: shown as it is.
+                        None => {
+                            let _ = tx.send(WorkerEvent::PtyLine(line)).await;
+                        }
+                        // The agent's own log: one plain note per thing worth knowing.
+                        Some(Some(note)) if noted.insert(note.clone()) => {
+                            let _ = tx.send(WorkerEvent::PtyLine(note)).await;
+                        }
+                        Some(_) => tracing::debug!(task = %task, "{line}"),
+                    },
                     // Gone while it waited for an answer: it can't take it.
                     AgentUpdate::Exited(_) if waiting.is_some() && asking(&gate, &task) => {
                         end = None;
@@ -426,7 +719,32 @@ impl WorkerBackend for AgentWorker {
             agent.kill();
             // A question left when the run ends can't reach the worker any more.
             let _ = gate.store.cancel_worker_asks(&task, true);
+            // From the other computer: what it changed comes back to the worktree here.
+            let mut brought: Option<String> = None;
+            if let (Some(r), Some(sent)) = (self.remote.clone(), sent) {
+                let worktree = spec.worktree_path.clone();
+                let back = tokio::task::spawn_blocking(move || {
+                    let back = super::remote::fetch(&r, &worktree, &sent);
+                    super::remote::clean(&r, &sent);
+                    back
+                })
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|b| b);
+                if let Err(e) = back {
+                    brought = Some(format!("{e:#}"));
+                }
+            }
             let event = match end {
+                _ if brought.is_some() => WorkerEvent::Failed {
+                    error: brought.unwrap_or_default(),
+                },
+                _ if stopped => WorkerEvent::Failed {
+                    error: format!(
+                        "{name} was stopped: its task was cancelled or moved to another \
+                         coordinator."
+                    ),
+                },
                 Some(r) if !r.is_error => WorkerEvent::Completed {
                     summary: r.result.unwrap_or_else(|| format!("{name} finished")),
                 },
@@ -454,6 +772,40 @@ impl WorkerBackend for AgentWorker {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_worker_that_stops_stuck_asks_the_user_once() {
+        let store = bellona_core::StateStore::open_in_memory().unwrap();
+        let mut asked = HashSet::new();
+        // Nothing wrong: nothing to ask.
+        assert_eq!(
+            ask_if_stuck(&store, "t1", "setup", "All done.", &mut asked),
+            None
+        );
+        store
+            .append_worker_timeline(&bellona_core::WorkerTimelineRecord {
+                task_id: "t1".into(),
+                domain: "setup".into(),
+                backend: "worker".into(),
+                kind: "checks_failed".into(),
+                message: "Remote Codex login status still reports Not logged in.".into(),
+            })
+            .unwrap();
+        let q = ask_if_stuck(&store, "t1", "setup", "Created sso-dev.", &mut asked).unwrap();
+        assert!(q.contains("Not logged in"), "{q}");
+        let gate = store.list_all_decision_gates().unwrap();
+        assert_eq!(gate.len(), 1);
+        assert_eq!(gate[0].options[0], "I fixed it, check again");
+        // The same failure isn't asked about again.
+        let mut answered = gate[0].clone();
+        answered.status = "answered".into();
+        answered.answer = Some("I fixed it, check again".into());
+        store.upsert_decision_gate(&answered).unwrap();
+        assert_eq!(
+            ask_if_stuck(&store, "t1", "setup", "Checked.", &mut asked),
+            None
+        );
+    }
+
     use super::*;
 
     #[test]
@@ -463,6 +815,7 @@ mod tests {
             std::path::Path::new("/p/.bellona/workers.sock"),
             "task-7",
             "api",
+            "fix-login",
         );
         let v: serde_json::Value = serde_json::from_str(&config).unwrap();
         let bellona = &v["mcpServers"]["bellona"];
@@ -475,7 +828,9 @@ mod tests {
                 "--worker",
                 "task-7",
                 "--domain",
-                "api"
+                "api",
+                "--as",
+                "Worker fix-login on api"
             ])
         );
     }
@@ -586,6 +941,8 @@ mod tests {
             globs: vec!["**".into()],
             protected: vec!["db/**".into()],
             mcp: None,
+            remote: None,
+            approval: None,
         };
         let spec = WorkerTaskSpec {
             task_id: uuid::Uuid::new_v4(),
@@ -679,6 +1036,8 @@ while True:
             globs: vec!["api/**".into()],
             protected: Vec::new(),
             mcp: None,
+            remote: None,
+            approval: None,
         };
         let run = |approval| {
             let spec = WorkerTaskSpec {
@@ -885,6 +1244,8 @@ for line in sys.stdin:
             globs: vec!["api/**".into()],
             protected: Vec::new(),
             mcp: None,
+            remote: None,
+            approval: None,
         };
         let run = |task: uuid::Uuid| {
             let spec = WorkerTaskSpec {
@@ -972,5 +1333,153 @@ for line in sys.stdin:
         assert!(!log.exists());
         assert!(matches!(events.last(), Some(WorkerEvent::Completed { .. })));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    const QUESTIONING_ACP: &str = r#"
+import json, sys
+log = sys.argv[1]
+turns = 0
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    m = json.loads(line)
+    method = m.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        turns += 1
+        if turns > 1:
+            open(log, "w").write(m["params"]["prompt"][0]["text"])
+            text = "Closed"
+        else:
+            text = "It is already fixed on main.\n\nShould I close it or leave it open?\n\n- **Close it** now\n- Leave it open"
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {"stopReason": "end_turn"}})
+    elif "id" in m:
+        send({"jsonrpc": "2.0", "id": m["id"], "result": {}})
+"#;
+
+    #[test]
+    fn a_closing_question_becomes_an_inbox_item_and_the_answer_continues_the_session() {
+        use bellona_core::StateStore;
+        use std::time::Duration;
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("skipped: no python3 for the fake ACP agent");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("bellona-reply-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("questioning_acp.py");
+        std::fs::write(&script, QUESTIONING_ACP).unwrap();
+        let log = dir.join("answer.txt");
+        let db = dir.join("bellona.db");
+        let worker = AgentWorker {
+            options: AgentOptions {
+                kind: AgentKind::Acp,
+                name: Some("Fake ACP".into()),
+                program: Some("python3".into()),
+                extra_args: vec![script.display().to_string(), log.display().to_string()],
+                ..AgentOptions::default()
+            },
+            store: db.clone(),
+            globs: vec!["api/**".into()],
+            protected: Vec::new(),
+            mcp: None,
+            remote: None,
+            approval: None,
+        };
+        let task = uuid::Uuid::new_v4();
+        let spec = WorkerTaskSpec {
+            task_id: task,
+            epic_id: "e1".into(),
+            domain: "api".into(),
+            worktree_path: dir.clone(),
+            prompt: "Check VULN-1".into(),
+            command_override: None,
+            use_sandbox: false,
+            approval: ApprovalMode::FullAccess,
+        };
+        let inbox = {
+            let db = db.clone();
+            let task = task.to_string();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    let store = StateStore::open(&db).unwrap();
+                    let gates = store.list_open_decision_gates().unwrap();
+                    if let Some(g) = gates.iter().find(|g| g.task_id == task) {
+                        store
+                            .answer_decision_gate(&g.gate_id, "Close it now", "user")
+                            .unwrap();
+                        return Some(g.clone());
+                    }
+                }
+                None
+            })
+        };
+        let events = tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let (tx, mut rx) = mpsc::channel(64);
+            let run = worker.run_task(spec, tx);
+            let collect = async {
+                let mut events = Vec::new();
+                while let Some(e) = rx.recv().await {
+                    events.push(e);
+                }
+                events
+            };
+            let (result, events) = tokio::join!(run, collect);
+            result.unwrap();
+            events
+        });
+        let asked = inbox
+            .join()
+            .unwrap()
+            .expect("the closing question reached the Inbox");
+        assert!(asked.gate_id.starts_with("reply-"), "{}", asked.gate_id);
+        assert_eq!(asked.question, "Should I close it or leave it open?");
+        assert_eq!(asked.options, ["Close it now", "Leave it open"]);
+        let told = std::fs::read_to_string(&log).unwrap();
+        assert!(told.contains("Close it now"), "{told}");
+        let lines: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                WorkerEvent::PtyLine(l) => Some(l.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.starts_with("Asked you in the Inbox")),
+            "{lines:?}"
+        );
+        assert_eq!(lines.last(), Some(&"Closed"));
+        assert!(matches!(events.last(), Some(WorkerEvent::Completed { .. })));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_agents_own_log_is_folded_into_plain_notes() {
+        let pending = r#"2026-12-22T05:22:03.260663Z WARN codex_mcp_startup: MCP server unavailable server_name="datadog_us5" reason="startup still pending; omitted from this turn""#;
+        let auth = r#"2026-12-22T05:22:04.634144Z WARN codex_mcp_startup: MCP server unavailable server_name="datadog_us5" reason="authentication required; sign in to the MCP server""#;
+        let fatal = "2026-12-22T05:22:04.634090Z ERROR rmcp::transport::worker: worker quit with fatal: Transport channel closed";
+        assert_eq!(agent_log(pending), Some(None));
+        assert_eq!(agent_log(fatal), Some(None));
+        let note = agent_log(auth).unwrap().unwrap();
+        assert!(
+            note.starts_with(
+                "The agent skipped the datadog_us5 MCP server: authentication required"
+            ),
+            "{note}"
+        );
+        assert_eq!(agent_log("I'll check the task history first."), None);
+        assert_eq!(agent_log("2026 was a good year"), None);
     }
 }

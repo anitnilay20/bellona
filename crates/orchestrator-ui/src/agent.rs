@@ -23,6 +23,12 @@ pub fn dispatch(cx: &App) -> Option<Dispatch> {
         let (reply, answer_rx) = mpsc::channel();
         let out = match command {
             Command::CreateCoordinator(draft) => create(&store, *draft),
+            Command::AddEnvironment(draft) => match store.runtime() {
+                Some(runtime) => runtime
+                    .add_environment(draft)
+                    .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text),
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
             other => answer(&store.read(), store.now(), &other),
         };
         let _ = reply.send(out);
@@ -34,7 +40,10 @@ fn create(store: &Store, draft: orchestrator_core::coordinators::CoordinatorDraf
     let Some(runtime) = store.runtime() else {
         return ToolOutput::error("No project is open in the Command Center.");
     };
-    let scope = draft.scope.join(", ");
+    let scope = match draft.scope.is_empty() {
+        false => draft.scope.join(", "),
+        true => format!("tasks about {}", draft.guards.keywords.join(", ")),
+    };
     match runtime.save_coordinator(draft) {
         Ok(id) => {
             let s = store.read();

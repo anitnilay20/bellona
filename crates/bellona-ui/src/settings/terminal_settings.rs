@@ -50,13 +50,16 @@ fn appearance_page() -> SettingPage {
                 |cx| TerminalSettings::get(cx).font_family.clone(),
                 |val, cx| {
                     let font = val.trim().to_string();
-                    if !font.is_empty() {
+                    // A font the Mac doesn't have would stop the terminal drawing.
+                    if !font.is_empty() && crate::fonts::installed(cx, &font) {
                         terminal_ui::update_settings(cx, |s| s.font_family = font.into());
                     }
                 },
             ),
         )
-        .description("Monospace font used to render the terminal cell grid."),
+        .description(
+            "Monospace font used to render the terminal cell grid. Bellona ships with Fira Code; a font this Mac doesn't have is ignored.",
+        ),
         SettingItem::new(
             "Font size",
             SettingField::number_input(
@@ -72,7 +75,7 @@ fn appearance_page() -> SettingPage {
             "Line height",
             SettingField::number_input(
                 NumberFieldOptions { min: 1.0, max: 2.0, step: 0.05 },
-                |cx| TerminalSettings::get(cx).line_height as f64,
+                |cx| (TerminalSettings::get(cx).line_height as f64 * 100.).round() / 100.,
                 |val, cx| {
                     terminal_ui::update_settings(cx, |s| s.line_height = val as f32);
                 },

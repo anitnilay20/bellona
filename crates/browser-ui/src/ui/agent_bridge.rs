@@ -20,7 +20,7 @@ use serde_json::json;
 
 use super::{browser::BrowserWindow, tab::SETTINGS_URL};
 use crate::{
-    agent::{self, ACTIVITY_GLOW, Agent, Job},
+    agent::{self, ACTIVITY_GLOW, Agent, AgentUse, Job},
     engine::{
         TabId,
         agent::{AGENT_JS, World, evaluate_body, looks_like_expression, snapshot},
@@ -57,12 +57,22 @@ pub fn run(job: Job, cx: &mut App) {
     let Job { command, reply } = job;
     match command {
         Command::ListTabs => answer(&reply, list_tabs(cx)),
-        Command::NewTab { url, background } => new_tab(url, background, reply, cx),
+        Command::NewTab {
+            url,
+            background,
+            reason,
+            by,
+        } => new_tab(url, background, AgentUse { by, why: reason }, reply, cx),
         command => {
             let target = match resolve(command.tab(), cx) {
                 Ok(target) => target,
                 Err(message) => return answer(&reply, ToolOutput::error(message)),
             };
+            let (by, why) = match &command {
+                Command::Navigate { by, reason, .. } => (by.clone(), reason.clone()),
+                _ => (None, None),
+            };
+            agent::note_use(target.tab, by, why, cx);
             show_activity(&target, cx);
             on_tab(command, target, reply, cx);
         }
@@ -294,7 +304,7 @@ fn list_tabs(cx: &App) -> ToolOutput {
     ToolOutput::text(out)
 }
 
-fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
+fn new_tab(url: Option<String>, background: bool, used: AgentUse, reply: Reply, cx: &mut App) {
     let url = match url {
         Some(input) => match resolve_url(&input, cx) {
             Ok(url) => url,
@@ -304,7 +314,7 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
     };
     let since = Instant::now();
     let windows = Agent::windows(cx);
-    let opened_window = windows.is_empty();
+    let mut place = "";
     let before: Vec<TabId> = windows
         .iter()
         .flat_map(|(_, b)| b.read(cx).tabs.iter().map(|t| t.id).collect::<Vec<_>>())
@@ -315,8 +325,12 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
                 b.open_url_in_new_tab(url.clone(), !background, window, cx)
             });
         });
+    } else if agent::open_in_host_panel(url.clone(), cx) {
+        place = "in the browser panel";
     } else {
+        // No browser, and no panel in the host to show it in: a window of its own.
         crate::open_window(vec![url.clone()], 0, cx);
+        place = "in a new window";
     }
     cx.spawn(async move |cx| {
         // A new window appears asynchronously; find the tab that wasn't there before.
@@ -338,18 +352,23 @@ fn new_tab(url: Option<String>, background: bool, reply: Reply, cx: &mut App) {
             return answer(&reply, ToolOutput::error("The new tab did not open"));
         };
         cx.update(|cx| {
+            agent::note_use(tab, used.by, used.why, cx);
             if let Ok(target) = resolve(Some(tab as u64), cx) {
                 show_activity(&target, cx);
+                // Brought into view where the host hides its panel.
+                if !background {
+                    target
+                        .browser
+                        .update(cx, |_, cx| cx.emit(super::BrowserEvent::AgentOpened));
+                }
             }
         });
         let settled = settle(tab, since, Duration::ZERO, cx).await;
         let text = cx.update(|cx| {
-            let place = if opened_window {
-                "in a new window"
-            } else if background {
+            let place = if place.is_empty() && background {
                 "in the background"
             } else {
-                ""
+                place
             };
             let mut text = format!("Opened tab_id {tab} {place}: {}", page_line(tab, cx));
             if matches!(settled, Settled::StillLoading) {

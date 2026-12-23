@@ -41,6 +41,85 @@ pub struct Snapshot {
     /// What cleanup did today, for the recap.
     #[serde(default)]
     pub cleanup: Cleanup,
+    /// The conversation with the orchestrator, oldest first: the user's questions, its
+    /// answers, and what it reports on its own (a task sent, a worker finished).
+    #[serde(default)]
+    pub talk: Vec<TalkLine>,
+    /// Where workers can run, as set up in Bellona's settings.
+    #[serde(default)]
+    pub environments: Vec<RunEnvironment>,
+}
+
+/// Somewhere workers can run: this computer, another one over SSH, or a cloud service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnvironment {
+    pub id: String,
+    pub name: String,
+    pub kind: RunEnvironmentKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEnvironmentKind {
+    Local,
+    Ssh,
+    Cloud,
+}
+
+impl RunEnvironmentKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "this computer",
+            Self::Ssh => "SSH",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+/// Who said a [`TalkLine`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkFrom {
+    User,
+    Orchestrator,
+}
+
+/// One message in the conversation with the orchestrator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkLine {
+    /// Matched on update: a reply that's still being written is replaced by the answer.
+    pub id: String,
+    pub at: UnixSecs,
+    pub from: TalkFrom,
+    pub text: String,
+    #[serde(default)]
+    pub project: Option<ProjectId>,
+    /// The quest it's about, for "Open quest".
+    #[serde(default)]
+    pub quest: Option<QuestId>,
+    /// The worker it's about, for "Open chat": (coordinator, worker).
+    #[serde(default)]
+    pub worker: Option<(CoordinatorId, String)>,
+    /// Still being written (an agent is answering).
+    #[serde(default)]
+    pub pending: bool,
+    /// For a reply to a question: the question, so it can still be sent as a task.
+    #[serde(default)]
+    pub asked: Option<String>,
+    /// Said in a coordinator's own chat rather than to the orchestrator.
+    #[serde(default)]
+    pub coordinator: Option<CoordinatorId>,
+    /// Work the orchestrator offers to hand out (what discovery found), for "Start these".
+    #[serde(default)]
+    pub tasks: Vec<ProposedTask>,
+}
+
+/// A task the orchestrator would hand out, and the coordinator it would go to (`None`:
+/// routed when it starts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedTask {
+    pub text: String,
+    pub coordinator: Option<CoordinatorId>,
 }
 
 impl Snapshot {
@@ -235,6 +314,10 @@ pub struct Guards {
     pub agent: Option<AgentId>,
     /// Who created it; `None` for one from the project's own areas.
     pub created_by: Option<ActorKind>,
+    /// The environment its workers run on (by name), unless a task says where; `None`:
+    /// this computer.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 impl Guards {
@@ -246,6 +329,7 @@ impl Guards {
             || self.budget_usd.is_some()
             || self.max_workers.is_some()
             || self.ask_before_merge
+            || self.environment.is_some()
     }
 }
 
@@ -380,6 +464,8 @@ pub enum Stage {
     PrOpen,
     Ci,
     Merged,
+    /// Finished without merging: its workers changed nothing, or the user closed it.
+    Closed,
 }
 
 impl Stage {
@@ -402,7 +488,13 @@ impl Stage {
             Self::PrOpen => "PR open",
             Self::Ci => "CI",
             Self::Merged => "Merged",
+            Self::Closed => "Done",
         }
+    }
+
+    /// Nothing more happens to it: merged, or closed.
+    pub fn is_done(self) -> bool {
+        self >= Self::Merged
     }
 }
 
@@ -415,6 +507,8 @@ pub enum SideState {
     Paused,
     Blocked,
     Failed,
+    /// The user cancelled it: done, not failed.
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

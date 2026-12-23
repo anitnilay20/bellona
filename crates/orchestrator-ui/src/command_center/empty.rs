@@ -2,7 +2,7 @@
 //!
 //! - No projects: Onboard a project · Link another orchestrator.
 //! - No quests: "Give the orchestrator its first task", four example prompts that fill the
-//!   input, the ⌘K hint, and the coordinators asleep (`zz`).
+//!   input, the ⌘K hint, and the coordinators ready for work.
 //! - Cross-project: the open access items as inline cards over the orchestrator input,
 //!   one choice each, and one Continue that sends them all with one receipt.
 
@@ -93,6 +93,75 @@ impl CommandCenter {
         )
     }
 
+    /// Projects, but no coordinators yet: scan the project, or add one by hand.
+    pub(super) fn no_coordinators(
+        &self,
+        s: &Snapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // The project to fill: the first one this orchestrator owns.
+        let project = s
+            .projects
+            .iter()
+            .find(|p| !p.linked)
+            .or(s.projects.first())
+            .map(|p| (p.id.clone(), p.name.clone()));
+        let (id, name) = project.unwrap_or_default();
+        let scan = id.clone();
+        v_flex().size_full().items_center().justify_center().child(
+            v_flex()
+                .w(px(420.))
+                .p_5()
+                .gap_3()
+                .rounded(px(14.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("No coordinators yet"),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Scan {name} to find its parts, and Bellona suggests a coordinator \
+                     for each. Or add one yourself."
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-scan")
+                                .small()
+                                .primary()
+                                .icon(IconName::Search)
+                                .label("Scan the project")
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(CommandCenterEvent::ScanProject {
+                                        project: scan.clone(),
+                                    })
+                                })),
+                        )
+                        .child(
+                            Button::new("empty-add-coordinator")
+                                .small()
+                                .outline()
+                                .icon(IconName::Plus)
+                                .label("Add a coordinator")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.new_coordinator(&id, window, cx)
+                                })),
+                        ),
+                ),
+        )
+    }
+
     /// Projects, but no quests yet.
     pub(super) fn first_task(
         &self,
@@ -102,18 +171,11 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> Div {
         let _ = window;
-        let sleepers = s.coordinators.iter().take(8).map(|c| {
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(mono_chip(c.id.clone(), theme))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("zz"),
-                )
-        });
+        let sleepers = s
+            .coordinators
+            .iter()
+            .take(8)
+            .map(|c| mono_chip(c.id.clone(), theme));
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(480.))

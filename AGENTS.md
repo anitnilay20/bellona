@@ -1,5 +1,13 @@
 # Bellona Agent Instructions
 
+## Rules for every UI crate (`bellona-ui`, `orchestrator-ui`, `chat-ui`, `ide-ui`, …)
+
+Check these before finishing any UI change:
+
+1. **Lists are `List` / `ListItem`.** Any list of things (dropdown and menu choices, filters, pickers, search results, rows in a panel) renders each entry as a `gpui_kit::component::list::ListItem`, and a dropdown is a `Popover` holding those rows. Never hand-build rows from `div`s or stacked `Button`s.
+2. **Everything clickable shows it.** Every clickable element has a hover effect and `.cursor_pointer()`. `ListItem` and `Button` already have both; a clickable `div` needs `.hover(...)` and `.cursor_pointer()` (but never chain `.hover(...)` on a `ListItem`: it panics under `gpui-fast`).
+3. **The selected choice is marked.** In a list of choices, the current one is `.selected(true)` (or carries a check), so you can see what's picked.
+
 ## `bellona-ui` Architecture & Conventions
 
 1. **`mod.rs` + `ui.rs` Feature Split:**

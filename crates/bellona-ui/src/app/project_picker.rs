@@ -16,7 +16,6 @@ use gpui_kit::{
 
 use crate::app::App;
 use crate::components::radius;
-use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::SettingsStore;
 
 impl App {
@@ -141,9 +140,10 @@ impl App {
                             .cursor_pointer()
                             .on_click(move |_, window, cx| {
                                 st.update(cx, |s, cx| s.dismiss(window, cx));
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::ProjectOnboarding));
-                                });
+                                crate::setup_route::open_setup(
+                                    crate::setup_route::SetupStart::NewProject,
+                                    cx,
+                                );
                             })
                             .child(
                                 h_flex()

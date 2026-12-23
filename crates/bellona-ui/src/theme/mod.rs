@@ -123,9 +123,12 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) -> bool {
 
 /// Applies any `gpui-kit` `ThemeConfig` JSON theme onto the active global `Theme`.
 pub fn apply_theme(cfg: &Rc<ThemeConfig>, cx: &mut App) {
+    let (ui_font, code_font) = crate::fonts::chosen(cx);
     Theme::change(cfg.mode, None, cx);
     Theme::update(cx, |current| {
         current.apply_config(cfg);
+        current.font_family = ui_font;
+        current.mono_font_family = code_font;
         current.scrollbar_mode = ScrollbarMode::Hover;
     });
 }

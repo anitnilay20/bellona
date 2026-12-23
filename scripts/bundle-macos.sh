@@ -52,6 +52,10 @@ cat > "$app/Contents/Info.plist" <<EOF
   <key>CFBundleVersion</key><string>${version:-0.1.0}</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Bellona's browser uses Bluetooth to sign in with a passkey on your phone.</string>
+  <key>NSCameraUsageDescription</key><string>Websites in Bellona's browser can ask to use the camera.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Bellona uses the microphone for voice input in chat, and websites in its browser can ask to use it.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Bellona turns your voice into text for chat messages.</string>
 </dict>
 </plist>
 EOF

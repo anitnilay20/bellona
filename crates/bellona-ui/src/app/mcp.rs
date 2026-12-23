@@ -58,7 +58,8 @@ impl App {
                 serde_json::json!({
                     "type": "stdio",
                     "command": exe,
-                    "args": ["--mcp-bridge", socket],
+                    // Named, so a page it opens in the browser says it came from the chat.
+                    "args": ["--mcp-bridge", socket, "--as", "Chat"],
                 }),
             );
         }

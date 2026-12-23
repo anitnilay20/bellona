@@ -112,14 +112,20 @@ impl CommandCenter {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(identity(&c.id, theme))
-                                    .child(c.id.clone()),
+                                    .child(
+                                        orchestrator_core::coordinators::display_name(c)
+                                            .to_string(),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .truncate()
-                                    .child(format!("{project} › {}", c.scope.join(", "))),
+                                    .child(format!(
+                                        "{project} › {}",
+                                        orchestrator_core::coordinators::area(c)
+                                    )),
                             ),
                     )
                     .when(gates.levels, |el| {

@@ -912,6 +912,8 @@ pub fn snapshot(scenario: Scenario) -> Snapshot {
             branches_deleted: 3,
             bytes_freed: 4_402_341_478,
         },
+        talk: Vec::new(),
+        environments: Vec::new(),
     };
     match scenario {
         Scenario::Normal => {}
@@ -1466,6 +1468,104 @@ impl crate::runtime::Runtime for FixtureRuntime {
         self.send([crate::runtime::Event::QuestUpdated(Box::new(q))])
     }
 
+    fn ask_coordinator(
+        &self,
+        coordinator: &str,
+        request: crate::runtime::DispatchRequest,
+    ) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering;
+        let n = self.dispatched.fetch_add(1, Ordering::Relaxed) + 1;
+        let text = request.text.trim().to_string();
+        let (answer, quest) = {
+            let s = self
+                .snapshot
+                .read()
+                .map_err(|_| anyhow::anyhow!("the fixture snapshot is poisoned"))?;
+            let c = s
+                .coordinator(coordinator)
+                .ok_or_else(|| anyhow::anyhow!("no coordinator {coordinator}"))?;
+            crate::talk::coordinator_reply(&s, c, &text)
+        };
+        let line = |id: String, at, from, text: String, quest: Option<QuestId>, asked| TalkLine {
+            id,
+            at,
+            from,
+            text,
+            project: None,
+            quest,
+            worker: None,
+            pending: false,
+            asked,
+            coordinator: Some(coordinator.to_string()),
+            tasks: Vec::new(),
+        };
+        self.send([
+            crate::runtime::Event::Said(Box::new(line(
+                format!("ask-{n}"),
+                NOW,
+                TalkFrom::User,
+                text.clone(),
+                None,
+                None,
+            ))),
+            crate::runtime::Event::Said(Box::new(line(
+                format!("reply-{n}"),
+                NOW + 1,
+                TalkFrom::Orchestrator,
+                answer,
+                quest,
+                Some(text),
+            ))),
+        ])
+    }
+
+    fn ask(&self, request: crate::runtime::DispatchRequest) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering;
+        let n = self.dispatched.fetch_add(1, Ordering::Relaxed) + 1;
+        let text = request.text.trim().to_string();
+        if text.is_empty() {
+            anyhow::bail!("nothing to ask");
+        }
+        let (answer, quest) = {
+            let s = self
+                .snapshot
+                .read()
+                .map_err(|_| anyhow::anyhow!("the fixture snapshot is poisoned"))?;
+            crate::talk::status_reply(&s, None, &text)
+        };
+        let line = |id: String, at, from, text: String, quest: Option<QuestId>, asked| TalkLine {
+            id,
+            at,
+            from,
+            text,
+            project: None,
+            quest,
+            worker: None,
+            pending: false,
+            asked,
+            coordinator: None,
+            tasks: Vec::new(),
+        };
+        self.send([
+            crate::runtime::Event::Said(Box::new(line(
+                format!("ask-{n}"),
+                NOW,
+                TalkFrom::User,
+                text.clone(),
+                None,
+                None,
+            ))),
+            crate::runtime::Event::Said(Box::new(line(
+                format!("reply-{n}"),
+                NOW + 1,
+                TalkFrom::Orchestrator,
+                answer,
+                quest,
+                Some(text),
+            ))),
+        ])
+    }
+
     fn answer(&self, need: &str, answer: NeedAnswer, _remember: bool) -> anyhow::Result<()> {
         self.need_exists(need)?;
         if let Some(rule) = self.level_rule(need, &answer) {
@@ -1562,6 +1662,10 @@ impl crate::runtime::Runtime for FixtureRuntime {
             QuestCommand::Cancel => {
                 q.side = Some(SideState::Failed);
                 ("Cancelled", "workers stopped · PRs closed".to_string())
+            }
+            QuestCommand::Close => {
+                q.stage = Stage::Closed;
+                ("Closed", "nothing more to do".to_string())
             }
         };
         q.events.insert(

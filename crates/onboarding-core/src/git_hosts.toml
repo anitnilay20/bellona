@@ -1,0 +1,37 @@
+# Git hosts a worker's computer fetches the project from, and the host's own CLI that signs
+# git in there. Add one here and SSH computers check it and offer it like the rest: no host
+# is special. Same fields as `providers.toml`, plus:
+#   hosts              the git host names it serves (`github.com`)
+#   credential_helper  what git calls for that host's credentials once the CLI is signed in
+#                      (Bellona passes it per command; it changes no git config there)
+#   enter_on           prompts the sign-in waits on that Enter answers with their default
+#                      ("Press Enter to open the browser…")
+# As with agents, Bellona runs `login_args` only when the user clicks Sign in for another
+# computer; the user approves it in their own browser, and the sign-in stays there.
+
+[[provider]]
+id = "github"
+name = "GitHub CLI"
+binaries = ["gh"]
+hosts = ["github.com"]
+status_args = ["auth", "status", "--hostname", "github.com"]
+signed_in_marker = "logged in to github.com"
+signed_out_marker = "not logged in"
+login_hint = "gh auth login"
+login_args = ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"]
+credential_helper = "!gh auth git-credential"
+enter_on = ["press enter", "(y/n)"]
+install_url = "https://cli.github.com"
+
+[[provider]]
+id = "gitlab"
+name = "GitLab CLI"
+binaries = ["glab"]
+hosts = ["gitlab.com"]
+status_args = ["auth", "status", "--hostname", "gitlab.com"]
+signed_in_marker = "logged in to gitlab.com"
+login_hint = "glab auth login"
+login_args = ["auth", "login", "--hostname", "gitlab.com", "--web"]
+credential_helper = "!glab auth git-credential"
+enter_on = ["press enter", "(y/n)"]
+install_url = "https://gitlab.com/gitlab-org/cli"

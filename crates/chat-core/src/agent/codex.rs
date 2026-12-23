@@ -50,6 +50,9 @@ pub(super) struct CodexTurns {
     skills: HashSet<String>,
     /// This run is a review: its own thread, not the conversation's.
     reviewing: bool,
+    /// Warnings already shown. Codex runs again for every turn and repeats its config
+    /// warnings each time; each is shown once per conversation.
+    warned: HashSet<String>,
 }
 
 pub(super) fn spawn(options: &AgentOptions) -> Result<(Arc<dyn Agent>, Updates)> {
@@ -92,6 +95,7 @@ impl CodexTurns {
             started: Instant::now(),
             end: None,
             shown: HashSet::new(),
+            warned: HashSet::new(),
             last_error: None,
             skills: HashSet::new(),
             reviewing: false,
@@ -249,7 +253,12 @@ impl CodexTurns {
                     self.result(tx, &id, String::new(), false);
                 }
             }
-            "error" => child::notice(tx, NoticeKind::Warning, s("message")),
+            "error" => {
+                let message = s("message");
+                if self.warned.insert(message.clone()) {
+                    child::notice(tx, NoticeKind::Warning, message);
+                }
+            }
             _ => {}
         }
     }
@@ -322,7 +331,7 @@ impl TurnProtocol for CodexTurns {
         self.started = Instant::now();
         self.end = None;
         self.last_error = None;
-        Ok((command, prompt))
+        Ok((child::placed(command, &self.options)?, prompt))
     }
 
     fn line(&mut self, tx: &Tx, line: &str) {
@@ -714,5 +723,24 @@ mod tests {
         assert!(
             matches!(events.last(), Some(AgentEvent::TurnEnd(r)) if r.is_error && r.result.as_deref() == Some("Not signed in"))
         );
+    }
+
+    #[test]
+    fn a_repeated_warning_shows_once() {
+        let warn = r#"{"type":"item.completed","item":{"id":"w1","type":"error","message":"[features].multi_agent is deprecated."}}"#;
+        let events = run(&[warn, warn]);
+        let warnings = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    AgentEvent::Notice {
+                        kind: NoticeKind::Warning,
+                        ..
+                    }
+                )
+            })
+            .count();
+        assert_eq!(warnings, 1);
     }
 }

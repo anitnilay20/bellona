@@ -159,7 +159,7 @@ pub fn shell_quote(s: &str) -> String {
 }
 
 /// A folder for the remote shell: `~` and `~/…` expand to the home folder there.
-fn quote_dir(dir: &str) -> String {
+pub fn quote_dir(dir: &str) -> String {
     if dir == "~" || dir.is_empty() {
         "\"$HOME\"".into()
     } else if let Some(rest) = dir.strip_prefix("~/") {

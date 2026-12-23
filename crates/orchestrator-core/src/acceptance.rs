@@ -310,6 +310,7 @@ fn fixture_runtime_turns_calls_into_events() {
         text: "Add dark mode to settings".into(),
         attachments: vec![],
         source_kind: SourceKind::Text,
+        picks: Default::default(),
     })
     .unwrap();
     let s = shared.read().unwrap();
@@ -323,6 +324,7 @@ fn fixture_runtime_turns_calls_into_events() {
             text: "  ".into(),
             attachments: vec![],
             source_kind: SourceKind::Text,
+            picks: Default::default(),
         })
         .is_err()
     );

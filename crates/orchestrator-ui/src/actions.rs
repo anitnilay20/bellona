@@ -22,14 +22,26 @@ actions!(
         Snooze,
         DelegateToOrchestrator,
         ToggleAlways,
+        /// Explains the selected waiting item: what it asks, why you, what each choice does.
+        ExplainNeed,
         Undo,
         GoBack,
         ToggleMapBoard,
         FocusOrchestratorInput,
         Simulate,
         OpenSettings,
+        /// Markdown in the orchestrator's input: bold (⌘B), italic (⌘I), code (⌘E),
+        /// strikethrough (⌘⇧X) and link (⌘K).
+        FormatBold,
+        FormatItalic,
+        FormatCode,
+        FormatStrike,
+        FormatLink,
     ]
 );
+
+/// Around the orchestrator's input (the format shortcuts).
+pub const COMPOSER_CONTEXT: &str = "OrchestratorComposer";
 
 /// The key context of the Command Center's root element.
 pub const COMMAND_CENTER_CONTEXT: &str = "CommandCenter";
@@ -52,7 +64,13 @@ macro_rules! key {
 pub fn bind_keys(cx: &mut App) {
     let cc = Some(COMMAND_CENTER_CONTEXT);
     let needs = Some(NEEDS_CONTEXT);
+    let composer = Some(COMPOSER_CONTEXT);
     cx.bind_keys([
+        KeyBinding::new(key!("b"), FormatBold, composer),
+        KeyBinding::new(key!("i"), FormatItalic, composer),
+        KeyBinding::new(key!("e"), FormatCode, composer),
+        KeyBinding::new(key!("shift-x"), FormatStrike, composer),
+        KeyBinding::new(key!("k"), FormatLink, composer),
         KeyBinding::new(key!("shift-i"), OpenInbox, None),
         KeyBinding::new(key!("k"), FocusOrchestratorInput, cc),
         KeyBinding::new(key!("shift-m"), ToggleMapBoard, cc),
@@ -73,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("s", Snooze, needs),
         KeyBinding::new("d", DelegateToOrchestrator, needs),
         KeyBinding::new("a", ToggleAlways, needs),
+        KeyBinding::new("e", ExplainNeed, needs),
     ]);
 }
 

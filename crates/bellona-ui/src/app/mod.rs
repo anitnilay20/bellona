@@ -1,12 +1,13 @@
 mod agents;
-pub(crate) use agents::split_command;
+mod cc_rail;
 mod command_center;
 pub(crate) use command_center::active_project_slug;
 mod mcp;
-mod orchestrator;
+pub(crate) mod orchestrator;
 mod panes;
 mod project_picker;
 mod settings_sidebar;
+mod setup;
 mod ui;
 
 use std::path::PathBuf;
@@ -74,6 +75,10 @@ pub struct App {
     core_runtime: Option<std::sync::Arc<orchestrator::CoreRuntime>>,
     /// Items waiting on the user, for the sidebar.
     needs_count: usize,
+    /// Projects folded shut in the Command Center's sidebar.
+    cc_folded: std::collections::HashSet<String>,
+    /// The full Command Center sidebar on a narrow window, instead of its icons.
+    cc_wide: bool,
     /// The project folder the chat, IDE and terminal were opened on.
     pane_cwd: Option<PathBuf>,
     /// Other projects' IDE and terminal, kept while another project is picked so their
@@ -88,11 +93,16 @@ pub struct App {
     chat_picks: std::collections::HashMap<uuid::Uuid, uuid::Uuid>,
     /// The onboarded agent the chat runs (`None`: stopped).
     chat_agent: Option<bellona_core::settings::AgentConnection>,
+    /// The setup flow (the Setup route), created on first use (`app/setup.rs`).
+    pub setup: Option<Entity<onboarding_ui::setup::SetupView>>,
+    /// The Terminal tab showing setup's scan output, while it follows the scan.
+    setup_log: Option<Entity<TerminalView>>,
 }
 
 impl App {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<Router>(|_, cx| cx.notify()).detach();
+        Self::remember_last_route(cx);
         cx.observe_global_in::<SettingsStore>(window, |this, window, cx| {
             // The socket first: the chat restarts with its address.
             this.sync_mcp(cx);
@@ -108,6 +118,15 @@ impl App {
             window,
             |this, _, event: &ide_ui::SettingsEvent, window, cx| {
                 this.on_ide_settings_event(event, window, cx)
+            },
+        )
+        .detach();
+        // Settings › Agents and Projects: Add, Edit, Open Terminal…
+        cx.subscribe_in(
+            &settings_view,
+            window,
+            |this, _, event: &onboarding_ui::host::SetupEvent, window, cx| {
+                this.on_setup_event(event, window, cx)
             },
         )
         .detach();
@@ -146,6 +165,48 @@ impl App {
             });
         });
 
+        // A page an agent opens shows in this window's browser panel, beside its chat,
+        // instead of in a browser window of its own.
+        let app = cx.entity().downgrade();
+        let handle = window.window_handle();
+        browser_ui::set_agent_panel_opener(
+            move |url, cx| {
+                let Some(app) = app.upgrade() else {
+                    return false;
+                };
+                handle
+                    .update(cx, |_, window, cx| {
+                        app.update(cx, |this, cx| this.open_in_browser(&url, window, cx))
+                    })
+                    .is_ok()
+            },
+            cx,
+        );
+        // Links clicked anywhere in Bellona open there too, and so do the sign-in pages
+        // of agents on other computers.
+        let app = cx.entity().downgrade();
+        bellona_components::links::set_opener(
+            move |url, cx| {
+                let Some(app) = app.upgrade() else {
+                    return false;
+                };
+                handle
+                    .update(cx, |_, window, cx| {
+                        app.update(cx, |this, cx| this.open_in_browser(&url, window, cx))
+                    })
+                    .is_ok()
+            },
+            cx,
+        );
+        let mut sign_in_pages = orchestrator::signin::pages();
+        cx.spawn(async move |_, cx| {
+            use futures::StreamExt as _;
+            while let Some(url) = sign_in_pages.next().await {
+                cx.update(|cx| bellona_components::links::open(&url, cx));
+            }
+        })
+        .detach();
+
         Self {
             sidebar_open: true,
             browser_open: false,
@@ -166,6 +227,8 @@ impl App {
             command_center: None,
             core_runtime: None,
             needs_count: 0,
+            cc_folded: Default::default(),
+            cc_wide: false,
             pane_cwd: None,
             parked: Default::default(),
             agent_commands: Default::default(),
@@ -173,6 +236,8 @@ impl App {
             mcp_root: None,
             chat_picks: Default::default(),
             chat_agent: None,
+            setup: None,
+            setup_log: None,
         }
     }
 
@@ -198,14 +263,23 @@ impl App {
             return panel.clone();
         }
         let panel = browser_ui::panel(BrowserPanelOptions::default(), window, cx);
-        cx.subscribe(&panel, |this, _, event: &browser_ui::BrowserEvent, cx| {
-            if matches!(event, browser_ui::BrowserEvent::LastTabClosed) {
-                this.browser_open = false;
-                this.browser_reset_on_close = true;
-                this.animate_panel(PanelKind::Browser, false, cx);
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &panel,
+            window,
+            |this, _, event: &browser_ui::BrowserEvent, window, cx| match event {
+                browser_ui::BrowserEvent::LastTabClosed => {
+                    this.browser_open = false;
+                    this.browser_reset_on_close = true;
+                    this.animate_panel(PanelKind::Browser, false, cx);
+                    cx.notify();
+                }
+                // An agent opened a page: shown, if the panel was hidden.
+                browser_ui::BrowserEvent::AgentOpened if !this.browser_open => {
+                    this.toggle_browser(window, cx);
+                }
+                _ => {}
+            },
+        )
         .detach();
         self.browser_panel = Some(panel.clone());
         panel

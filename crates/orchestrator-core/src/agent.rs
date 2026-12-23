@@ -31,7 +31,42 @@ pub enum Command {
     /// Create a coordinator with its folders and guards. `project` may be empty: the
     /// app's current project.
     CreateCoordinator(Box<CoordinatorDraft>),
+    ListCoordinators,
+    ListEnvironments,
+    /// Add an SSH machine workers can run on. The app asks the user first.
+    AddEnvironment(EnvironmentDraft),
 }
+
+/// An SSH machine to add to Bellona's environments.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EnvironmentDraft {
+    pub name: String,
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+    pub identity_file: Option<String>,
+}
+
+/// The tools that only read: what the orchestrator's and coordinators' answers may use.
+pub const READ_ONLY_TOOLS: &[&str] = &[
+    "list_needs",
+    "quest_status",
+    "coordinator_brief",
+    "list_coordinators",
+    "list_environments",
+];
+
+/// The tools a setup coordinator's worker gets: the read-only ones and those that
+/// change Bellona's setup.
+pub const SETUP_TOOLS: &[&str] = &[
+    "list_needs",
+    "quest_status",
+    "coordinator_brief",
+    "list_coordinators",
+    "list_environments",
+    "create_coordinator",
+    "add_environment",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolOutput {
@@ -92,12 +127,39 @@ pub mod tools {
                 "annotations": read_only,
             },
             {
+                "name": "list_coordinators",
+                "title": "List coordinators",
+                "description": "Every coordinator: its id, project, the folders it owns, the words that send tasks to it, its agent and how far its workers may go without asking.",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                "annotations": read_only,
+            },
+            {
+                "name": "list_environments",
+                "title": "List environments",
+                "description": "The machines workers can run on: this computer, and the SSH machines and cloud environments in Bellona's settings, by name and kind.",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                "annotations": read_only,
+            },
+            {
+                "name": "add_environment",
+                "title": "Add an SSH machine",
+                "description": "Adds an SSH machine to Bellona's environments, so workers can run there (\"on <name>\" in a task). The user confirms it in their Inbox first; the reply says it's waiting.",
+                "inputSchema": { "type": "object", "properties": {
+                    "name": { "type": "string", "description": "What to call it, e.g. \"sso-devbox\"." },
+                    "host": { "type": "string", "description": "Its host name or address." },
+                    "user": { "type": "string", "description": "The SSH user; leave out for the default." },
+                    "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The SSH port; 22 when left out." },
+                    "identity_file": { "type": "string", "description": "A private key file on this computer, e.g. \"~/.ssh/id_ed25519\"; leave out for the SSH defaults." },
+                }, "required": ["name", "host"], "additionalProperties": false },
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+            },
+            {
                 "name": "create_coordinator",
                 "title": "Create a coordinator",
-                "description": "Creates a coordinator: an owner for one area of a project that runs workers there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. Give it the folders it owns and any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a daily spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
+                "description": "Creates a coordinator: an owner for one area of a project that runs workers there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. An area is folders, or a topic that isn't one folder (SSO, onboarding, billing emails): for a topic give its keywords and a brief and no folders. Give it any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a daily spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
                 "inputSchema": { "type": "object", "properties": {
                     "name": { "type": "string", "description": "A short name, e.g. \"payments\". Its id is made from it." },
-                    "folders": { "type": "array", "items": { "type": "string" }, "description": "Globs it owns, relative to the project, e.g. [\"services/payments/**\"]." },
+                    "folders": { "type": "array", "items": { "type": "string" }, "description": "Globs it owns, relative to the project, e.g. [\"services/payments/**\"]. Leave out for a topic coordinator." },
                     "project": { "type": "string", "description": "The project id; leave out for the current one." },
                     "exclude": { "type": "array", "items": { "type": "string" }, "description": "Globs inside its folders it doesn't own: writing there asks the user." },
                     "protected": { "type": "array", "items": { "type": "string" }, "description": "Globs its workers may never change." },
@@ -107,8 +169,9 @@ pub mod tools {
                     "max_workers": { "type": "integer", "minimum": 1, "maximum": 32, "description": "How many of its workers run at once." },
                     "ask_before_merge": { "type": "boolean", "description": "Ask the user before any of its PRs merges." },
                     "brief": { "type": "string", "description": "Standing instructions given to every worker it starts." },
-                    "keywords": { "type": "array", "items": { "type": "string" }, "description": "Words that send a task to it, e.g. [\"stripe\", \"refunds\"]." },
-                }, "required": ["name", "folders"], "additionalProperties": false },
+                    "keywords": { "type": "array", "items": { "type": "string" }, "description": "Words that send a task to it, e.g. [\"stripe\", \"refunds\"]. A topic coordinator needs them." },
+                    "environment": { "type": "string", "description": "The environment its workers run on, by its name in list_environments (e.g. an SSH devbox), unless a task says where. Leave out for this computer. Add the machine with add_environment first if it isn't listed." },
+                }, "required": ["name"], "additionalProperties": false },
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
             },
         ]})
@@ -166,6 +229,7 @@ pub mod tools {
                 keywords: list("keywords"),
                 agent: Some(text("agent")).filter(|a| !a.is_empty()),
                 created_by: Some(ActorKind::Orchestrator),
+                environment: Some(text("environment")).filter(|e| !e.is_empty()),
             },
         })
     }
@@ -193,6 +257,32 @@ pub mod tools {
                 string("name")?;
                 Ok(Command::CreateCoordinator(Box::new(draft(arguments)?)))
             }
+            "list_coordinators" => Ok(Command::ListCoordinators),
+            "list_environments" => Ok(Command::ListEnvironments),
+            "add_environment" => {
+                let optional = |key: &str| {
+                    arguments
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                };
+                let port = match arguments.get("port").and_then(Value::as_u64) {
+                    None => 22,
+                    Some(p) => u16::try_from(p)
+                        .ok()
+                        .filter(|p| *p > 0)
+                        .ok_or("`port` must be 1 to 65535")?,
+                };
+                Ok(Command::AddEnvironment(EnvironmentDraft {
+                    name: string("name")?,
+                    host: string("host")?,
+                    user: optional("user").unwrap_or_default(),
+                    port,
+                    identity_file: optional("identity_file"),
+                }))
+            }
             other => Err(format!("Unknown tool `{other}`")),
         }
     }
@@ -207,7 +297,60 @@ pub fn answer(s: &Snapshot, now: UnixSecs, command: &Command) -> ToolOutput {
         Command::CreateCoordinator(_) => {
             ToolOutput::error("Creating a coordinator needs the app's runtime.")
         }
+        Command::ListCoordinators => list_coordinators(s),
+        Command::ListEnvironments => list_environments(s),
+        Command::AddEnvironment(_) => {
+            ToolOutput::error("Adding an environment needs the app's runtime.")
+        }
     }
+}
+
+fn list_coordinators(s: &Snapshot) -> ToolOutput {
+    if s.coordinators.is_empty() {
+        return ToolOutput::text("There are no coordinators yet.");
+    }
+    let mut out = format!("{} coordinator(s):\n", s.coordinators.len());
+    for c in &s.coordinators {
+        let _ = write!(
+            out,
+            "\n- {} ({}, project {}): looks after {}",
+            c.title,
+            c.id,
+            c.project,
+            crate::coordinators::area(c)
+        );
+        if !c.guards.keywords.is_empty() {
+            let _ = write!(out, "; tasks about {}", c.guards.keywords.join(", "));
+        }
+        let _ = write!(out, "; agent {}; {}", c.agent, c.autonomy.label());
+        if let Some(env) = &c.guards.environment {
+            let _ = write!(out, "; its workers run on {env}");
+        }
+        if !c.guards.protected.is_empty() {
+            let _ = write!(out, "; never changes {}", c.guards.protected.join(", "));
+        }
+    }
+    ToolOutput::text(out)
+}
+
+fn list_environments(s: &Snapshot) -> ToolOutput {
+    let mut out = String::from("Where workers can run:\n");
+    if !s
+        .environments
+        .iter()
+        .any(|e| e.kind == RunEnvironmentKind::Local)
+    {
+        out.push_str("\n- This computer (local)");
+    }
+    for e in &s.environments {
+        let kind = match e.kind {
+            RunEnvironmentKind::Local => "local",
+            RunEnvironmentKind::Ssh => "SSH",
+            RunEnvironmentKind::Cloud => "cloud, not for workers yet",
+        };
+        let _ = write!(out, "\n- {} ({kind})", e.name);
+    }
+    ToolOutput::text(out)
 }
 
 fn list_needs(s: &Snapshot, now: UnixSecs) -> ToolOutput {
@@ -324,7 +467,7 @@ fn coordinator_brief(s: &Snapshot, id: &str) -> ToolOutput {
         "{} › {} ({})\nDefault agent: {} ({}) · autonomy: {}\nBudget used today: {}% · fuel {}% (limited by {:?})\nWorktrees: {worktrees}, {:.1} GB\n",
         c.project,
         c.title,
-        c.scope.join(", "),
+        crate::coordinators::area(c),
         c.agent,
         c.account,
         c.autonomy.label(),
@@ -385,10 +528,42 @@ mod tests {
             let name = tool["name"].as_str().unwrap();
             let args = json!({
                 "quest": "q-csv", "coordinator": "web", "name": "payments",
-                "folders": ["services/payments/**"],
+                "folders": ["services/payments/**"], "host": "sso.lan",
             });
             assert!(tools::parse(name, &args).is_ok(), "{name}");
         }
+        assert_eq!(
+            tools::parse(
+                "add_environment",
+                &json!({ "name": "sso", "host": "sso.lan" })
+            ),
+            Ok(Command::AddEnvironment(EnvironmentDraft {
+                name: "sso".into(),
+                host: "sso.lan".into(),
+                port: 22,
+                ..Default::default()
+            }))
+        );
+        assert!(
+            tools::parse(
+                "add_environment",
+                &json!({ "name": "sso", "host": "h", "port": 0 })
+            )
+            .is_err()
+        );
+        // Every read-only tool is listed and every setup tool too.
+        let names: Vec<&str> = list["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(
+            READ_ONLY_TOOLS
+                .iter()
+                .chain(SETUP_TOOLS)
+                .all(|t| names.contains(t))
+        );
         assert!(tools::parse("quest_status", &json!({})).is_err());
         assert!(tools::parse("nope", &json!({})).is_err());
     }
@@ -406,6 +581,7 @@ mod tests {
                 "max_workers": 99,
                 "ask_before_merge": true,
                 "brief": "Keep the API stable.",
+                "environment": " sso-dev ",
             }),
         ) else {
             panic!("expected a draft");
@@ -418,6 +594,7 @@ mod tests {
         assert_eq!(d.guards.max_workers, Some(32));
         assert!(d.guards.ask_before_merge);
         assert_eq!(d.guards.created_by, Some(ActorKind::Orchestrator));
+        assert_eq!(d.guards.environment.as_deref(), Some("sso-dev"));
         assert!(
             tools::parse(
                 "create_coordinator",

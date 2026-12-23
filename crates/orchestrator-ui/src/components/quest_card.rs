@@ -1,5 +1,6 @@
-//! The quest card (spec §5.2): project chip and side pill, the title, coordinator avatars
-//! with the source (and `boss` in Full), 7 stage pips, and PR pills.
+//! The quest card (spec §5.2, calm board): the coordinator's monogram and name with the
+//! status tag, the title (two lines), the worker slug when titles repeat, five lane pips
+//! and PR pills. The project chip shows only while the board spans several projects.
 
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -28,6 +29,8 @@ pub struct QuestCard {
     merged: bool,
     prs: Vec<(String, Token)>,
     gates: Gates,
+    show_project: bool,
+    slug: Option<String>,
     on_click: Option<Handler>,
 }
 
@@ -37,12 +40,16 @@ impl QuestCard {
             id: format!("quest-{}", q.id).into(),
             projects: text::quest_projects(q),
             side: derive::quest_side_pill(q),
-            paused: q.paused,
+            // A finished quest isn't held any more.
+            paused: q.paused && !q.stage.is_done(),
             title: q.title.clone(),
             coordinators: q.coordinators.clone(),
             source: q.source.clone(),
             boss: text::is_boss(q),
-            stage: text::stage_index(q.stage),
+            stage: derive::Lane::ALL
+                .iter()
+                .position(|l| *l == derive::lane(q.stage))
+                .unwrap_or(0),
             pip: derive::pip_tone(q),
             border: derive::quest_border(q),
             merged: q.stage == Stage::Merged,
@@ -52,8 +59,22 @@ impl QuestCard {
                 .map(|pr| (text::pr_text(pr), derive::pr_tone(pr)))
                 .collect(),
             gates,
+            show_project: false,
+            slug: None,
             on_click: None,
         }
+    }
+
+    /// Shows the project chip (the board spans several projects).
+    pub fn show_project(mut self, show: bool) -> Self {
+        self.show_project = show;
+        self
+    }
+
+    /// The worker slugs under the title, for telling same-titled cards apart.
+    pub fn slug(mut self, slug: Option<String>) -> Self {
+        self.slug = slug;
+        self
     }
 
     pub fn on_click(mut self, f: Handler) -> Self {
@@ -73,7 +94,7 @@ impl RenderOnce for QuestCard {
         v_flex()
             .id(self.id)
             .gap_1p5()
-            .p(px(10.))
+            .p(px(12.))
             .rounded(px(13.))
             .border_1()
             .border_color(border)
@@ -86,9 +107,27 @@ impl RenderOnce for QuestCard {
             })
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_1p5()
                     .items_center()
-                    .when(!self.projects.is_empty(), |el| {
+                    .min_w_0()
+                    .children(
+                        self.coordinators
+                            .first()
+                            .map(|c| CoordinatorAvatar::new(c.clone(), px(16.))),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme.muted_foreground)
+                            .child(match self.coordinators.len() {
+                                0 => self.source.clone(),
+                                1 => self.coordinators[0].clone(),
+                                n => format!("{} +{}", self.coordinators[0], n - 1),
+                            }),
+                    )
+                    .when(self.show_project && !self.projects.is_empty(), |el| {
                         el.child(
                             mono_chip(self.projects.clone(), &theme)
                                 .flex_shrink(1.)
@@ -98,6 +137,9 @@ impl RenderOnce for QuestCard {
                         )
                     })
                     .child(div().flex_1().min_w(px(4.)))
+                    .when(self.boss && self.gates.levels, |el| {
+                        el.child(pill("boss", Token::MutedForeground, &theme))
+                    })
                     .when(self.paused, |el| {
                         el.child(pill("Paused (you)", Token::MutedForeground, &theme))
                     })
@@ -109,36 +151,26 @@ impl RenderOnce for QuestCard {
                 div()
                     .text_size(px(12.5))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .text_ellipsis()
                     .child(self.title),
             )
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .min_w_0()
-                    .children(
-                        self.coordinators
-                            .iter()
-                            .map(|c| CoordinatorAvatar::new(c.clone(), px(18.))),
-                    )
-                    .child(
-                        div()
-                            .ml_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(self.source),
-                    )
-                    .when(self.boss && self.gates.levels, |el| {
-                        el.child(pill("boss", Token::MutedForeground, &theme))
-                    }),
-            )
-            .child(h_flex().gap(px(3.)).children((0..7).map(|ix| {
+            .when_some(self.slug, |el, slug| {
+                el.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.))
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(slug),
+                )
+            })
+            // Five pips, one per lane, filled up to the quest's lane.
+            .child(h_flex().gap(px(3.)).children((0..5).map(|ix| {
                 div()
                     .flex_1()
-                    .h(px(4.))
+                    .h(px(3.))
                     .rounded_full()
                     .bg(if ix <= self.stage {
                         color(self.pip, &theme)

@@ -8,7 +8,9 @@
 use browser_core::{Session, closed_tabs::ClosedTab, downloads, omnibox, settings::ThemeChoice};
 use futures::StreamExt as _;
 use gpui_kit::component::{
-    ActiveTheme as _, TitleBar, WindowExt as _, h_flex,
+    ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar, WindowExt as _,
+    button::{Button, ButtonVariants as _},
+    h_flex,
     input::{InputEvent, InputState},
     notification::Notification,
     v_flex,
@@ -79,6 +81,8 @@ pub enum BrowserEvent {
     /// The last tab was closed. A window closes; a panel opens the home page, so the host
     /// may hide it.
     LastTabClosed,
+    /// An AI agent opened a page here; the host may show a hidden panel.
+    AgentOpened,
 }
 
 pub struct BrowserWindow {
@@ -368,6 +372,7 @@ impl BrowserWindow {
             return;
         }
         let id = self.tabs[ix].id;
+        crate::agent::forget_tab(id, cx);
         self.abandon_passkey_for_tab(id, window, cx);
         let closing = &self.tabs[ix];
         let closed = ClosedTab {
@@ -1293,7 +1298,62 @@ impl Render for BrowserWindow {
             .when(settings.show_bookmarks_bar, |el| {
                 el.children(self.render_bookmarks_bar(cx))
             })
+            .children(self.render_agent_bar(cx))
             .child(content)
+    }
+}
+
+impl BrowserWindow {
+    /// Over a page an AI agent is using: who it is and why it's here, until closed.
+    fn render_agent_bar(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let tab = self.active_tab().id;
+        let used = crate::agent::banner(tab, cx)?;
+        let theme = cx.theme();
+        let accent = crate::agent::AGENT_ACCENT;
+        let acting = crate::agent::recently_active(tab, cx);
+        Some(
+            h_flex()
+                .id("agent-bar")
+                .flex_shrink_0()
+                .mx_2()
+                .mb_1()
+                .px_2()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .rounded(px(6.))
+                .bg(accent.opacity(if acting { 0.16 } else { 0.08 }))
+                .text_xs()
+                .text_color(theme.foreground)
+                .child(Icon::new(IconName::Bot).xsmall().text_color(accent))
+                .child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(used.who().to_string()),
+                        )
+                        .child(div().min_w_0().truncate().child(match &used.why {
+                            Some(why) => format!("is using this tab: {why}"),
+                            None => "is using this tab".to_string(),
+                        })),
+                )
+                .child(
+                    Button::new("agent-bar-hide")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Hide (the tab keeps its badge)")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::agent::hide_banner(tab, cx);
+                            cx.notify();
+                        })),
+                ),
+        )
     }
 }
 

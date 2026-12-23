@@ -32,7 +32,36 @@ pub(super) fn notice(tx: &Tx, kind: NoticeKind, text: impl Into<String>) {
 
 /// The agent's program, ready to run in the project folder with the agent's
 /// environment variables. `default` is the program when the options name none.
+///
+/// Over SSH it's only the program's name and arguments, run there by [`placed`]: the
+/// folder is on that computer, and this computer's environment variables stay here.
 pub(super) fn command(options: &AgentOptions, default: &str) -> Result<Command> {
+    if let crate::Environment::Ssh { .. } = &options.environment {
+        let name = options
+            .remote_program
+            .clone()
+            .filter(|p| !p.trim().is_empty())
+            .or_else(|| {
+                options
+                    .program
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| default.to_string());
+        if name.is_empty() {
+            return Err(anyhow!("The agent has no program."));
+        }
+        // Never run it without the protection it was meant to have.
+        if options.sandbox_profile.is_some() {
+            return Err(anyhow!(
+                "{} can't keep folders protected over SSH: macOS's sandbox only works on \
+                 this computer.",
+                options.display_name()
+            ));
+        }
+        return Ok(Command::new(name));
+    }
     if !options.cwd.is_dir() {
         return Err(anyhow!(
             "The folder {} doesn't exist.",
@@ -62,6 +91,29 @@ pub(super) fn command(options: &AgentOptions, default: &str) -> Result<Command> 
         // Set when started from inside Claude Code; nested agents may refuse to run.
         .env_remove("CLAUDECODE");
     Ok(command)
+}
+
+/// `command` as it runs: unchanged on this computer; over SSH, `ssh` running it on that
+/// computer, from its login shell, in the folder the options name there.
+pub(super) fn placed(command: Command, options: &AgentOptions) -> Result<Command> {
+    let crate::Environment::Ssh { host } = &options.environment else {
+        return Ok(command);
+    };
+    let ssh = env::find_program("ssh").ok_or_else(|| anyhow!("`ssh` wasn't found."))?;
+    let program = command.get_program().to_string_lossy().into_owned();
+    let args: Vec<String> = command
+        .get_args()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let remote =
+        crate::environment::remote_command(&options.cwd.to_string_lossy(), &program, &args);
+    let mut out = Command::new(ssh);
+    out.args(crate::environment::ssh_args(host, remote))
+        .env("PATH", env::path_var());
+    if let Some(home) = env::home() {
+        out.current_dir(home);
+    }
+    Ok(out)
 }
 
 /// The last lines a program wrote on stderr (for error messages).

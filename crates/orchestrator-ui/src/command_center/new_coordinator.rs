@@ -30,6 +30,7 @@ pub(super) struct CoordinatorForm {
     protected: Entity<TextareaState>,
     brief: Entity<TextareaState>,
     keywords: Entity<InputState>,
+    environment: Entity<InputState>,
     budget: Entity<InputState>,
     max_workers: Entity<InputState>,
     autonomy: Option<Autonomy>,
@@ -98,6 +99,12 @@ impl CoordinatorForm {
                 cx,
             ),
             keywords: input(g.keywords.join(", "), "stripe, refunds", window, cx),
+            environment: input(
+                g.environment.clone().unwrap_or_default(),
+                "This computer",
+                window,
+                cx,
+            ),
             budget: input(
                 g.budget_usd.map(|n| n.to_string()).unwrap_or_default(),
                 "No cap",
@@ -151,6 +158,8 @@ impl CoordinatorForm {
                 keywords: lines(&self.keywords.read(cx).value()),
                 agent: self.agent.clone(),
                 created_by: self.created_by,
+                environment: Some(self.environment.read(cx).value().trim().to_string())
+                    .filter(|e| !e.is_empty()),
             },
         })
     }
@@ -428,6 +437,13 @@ impl CommandCenter {
                             "Words that send a task here, beyond its name and folders.",
                         ),
                         Input::new(&form.keywords).into_any_element(),
+                    ))
+                    .child(field(
+                        label(
+                            "Runs on",
+                            "The environment its workers run on, unless a task says where.",
+                        ),
+                        Input::new(&form.environment).into_any_element(),
                     ))
                     .when_some(error, |el, e| {
                         el.child(div().text_sm().text_color(theme.danger).child(e))

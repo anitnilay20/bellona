@@ -6,16 +6,21 @@
 //! [`feed`], [`roster`] and [`dock`].
 
 mod board;
+mod chrome;
+mod composer;
 mod coordinator;
 mod dock;
 mod empty;
 mod feed;
 mod inbox;
+mod live;
 mod map;
+mod markdown_input;
 mod new_coordinator;
 mod quest;
 mod recap;
 mod roster;
+mod talk;
 mod worker;
 
 use std::collections::HashMap;
@@ -24,12 +29,13 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Selectable as _, Sizable as _, Theme, TitleBar,
+    ActiveTheme as _, Sizable as _, Theme, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, InputState},
+    input::{InputEvent, InputState, TextareaState},
     list::ListItem,
     popover::Popover,
+    switch::Switch,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -45,7 +51,7 @@ use orchestrator_core::{
 
 use crate::{
     actions::*,
-    components::{DigestBar, Gates, HealthLine, NeedCard, NeedCardMode, ReduceMotion, theme},
+    components::{DigestBar, Gates, NeedCard, NeedCardMode, ReduceMotion, theme},
     settings::{
         Gamification, InputPlacement, NeedsPlacement, OrchestratorSettings, View, update_settings,
     },
@@ -53,7 +59,16 @@ use crate::{
 };
 
 pub use board::BoardFilter;
+pub use chrome::{SidebarCoordinator, SidebarSummary, coordinator_mark};
+pub use composer::{AgentChoice, ModelChoice, set_agent_choices};
 pub use map::MapState;
+
+/// The inset of what floats over the canvas (the decision card, the dock).
+const FLOAT_INSET: f32 = 16.;
+
+/// Room left under lists for the dock floating over them: its reply line, the input
+/// with its pickers, the where-it-runs row, and the inset (≈ 160 px).
+const DOCK_ROOM: f32 = 176.;
 
 /// How long a toast stays.
 const TOAST_SECS: u64 = 4;
@@ -80,6 +95,16 @@ pub enum CommandCenterEvent {
     OpenRules,
     /// Start onboarding a project (the empty state, or a cross-project choice).
     OpenProjectOnboarding,
+    /// Split a coordinator's folders into a new one: the host opens its project's Domains
+    /// with the Split panel on it. `title` is its Domain's name.
+    SplitCoordinator {
+        project: String,
+        coordinator: String,
+        title: String,
+    },
+    /// Scan a project for its coordinators: the host opens the project's Domains step
+    /// (the No-coordinators state).
+    ScanProject { project: String },
     /// Link another orchestrator's projects (the No-projects state).
     LinkOrchestrator,
     /// Ask the orchestrator that owns `project` for a read + dispatch link.
@@ -87,6 +112,25 @@ pub enum CommandCenterEvent {
     /// A grouped system notification: `2 need you · 1 failed · 4 merged` and one line of
     /// detail. The host shows it when the app is in the background.
     Notify { title: String, body: String },
+}
+
+/// What a pausing row in the controls menu does.
+#[derive(Clone, Copy)]
+enum Pausing {
+    StopDispatches,
+    PauseAll,
+    Resume,
+}
+
+/// A home view a host's sidebar links to ([`CommandCenter::home_links`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HomeLink {
+    pub label: &'static str,
+    pub icon: IconName,
+    /// Opens the map (else the board, or the one view the setting names).
+    pub map: bool,
+    /// It shows now, with no other screen over it.
+    pub active: bool,
 }
 
 /// Which screen the Command Center shows. Inbox, Quest detail, the Coordinator view and
@@ -104,6 +148,8 @@ pub enum Screen {
     },
     /// The daily recap.
     Recap,
+    /// Every worker's updates in one stream, filtered by coordinator and task.
+    Live,
     /// The New coordinator form, also for changing one's folders and guards.
     NewCoordinator {
         project: String,
@@ -119,10 +165,14 @@ impl Screen {
             Self::Coordinator(id) => id.clone(),
             Self::Worker { worker, .. } => worker.clone(),
             Self::Recap => "Daily recap".into(),
+            Self::Live => "Live feed".into(),
             Self::NewCoordinator { .. } => "Coordinator".into(),
         }
     }
 }
+
+/// How much of each worker's output the quest screen shows.
+const QUEST_LINES: usize = 40;
 
 /// How much of a worker's history its screen shows.
 const HISTORY_LINES: usize = 200;
@@ -170,9 +220,20 @@ pub struct CommandCenter {
     /// The filter when the view setting is the feed.
     feed_filter: FeedFilter,
     board_filter: BoardFilter,
+    /// The Live feed: each worker's lines, its filter, the posts shown, the open chat.
+    live: live::LiveState,
     map: MapState,
-    /// The orchestrator input, in the dock, the ⌘K bar or the side panel.
-    dock: Entity<InputState>,
+    /// The orchestrator input, in the dock, the ⌘K bar or the side panel: markdown, and
+    /// as many lines as it takes.
+    dock: Entity<TextareaState>,
+    /// Files attached with the input's `+`, sent with the next task.
+    dock_files: Vec<std::path::PathBuf>,
+    /// Images pasted or dropped into the input, sent with the next task as file paths.
+    dock_images: Vec<dock::DockImage>,
+    /// The height the dock was dragged to, in rows (`None`: it grows with the text).
+    dock_rows: Option<usize>,
+    /// Where pasted images are saved ([`Self::set_attachments_dir`]).
+    attachments_dir: Option<std::path::PathBuf>,
     cmdk_open: bool,
     toast: Option<SharedString>,
     /// Bumped by each toast, so an older one's timer doesn't hide a newer toast.
@@ -184,10 +245,34 @@ pub struct CommandCenter {
     /// Items handled in the Inbox this visit, shown as one-line receipts with Undo.
     receipts: Vec<String>,
     /// The Inbox's free-text answer.
-    reply: Entity<InputState>,
+    reply: Entity<TextareaState>,
     /// The reply field had focus at the last render: the list drops its single-key
     /// shortcuts.
     replying: bool,
+    /// The waiting item whose explanation is open in the Inbox.
+    explaining: Option<String>,
+    /// The conversation with the orchestrator is expanded.
+    talk_open: bool,
+    /// The dock's reply line shows up to three lines (else one).
+    reply_expanded: bool,
+    /// The floating card whose "Why me?" is open.
+    why_open: Option<String>,
+    /// The floating card shows its keyboard legend.
+    keys_open: bool,
+    /// The dock's pickers, sent with the next task.
+    picks: orchestrator_core::runtime::TaskPicks,
+    /// The agent whose models the dock's agent picker shows (`""`: the coordinator's).
+    agent_preview: Option<String>,
+    talk_scroll: ScrollHandle,
+    /// Lines in the conversation at the last draw, to follow new ones.
+    talk_seen: std::cell::Cell<usize>,
+    /// The box in a coordinator's chat, its scroll, and its lines at the last draw.
+    coord_input: Entity<InputState>,
+    coord_scroll: ScrollHandle,
+    coord_seen: std::cell::Cell<usize>,
+    inbox_scroll: ScrollHandle,
+    /// The Inbox item last scrolled into view.
+    inbox_scrolled: std::cell::Cell<Option<usize>>,
     /// The toast offers Undo.
     toast_undo: bool,
     /// The toast's one action (a notification's Open or View).
@@ -203,11 +288,18 @@ pub struct CommandCenter {
     worker_history: Vec<WorkerLine>,
     /// Bumped each time a worker opens, so an older refresh loop stops.
     history_epoch: u64,
+    /// The open quest's workers' recent output, by (coordinator, worker), refreshed while
+    /// its screen shows.
+    quest_history: HashMap<(String, String), Vec<WorkerLine>>,
+    /// Bumped each time a quest opens, so an older refresh loop stops.
+    quest_epoch: u64,
     /// The host's chat for a worker (coordinator, worker), shown on its screen in place
     /// of the history and composer.
     worker_chat: Option<(String, String, AnyView)>,
     /// What the user writes to the open worker.
     worker_input: Entity<InputState>,
+    /// Narrows the quest's Reassign coordinator menu (a project can have hundreds).
+    reassign_filter: Entity<InputState>,
     /// The New coordinator form, while it's open.
     form: Option<new_coordinator::CoordinatorForm>,
     _subscriptions: Vec<Subscription>,
@@ -231,27 +323,73 @@ impl Focusable for CommandCenter {
 
 impl CommandCenter {
     pub fn new(standalone: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        orchestrator_core::text::set_utc_offset(recap::utc_offset());
         let activation = cx.observe_window_activation(window, |this, window, cx| {
             this.on_activation(window.is_window_active(), cx)
         });
         let dock = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Ask the orchestrator, or paste a ticket or link…")
+            TextareaState::new(window, cx)
+                .auto_grow(1, markdown_input::ROWS)
+                .submit_on_enter(true)
+                .placeholder(
+                    "Ask the orchestrator, or paste a ticket or link…  (⇧Enter for a new line)",
+                )
         });
         let enter = cx.subscribe_in(&dock, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
-                this.send_dispatch(window, cx);
+            match event {
+                // Enter sends, except inside an open ``` block; ⇧Enter is a new line.
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary: false,
+                } => {
+                    let (open, theme) = {
+                        let d = this.dock.read(cx);
+                        (
+                            markdown_input::in_open_fence(d.value().as_ref(), d.cursor()),
+                            cx.theme().clone(),
+                        )
+                    };
+                    if open {
+                        this.dock.update(cx, |d, cx| d.insert("\n", window, cx));
+                        this.highlight_dock(&theme, cx);
+                    } else {
+                        this.send_dispatch(window, cx);
+                    }
+                }
+                // ⇧Enter in a list or quote carries it on to the new line.
+                InputEvent::PressEnter {
+                    shift: true,
+                    secondary: false,
+                } => this.dock_new_line(window, cx),
+                InputEvent::Change => {
+                    let theme = cx.theme().clone();
+                    this.highlight_dock(&theme, cx);
+                    // A new message: the last one's refusal no longer applies.
+                    this.error = None;
+                    cx.notify();
+                }
+                _ => {}
             }
         });
+        // Enter sends; ⇧Enter is a new line. Send shows beside it once there's text.
         let reply = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Reply in your own words… (r, enter sends)")
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Reply in your own words… (r · ⇧Enter for a new line)")
         });
-        let reply_events =
-            cx.subscribe_in(&reply, window, |this, _, event: &InputEvent, window, cx| {
-                if let InputEvent::PressEnter { shift: false, .. } = event {
-                    this.send_reply(window, cx);
-                }
-            });
+        let reply_events = cx.subscribe_in(
+            &reply,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary: false,
+                } => this.send_reply(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         let worker_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Message this worker… (enter sends)")
         });
@@ -264,6 +402,26 @@ impl CommandCenter {
                 }
             },
         );
+        let coord_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Ask it, or give it a task… (enter sends)")
+        });
+        let coord_events = cx.subscribe_in(
+            &coord_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.send_coordinator_message(window, cx);
+                }
+            },
+        );
+        let (live, live_subs) = live::LiveState::new(window, cx);
+        let reassign_filter =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search coordinators…"));
+        let reassign_events = cx.subscribe(&reassign_filter, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        });
         Self {
             focus_handle: cx.focus_handle(),
             needs_focus: cx.focus_handle(),
@@ -283,15 +441,34 @@ impl CommandCenter {
             board_filter: BoardFilter::default(),
             map: MapState::default(),
             dock,
+            dock_files: Vec::new(),
+            dock_images: Vec::new(),
+            dock_rows: None,
+            attachments_dir: None,
             cmdk_open: false,
             toast: None,
             toast_epoch: 0,
             roster_hover: None,
             screens: Vec::new(),
+            live,
             inbox_filter: InboxFilter::All,
             receipts: Vec::new(),
             reply,
             replying: false,
+            explaining: None,
+            talk_open: false,
+            reply_expanded: false,
+            why_open: None,
+            keys_open: false,
+            picks: Default::default(),
+            agent_preview: None,
+            talk_scroll: ScrollHandle::new(),
+            talk_seen: std::cell::Cell::new(0),
+            coord_input,
+            coord_scroll: ScrollHandle::new(),
+            coord_seen: std::cell::Cell::new(0),
+            inbox_scroll: ScrollHandle::new(),
+            inbox_scrolled: std::cell::Cell::new(None),
             toast_undo: false,
             toast_action: None,
             seen: None,
@@ -301,10 +478,23 @@ impl CommandCenter {
             chats: HashMap::new(),
             worker_history: Vec::new(),
             history_epoch: 0,
+            quest_history: HashMap::new(),
+            quest_epoch: 0,
             worker_chat: None,
             worker_input,
             form: None,
-            _subscriptions: vec![activation, enter, reply_events, worker_events],
+            reassign_filter,
+            _subscriptions: [
+                activation,
+                coord_events,
+                enter,
+                reply_events,
+                worker_events,
+                reassign_events,
+            ]
+            .into_iter()
+            .chain(live_subs)
+            .collect(),
             #[cfg(feature = "fixtures")]
             simulate: None,
         }
@@ -572,7 +762,15 @@ impl CommandCenter {
             self.receipts.clear();
         }
         cx.emit(CommandCenterEvent::Navigated(self.screen()));
+        self.follow_quest(cx);
+        self.follow_live(cx);
         cx.notify();
+    }
+
+    /// Opens `screen` straight over Home, as a host's sidebar link does: Back goes home.
+    pub fn open_page(&mut self, screen: Screen, cx: &mut Context<Self>) {
+        self.screens.clear();
+        self.navigate(screen, cx);
     }
 
     /// Back to the previous screen.
@@ -581,7 +779,62 @@ impl CommandCenter {
         self.receipts.clear();
         self.error = None;
         cx.emit(CommandCenterEvent::Navigated(self.screen()));
+        self.follow_quest(cx);
+        self.follow_live(cx);
         cx.notify();
+    }
+
+    /// While a quest's screen shows, keeps what each of its workers is writing current
+    /// (every second and a half, from the runtime).
+    fn follow_quest(&mut self, cx: &mut Context<Self>) {
+        let Some(Screen::Quest(quest)) = self.screens.last().cloned() else {
+            return;
+        };
+        self.quest_epoch += 1;
+        self.quest_history.clear();
+        let epoch = self.quest_epoch;
+        cx.spawn(async move |this, cx| {
+            loop {
+                let open = this.update(cx, |this, cx| {
+                    if this.quest_epoch != epoch
+                        || this.screens.last() != Some(&Screen::Quest(quest.clone()))
+                    {
+                        return false;
+                    }
+                    let Some(store) = Self::store(cx) else {
+                        return true;
+                    };
+                    let workers: Vec<(String, String)> = store
+                        .read()
+                        .workers()
+                        .filter(|(_, w)| w.quest.as_deref() == Some(quest.as_str()))
+                        .map(|(c, w)| (c.id.clone(), w.slug.clone()))
+                        .collect();
+                    let Some(rt) = store.runtime() else {
+                        return true;
+                    };
+                    let history: HashMap<(String, String), Vec<WorkerLine>> = workers
+                        .into_iter()
+                        .map(|(c, w)| {
+                            let lines = rt.worker_history(&c, &w, QUEST_LINES);
+                            ((c, w), lines)
+                        })
+                        .collect();
+                    if history != this.quest_history {
+                        this.quest_history = history;
+                        cx.notify();
+                    }
+                    true
+                });
+                if !matches!(open, Ok(true)) {
+                    break;
+                }
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+            }
+        })
+        .detach();
     }
 
     /// Opens the Inbox on every open item, focused on `need` when given.
@@ -599,7 +852,45 @@ impl CommandCenter {
                 self.always = false;
             }
         }
+        // Scrolled to again even when it was the selection already.
+        self.inbox_scrolled.set(None);
         self.navigate(Screen::Inbox, cx);
+    }
+
+    /// Opens the Inbox straight over Home, as a host's sidebar link does: Back goes home.
+    pub fn open_inbox_page(&mut self, cx: &mut Context<Self>) {
+        self.screens.clear();
+        self.open_inbox_at(None, cx);
+    }
+
+    /// What the dispatcher is routing: the task waiting on the user first, else the oldest
+    /// one still in intake or planning.
+    pub fn open_dispatcher(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = Self::store(cx) else {
+            return;
+        };
+        let quest = {
+            let now = store.now();
+            let s = store.read();
+            let routing: Vec<&orchestrator_core::model::Quest> = s
+                .quests
+                .iter()
+                .filter(|q| q.stage <= orchestrator_core::model::Stage::Planning)
+                .collect();
+            routing
+                .iter()
+                .find(|q| orchestrator_core::screens::quest_need(&s, q, now).is_some())
+                .or_else(|| {
+                    routing
+                        .iter()
+                        .min_by_key(|q| q.events.iter().map(|e| e.at).min())
+                })
+                .map(|q| q.id.clone())
+        };
+        match quest {
+            Some(id) => self.open_quest(id, cx),
+            None => self.show_toast("Nothing to route right now.", cx),
+        }
     }
 
     pub fn open_quest(&mut self, id: impl Into<String>, cx: &mut Context<Self>) {
@@ -607,6 +898,10 @@ impl CommandCenter {
     }
 
     pub fn open_coordinator(&mut self, id: impl Into<String>, cx: &mut Context<Self>) {
+        // Over the Live feed, a coordinator (from the sidebar) filters it instead.
+        if self.screen() == Screen::Live {
+            return self.live_toggle_coordinator(id.into(), cx);
+        }
         self.navigate(Screen::Coordinator(id.into()), cx);
     }
 
@@ -705,6 +1000,57 @@ impl CommandCenter {
         self.digest_since = None;
         self.feed_overlay = Some(filter);
         cx.notify();
+    }
+
+    /// The home views a host's sidebar links to: Map and Board when the view setting is
+    /// "Map and board", else the one view it names. `active` is the one showing now.
+    pub fn home_links(&self, cx: &App) -> Vec<HomeLink> {
+        let home = self.screen() == Screen::Home;
+        let shown = self.shown(cx);
+        let link = |label, icon, map, is: bool| HomeLink {
+            label,
+            icon,
+            map,
+            active: home && is,
+        };
+        match OrchestratorSettings::get(cx).view {
+            View::MapBoard | View::Map | View::Board => {
+                let view = OrchestratorSettings::get(cx).view;
+                let mut links = Vec::new();
+                if view != View::Board {
+                    links.push(link("Map", IconName::Map, true, shown == Shown::Map));
+                }
+                if view != View::Map {
+                    links.push(link(
+                        "Board",
+                        IconName::LayoutDashboard,
+                        false,
+                        shown == Shown::Board,
+                    ));
+                }
+                links
+            }
+            View::Feed => vec![link(
+                "Feed",
+                IconName::MessageSquare,
+                false,
+                matches!(shown, Shown::Feed(_)),
+            )],
+            View::Roster => vec![link("Roster", IconName::Bot, false, shown == Shown::Roster)],
+        }
+    }
+
+    /// Goes home to one of [`Self::home_links`]: `map` picks the map over the board.
+    /// Shows or hides coordinators with nothing to do, on the map and in the sidebar.
+    pub fn toggle_inactive(&mut self, cx: &mut Context<Self>) {
+        update_settings(cx, |s| s.show_inactive = !s.show_inactive);
+        cx.notify();
+    }
+
+    pub fn open_home(&mut self, map: bool, cx: &mut Context<Self>) {
+        self.feed_overlay = None;
+        self.showing_map = map;
+        self.navigate(Screen::Home, cx);
     }
 
     fn shown(&self, cx: &App) -> Shown {
@@ -868,10 +1214,31 @@ impl CommandCenter {
         }
     }
 
+    /// When the item `id`'s choice `option` copies text (a sign-in code), copies it and
+    /// says so instead of answering; the item stays open.
+    fn copy_instead(&mut self, id: &str, option: usize, cx: &mut Context<Self>) -> bool {
+        let text = Self::store(cx).and_then(|store| {
+            let s = store.read();
+            let need = s.needs.iter().find(|n| n.id == id)?;
+            let option = need.options.get(option)?;
+            orchestrator_core::talk::copied(option).map(str::to_string)
+        });
+        let Some(text) = text else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+        self.show_toast(format!("Copied {text}"), cx);
+        true
+    }
+
     fn answer(&mut self, option: Option<usize>, cx: &mut Context<Self>) {
         let Some((id, _, recommended)) = self.selected_need(cx) else {
             return;
         };
+        let pick = option.or(self.picked).unwrap_or(recommended);
+        if self.copy_instead(&id, pick, cx) {
+            return;
+        }
         let now = Self::store(cx).map_or(0, |s| s.now());
         let answer = NeedAnswer {
             option: Some(option.or(self.picked).unwrap_or(recommended)),
@@ -885,8 +1252,13 @@ impl CommandCenter {
         }
     }
 
+    /// Sends the option just picked as the answer to the selected item.
+    pub(super) fn answer_picked(&mut self, cx: &mut Context<Self>) {
+        self.answer(None, cx);
+    }
+
     /// Sends the reply field's text as the answer to the selected item.
-    fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn send_reply(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.reply.read(cx).value().trim().to_string();
         if text.is_empty() {
             return;
@@ -946,6 +1318,9 @@ impl CommandCenter {
             window.focus(&self.needs_focus, cx);
             return;
         }
+        if self.screen() == Screen::Live && self.live_escape(window, cx) {
+            return;
+        }
         if !self.screens.is_empty() {
             self.back(cx);
         }
@@ -982,6 +1357,18 @@ impl CommandCenter {
             return;
         }
         self.always = !self.always;
+        cx.notify();
+    }
+
+    /// Opens or closes the explanation under a waiting item.
+    pub(super) fn toggle_explain(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.explaining = if self.explaining.as_deref() == Some(id) {
+            None
+        } else {
+            Some(id.to_string())
+        };
+        // Brings the item, now with its explanation, back into view.
+        self.inbox_scrolled.set(None);
         cx.notify();
     }
 
@@ -1022,6 +1409,22 @@ impl CommandCenter {
                 cx.notify();
                 return;
             }
+        }
+        self.dock.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Shows the home screen with the composer focused (setup's "first task").
+    /// Where images pasted into the orchestrator's input are saved (the host's data
+    /// folder). Without one they go to a temporary folder.
+    pub fn set_attachments_dir(&mut self, dir: std::path::PathBuf) {
+        self.attachments_dir = Some(dir);
+    }
+
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Screen::Home, cx);
+        if OrchestratorSettings::get(cx).input == InputPlacement::Cmdk {
+            self.cmdk_open = true;
         }
         self.dock.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -1094,234 +1497,282 @@ impl CommandCenter {
 
     // ------------------------------------------------------------------- render
 
-    /// The top bar's controls, right to left: Pause all (or Resume), sound, map zoom and
-    /// Show inactive (map only), `Map | Board` (view = Map and board), then Simulate with
-    /// the scenario picker (fixtures).
+    /// The top bar's controls, right to left: the controls menu (map switches and zoom,
+    /// sound, pausing), Resume while paused (so the state shows), then Simulate with the
+    /// scenario picker (fixtures). The links (Map, Board, Needs you, recap, rules) are the
+    /// host's sidebar's ([`Self::home_links`]).
     pub fn title_controls(&self, cx: &mut Context<Self>) -> Div {
-        let store = Self::store(cx);
-        let paused = store.as_ref().and_then(|s| s.read().workspace.paused);
-        let settings = OrchestratorSettings::get(cx).clone();
-        let shown = self.shown(cx);
-        let zoom = store.as_ref().map_or(100, |s| self.map.zoom_pct(&s.read()));
         let theme = theme(cx);
-        let separator = || div().mx_1().w(px(1.)).h(px(16.)).bg(theme.border);
         h_flex()
             .flex_none()
-            .gap_1()
+            .gap_2()
             .items_center()
             .children(self.simulation_controls(&theme, cx))
-            .when(settings.view == View::MapBoard, |el| {
-                let map = shown == Shown::Map;
-                el.child(
-                    Button::new("view-map")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Map)
-                        .label("Map")
-                        .selected(map)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.feed_overlay = None;
-                            this.showing_map = true;
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("view-board")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::LayoutDashboard)
-                        .label("Board")
-                        .selected(shown == Shown::Board)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.feed_overlay = None;
-                            this.showing_map = false;
-                            cx.notify();
-                        })),
-                )
-                .child(separator())
-            })
-            .when(shown == Shown::Map, |el| {
-                el.child(
-                    Button::new("show-inactive")
-                        .xsmall()
-                        .ghost()
-                        .icon(if self.map.show_inactive {
-                            IconName::Eye
-                        } else {
-                            IconName::EyeOff
-                        })
-                        .label("Inactive")
-                        .selected(self.map.show_inactive)
-                        .tooltip("Show coordinators with nothing to do")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.map.show_inactive = !this.map.show_inactive;
-                            cx.notify();
-                        })),
-                )
-                .child({
-                    let tabletop = settings.map_style == crate::settings::MapStyle::Tabletop;
-                    Button::new("map-style")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Sparkles)
-                        .label("Tabletop")
-                        .selected(tabletop)
-                        .tooltip(if tabletop {
-                            "Showing the 2.5D tabletop · click for the flat map"
-                        } else {
-                            "Show the map as a 2.5D tabletop"
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // The camera fits the new style.
-                            this.map.reset_camera();
-                            crate::settings::update_settings(cx, |s| {
-                                s.map_style = if tabletop {
-                                    crate::settings::MapStyle::Flat
-                                } else {
-                                    crate::settings::MapStyle::Tabletop
-                                };
-                            });
-                        }))
-                })
-                .child(
-                    Button::new("zoom-out")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Minus)
-                        .tooltip("Zoom out")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(store) = Self::store(cx) {
-                                this.map.step_zoom(&store.read(), -0.1);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("zoom-reset")
-                        .xsmall()
-                        .ghost()
-                        .label(format!("{zoom}%"))
-                        .tooltip("Fit the map")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.map.reset_camera();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("zoom-in")
-                        .xsmall()
-                        .ghost()
-                        .icon(IconName::Plus)
-                        .tooltip("Zoom in")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(store) = Self::store(cx) {
-                                this.map.step_zoom(&store.read(), 0.1);
-                            }
-                            cx.notify();
-                        })),
-                )
-                .child(separator())
-            })
-            .child(
-                Button::new("open-recap")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::CalendarDays)
-                    .label("Recap")
-                    .tooltip("Daily recap")
-                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Screen::Recap, cx))),
-            )
-            .child(
-                Button::new("open-rules")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::ListChecks)
-                    .label("Rules")
-                    .tooltip("Project rules")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(CommandCenterEvent::OpenRules))),
-            )
-            .child(
-                Button::new("sound")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Bell)
-                    .label("Sound")
-                    .selected(settings.sound)
-                    .tooltip(if settings.sound {
-                        "Sound on: a chime when something needs you"
-                    } else {
-                        "Sound off · click for a chime when something needs you"
-                    })
-                    .on_click(|_, _, cx| update_settings(cx, |s| s.sound = !s.sound)),
-            )
-            .when(paused.is_none(), |el| el.child(self.pause_menu(cx)))
-            .when(paused.is_some(), |el| {
-                el.child(
-                    Button::new("resume")
-                        .xsmall()
-                        .primary()
-                        .label("Resume")
-                        .on_click(cx.listener(|this, _, w, cx| this.resume(&Resume, w, cx))),
-                )
-            })
+            // The health group, in place of the status strip (or the paused pill and
+            // Resume while paused).
+            .child(self.health_summary(&theme, cx))
+            .child(div().w(px(1.)).h(px(16.)).bg(theme.border))
+            .child(self.controls_menu(cx))
     }
 
-    /// Pause all: a popover with "Stop new dispatches" and "Pause all workers now".
-    fn pause_menu(&self, cx: &mut Context<Self>) -> Popover {
+    /// The controls menu, behind one icon button: a list for the knobs that used to crowd
+    /// the top bar. Toggles are switches (the whole row clicks); the map's rows show only
+    /// while the map is up; pausing (or resuming) is last. Pages are links in the host's
+    /// sidebar, not here.
+    fn controls_menu(&self, cx: &mut Context<Self>) -> Popover {
         let this = cx.entity().downgrade();
-        Popover::new("pause-menu")
+        Popover::new("controls-menu")
             .p(px(4.))
             .anchor(Anchor::TopRight)
             .trigger(
-                Button::new("pause-all")
+                Button::new("controls-menu-trigger")
                     .xsmall()
-                    .outline()
-                    .label("Pause all")
-                    .dropdown_caret(true),
+                    .ghost()
+                    .icon(IconName::Ellipsis)
+                    .tooltip("Map, sound and pausing"),
             )
             .content(move |_, _, cx| {
                 let popover = cx.entity();
                 let theme = theme(cx);
-                let item =
-                    |id: &'static str, title: &'static str, detail: &'static str, all: bool| {
-                        let this = this.clone();
-                        let popover = popover.clone();
-                        ListItem::new(id)
-                            .px_2()
-                            .py_1()
-                            .on_click(move |_, window, cx| {
-                                popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                let _ = this.update(cx, |this, cx| {
-                                    if all {
-                                        this.pause_all(&PauseAll, window, cx)
-                                    } else {
-                                        this.stop_new_dispatches(&StopNewDispatches, window, cx)
-                                    }
-                                });
-                            })
+                let Some(center) = this.upgrade() else {
+                    return v_flex();
+                };
+                let settings = OrchestratorSettings::get(cx).clone();
+                let show_inactive = settings.show_inactive;
+                let map = {
+                    let center = center.read(cx);
+                    center.screen() == Screen::Home && center.shown(cx) == Shown::Map
+                };
+                let zoom = Self::store(cx).map_or(100, |s| center.read(cx).map.zoom_pct(&s.read()));
+                let tabletop = settings.map_style == crate::settings::MapStyle::Tabletop;
+                let paused = Self::store(cx).and_then(|s| s.read().workspace.paused);
+                let text = |title: &'static str, detail: &'static str| {
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().text_sm().child(title))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(detail),
+                        )
+                };
+                let icon = |name: IconName| {
+                    div()
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(gpui_kit::component::Icon::new(name).small())
+                };
+                // A switch row: the row and the switch both flip it.
+                let switch_row = |id: &'static str,
+                                  name: IconName,
+                                  title: &'static str,
+                                  detail: &'static str,
+                                  on: bool,
+                                  flip: Rc<dyn Fn(&mut App)>| {
+                    let popover = popover.clone();
+                    let refresh = move |cx: &mut App| popover.update(cx, |_, cx| cx.notify());
+                    let (row_flip, row_refresh) = (flip.clone(), refresh.clone());
+                    ListItem::new(id)
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .on_click(move |_, _, cx| {
+                            row_flip(cx);
+                            row_refresh(cx);
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(icon(name))
+                                .child(text(title, detail))
+                                .child(Switch::new((id, 1usize)).small().checked(on).on_click(
+                                    move |_, _, cx| {
+                                        // Clicks bubble out of a switch; the row must not
+                                        // flip it back.
+                                        cx.stop_propagation();
+                                        flip(cx);
+                                        refresh(cx);
+                                    },
+                                )),
+                        )
+                };
+                let heading = |label: &'static str| {
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(label)
+                };
+                let divider = || div().my_1().h(px(1.)).bg(theme.border);
+                // A row that acts and closes the menu (pausing and resuming).
+                let action_row = |id: &'static str,
+                                  name: IconName,
+                                  title: &'static str,
+                                  detail: &'static str,
+                                  act: Pausing| {
+                    let popover = popover.clone();
+                    let center = center.downgrade();
+                    ListItem::new(id)
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .on_click(move |_, window, cx| {
+                            popover.update(cx, |p, cx| p.dismiss(window, cx));
+                            let _ = center.update(cx, |this, cx| match act {
+                                Pausing::StopDispatches => {
+                                    this.stop_new_dispatches(&StopNewDispatches, window, cx)
+                                }
+                                Pausing::PauseAll => this.pause_all(&PauseAll, window, cx),
+                                Pausing::Resume => this.resume(&Resume, window, cx),
+                            });
+                        })
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(icon(name))
+                                .child(text(title, detail)),
+                        )
+                };
+                let zoom_by = |delta: f32| {
+                    let center = center.downgrade();
+                    let popover = popover.clone();
+                    move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                        let _ = center.update(cx, |this, cx| {
+                            match Self::store(cx) {
+                                Some(store) if delta != 0. => {
+                                    this.map.step_zoom(&store.read(), delta)
+                                }
+                                _ => this.map.reset_camera(),
+                            }
+                            cx.notify();
+                        });
+                        popover.update(cx, |_, cx| cx.notify());
+                    }
+                };
+                let weak = center.downgrade();
+                v_flex()
+                    .w(px(330.))
+                    .when(map, |el| {
+                        let inactive = weak.clone();
+                        let style = weak.clone();
+                        el.child(heading("Map"))
+                            .child(switch_row(
+                                "view-inactive",
+                                IconName::Eye,
+                                "Show inactive coordinators",
+                                "Coordinators with nothing to do",
+                                show_inactive,
+                                Rc::new(move |cx| {
+                                    let _ =
+                                        inactive.update(cx, |this, cx| this.toggle_inactive(cx));
+                                }),
+                            ))
+                            .child(switch_row(
+                                "view-tabletop",
+                                IconName::Sparkles,
+                                "Tabletop",
+                                "Show the map as a 2.5D tabletop",
+                                tabletop,
+                                Rc::new(move |cx| {
+                                    // The camera fits the new style.
+                                    let _ = style.update(cx, |this, _| this.map.reset_camera());
+                                    crate::settings::update_settings(cx, |s| {
+                                        s.map_style =
+                                            if s.map_style == crate::settings::MapStyle::Tabletop {
+                                                crate::settings::MapStyle::Flat
+                                            } else {
+                                                crate::settings::MapStyle::Tabletop
+                                            };
+                                    });
+                                }),
+                            ))
                             .child(
-                                v_flex().child(div().text_sm().child(title)).child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(detail),
+                                ListItem::new("view-zoom").px_2().py_1().child(
+                                    h_flex()
+                                        .w_full()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(icon(IconName::Search))
+                                        .child(text("Zoom", "Click the percentage to fit"))
+                                        .child(
+                                            h_flex()
+                                                .flex_none()
+                                                .gap_1()
+                                                .child(
+                                                    Button::new("zoom-out")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(IconName::Minus)
+                                                        .tooltip("Zoom out")
+                                                        .on_click(zoom_by(-0.1)),
+                                                )
+                                                .child(
+                                                    Button::new("zoom-reset")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .label(format!("{zoom}%"))
+                                                        .tooltip("Fit the map")
+                                                        .on_click(zoom_by(0.)),
+                                                )
+                                                .child(
+                                                    Button::new("zoom-in")
+                                                        .xsmall()
+                                                        .ghost()
+                                                        .icon(IconName::Plus)
+                                                        .tooltip("Zoom in")
+                                                        .on_click(zoom_by(0.1)),
+                                                ),
+                                        ),
                                 ),
                             )
-                    };
-                v_flex()
-                    .w(px(260.))
-                    .child(item(
-                        "stop-dispatches",
-                        "Stop new dispatches",
-                        "Running workers finish; nothing new starts",
-                        false,
+                            .child(divider())
+                    })
+                    .child(switch_row(
+                        "view-sound",
+                        IconName::Bell,
+                        "Sound",
+                        "A chime when something needs you",
+                        settings.sound,
+                        Rc::new(|cx| update_settings(cx, |s| s.sound = !s.sound)),
                     ))
-                    .child(item(
-                        "pause-workers",
-                        "Pause all workers now",
-                        "Every running worker holds where it is",
-                        true,
-                    ))
+                    .child(divider())
+                    .child(heading("Workers"))
+                    .when(paused.is_none(), |el| {
+                        el.child(action_row(
+                            "controls-stop-dispatches",
+                            IconName::Clock,
+                            "Stop new dispatches",
+                            "Running workers finish; nothing new starts",
+                            Pausing::StopDispatches,
+                        ))
+                        .child(action_row(
+                            "controls-pause-all",
+                            IconName::Pause,
+                            "Pause all workers now",
+                            "Every running worker holds where it is",
+                            Pausing::PauseAll,
+                        ))
+                    })
+                    .when_some(paused, |el, mode| {
+                        el.child(action_row(
+                            "controls-resume",
+                            IconName::Play,
+                            "Resume",
+                            match mode {
+                                PauseMode::Dispatch => "New dispatches are stopped",
+                                PauseMode::All => "Every worker is paused",
+                            },
+                            Pausing::Resume,
+                        ))
+                    })
             })
     }
 
@@ -1423,7 +1874,7 @@ impl CommandCenter {
                             // Offers take a pick or a snooze, nothing else.
                             "j/k move · 1–2 pick · enter send · s snooze"
                         } else {
-                            "j/k move · 1–3 pick · enter send · s snooze · d delegate · a always"
+                            "click to open in the inbox · j/k move · 1–3 pick · enter send · s snooze · d delegate · a always"
                         }),
                 )
             })
@@ -1446,12 +1897,14 @@ impl CommandCenter {
             .enumerate()
             .map(|(ix, need)| {
                 let this = cx.entity().downgrade();
+                // A card opens the Inbox on its item, where it can be explained.
                 let on_click = {
                     let this = this.clone();
+                    let id = need.id.clone();
                     Rc::new(move |window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
+                            this.open_inbox_at(Some(&id), cx);
                             window.focus(&this.needs_focus, cx);
-                            this.select(ix, cx);
                         });
                     })
                 };
@@ -1516,40 +1969,122 @@ impl CommandCenter {
             )
     }
 
-    /// Placement "floating": the first three cards stacked at the bottom right.
+    /// Placement "floating" (the calm Command Center): the selected item's card over the
+    /// canvas, bottom right, a second card peeking behind it while more wait. Nothing at
+    /// all while nothing waits.
+    #[allow(clippy::too_many_arguments)]
     fn needs_floating(
         &self,
         s: &Snapshot,
         now: UnixSecs,
         gates: Gates,
+        width: Pixels,
+        window: &Window,
+        theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let cards = self.need_cards(s, now, gates, cx);
-        let more = cards.len().saturating_sub(3);
-        v_flex()
-            .id("needs")
-            .key_context(NEEDS_CONTEXT)
-            .track_focus(&self.needs_focus)
-            .absolute()
-            .right(px(12.))
-            .bottom(px(12.))
-            .w(px(300.))
-            .gap_2()
-            .children(
-                cards
-                    .into_iter()
-                    .take(3)
-                    .map(|card| div().shadow_lg().rounded(px(13.)).child(card)),
-            )
-            .when(more > 0, |el| {
-                el.child(
-                    Button::new("floating-more")
-                        .xsmall()
-                        .outline()
-                        .label(format!("{more} more in the inbox"))
-                        .on_click(cx.listener(|this, _, w, cx| this.open_inbox(&OpenInbox, w, cx))),
-                )
+    ) -> Option<Stateful<Div>> {
+        let needs = self.nav_needs(s, now);
+        let selected = self.selected.min(needs.len().checked_sub(1)?);
+        let need = needs[selected];
+        let id = need.id.clone();
+        let id_for_fade = id.clone();
+        let this = cx.entity().downgrade();
+        let act =
+            |f: fn(&mut Self, &mut Window, &mut Context<Self>)| -> crate::components::Handler {
+                let this = this.clone();
+                Rc::new(move |w: &mut Window, cx: &mut App| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.select(selected, cx);
+                        f(this, w, cx);
+                    });
+                })
+            };
+        let on_inbox = {
+            let this = this.clone();
+            let id = id.clone();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    this.open_inbox_at(Some(&id), cx);
+                    window.focus(&this.needs_focus, cx);
+                });
             })
+        };
+        let on_answer = {
+            let this = this.clone();
+            Rc::new(move |option: usize, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    this.select(selected, cx);
+                    this.answer(Some(option), cx);
+                });
+            })
+        };
+        let on_why = {
+            let this = this.clone();
+            let id = id.clone();
+            Rc::new(move |_: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    this.why_open = if this.why_open.as_deref() == Some(id.as_str()) {
+                        None
+                    } else {
+                        Some(id.clone())
+                    };
+                    cx.notify();
+                });
+            })
+        };
+        let card = NeedCard::new(s, need, now, NeedCardMode::Floating, gates)
+            .focused(self.needs_focus.is_focused(window))
+            .picked(self.picked)
+            .why_open(self.why_open.as_deref() == Some(id.as_str()))
+            .keys_open(self.keys_open)
+            .more(needs.len() - 1)
+            .on_inbox(on_inbox)
+            .on_answer(on_answer)
+            .on_why(on_why)
+            .on_reply(act(|this, w, cx| this.reply_action(&Reply, w, cx)))
+            .on_snooze(act(|this, w, cx| this.snooze(&Snooze, w, cx)))
+            .on_delegate(act(|this, w, cx| {
+                this.delegate(&DelegateToOrchestrator, w, cx)
+            }))
+            .on_keys(act(|this, _, cx| {
+                this.keys_open = !this.keys_open;
+                cx.notify();
+            }))
+            .on_more(act(|this, _, cx| this.open_inbox_page(cx)));
+        Some(
+            div()
+                .id("needs")
+                .key_context(NEEDS_CONTEXT)
+                .track_focus(&self.needs_focus)
+                .absolute()
+                .right(px(FLOAT_INSET))
+                .bottom(px(FLOAT_INSET))
+                .w(width)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| window.focus(&this.needs_focus, cx)),
+                )
+                // The next card, peeking out behind this one.
+                .when(needs.len() > 1, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .top(px(-10.))
+                            .left(px(10.))
+                            .right(px(10.))
+                            .h(px(48.))
+                            .rounded(px(13.))
+                            .bg(theme.sidebar)
+                            .border_1()
+                            .border_color(theme.border),
+                    )
+                })
+                .child(chrome::fade_in(
+                    div().child(card),
+                    SharedString::from(format!("need-fade-{id_for_fade}")),
+                    gates.motion,
+                )),
+        )
     }
 }
 
@@ -1603,6 +2138,11 @@ impl CommandCenter {
             .on_action(cx.listener(Self::snooze))
             .on_action(cx.listener(Self::delegate))
             .on_action(cx.listener(Self::toggle_always))
+            .on_action(cx.listener(|this, _: &ExplainNeed, _, cx| {
+                if let Some((id, ..)) = this.selected_need(cx) {
+                    this.toggle_explain(&id, cx);
+                }
+            }))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::open_settings))
@@ -1747,6 +2287,7 @@ impl Render for CommandCenter {
         let theme = theme(cx);
         let gates = Gates::get(cx);
         let settings = OrchestratorSettings::get(cx).clone();
+        self.map.show_inactive = settings.show_inactive;
         let store = Self::store(cx)
             .unwrap_or_else(|| Store::new(Snapshot::default(), crate::store::Clock::System));
         let s = store.read();
@@ -1785,12 +2326,6 @@ impl Render for CommandCenter {
                     let _ = this.update(cx, |this, cx| f(this, w, cx));
                 })
             };
-        let health = HealthLine::new(&s, now)
-            .on_resume(handler(|this, w, cx| this.resume(&Resume, w, cx)))
-            .on_since_looked(handler(|this, _, cx| {
-                this.navigate(Screen::Home, cx);
-                this.open_feed(FeedFilter::SinceLooked, cx)
-            }));
 
         let screen = self.screen();
         if screen != Screen::Home {
@@ -1810,8 +2345,9 @@ impl Render for CommandCenter {
                 } => self.worker_view(&s, coordinator, worker, now, &theme, cx),
                 Screen::Recap => {
                     let held = OrchestratorSettings::get(cx).levels.held.clone();
-                    self.recap_view(&s, now, gates, &held, &theme)
+                    self.recap_view(&s, now, gates, &held, &theme, cx)
                 }
+                Screen::Live => self.live_view(&s, &theme, window, cx),
                 Screen::NewCoordinator { .. } => self.coordinator_form_view(&s, &theme, cx),
                 Screen::Home => unreachable!(),
             };
@@ -1820,7 +2356,6 @@ impl Render for CommandCenter {
             return self
                 .root(&theme, cx)
                 .child(self.title_row(title, controls, &theme))
-                .child(div().px_3().child(health))
                 .child(
                     div()
                         .relative()
@@ -1854,13 +2389,24 @@ impl Render for CommandCenter {
             (true, View::Roster) => Some("Back to roster"),
             (true, _) => Some("Back to map"),
         };
+        // The map fits above the floating dock.
+        self.map.bottom = if settings.input == InputPlacement::Dock {
+            DOCK_ROOM
+        } else {
+            0.0
+        };
+        // Narrow windows (under 1240 px) get a narrower decision card and a four-lane board.
+        let narrow = window.viewport_size().width < px(1240.);
         let content = match shown {
             _ if s.projects.is_empty() => self.no_projects(&theme, cx).into_any_element(),
+            _ if s.coordinators.is_empty() && s.quests.is_empty() => {
+                self.no_coordinators(&s, &theme, cx).into_any_element()
+            }
             _ if s.quests.is_empty() && self.feed_overlay.is_none() => {
                 self.first_task(&s, &theme, window, cx).into_any_element()
             }
             Shown::Map => self.map_view(&s, now, gates, &theme, cx).into_any_element(),
-            Shown::Board => self.board(&s, gates, &theme, cx).into_any_element(),
+            Shown::Board => self.board(&s, gates, narrow, &theme, cx).into_any_element(),
             Shown::Feed(filter) => self
                 .feed_view(&s, filter, back, &theme, cx)
                 .into_any_element(),
@@ -1872,8 +2418,10 @@ impl Render for CommandCenter {
         let input = settings.input;
         let strip = (placement == NeedsPlacement::Strip)
             .then(|| self.needs_strip(&s, now, gates, &theme, cx));
+        let card_w = px(if narrow { 280. } else { 320. });
         let floating = (placement == NeedsPlacement::Floating)
-            .then(|| self.needs_floating(&s, now, gates, cx));
+            .then(|| self.needs_floating(&s, now, gates, card_w, window, &theme, cx))
+            .flatten();
         let rail = (placement == NeedsPlacement::Rail)
             .then(|| self.needs_rail(&s, now, gates, &theme, cx));
         let side_input = (input == InputPlacement::Side).then(|| {
@@ -1881,9 +2429,19 @@ impl Render for CommandCenter {
                 .p_2()
                 .border_t_1()
                 .border_color(theme.border)
-                .child(self.input_row("side", &s, &theme, cx))
+                .child(self.talk_and_input("side", &s, &theme, cx))
         });
-        let dock = (input == InputPlacement::Dock).then(|| self.dock_bar(&s, &theme, cx));
+        // The dock floats over the canvas's bottom; its right edge clears the card.
+        let dock_right = if floating.is_some() {
+            card_w + px(2. * FLOAT_INSET)
+        } else {
+            px(FLOAT_INSET)
+        };
+        let dock = (input == InputPlacement::Dock)
+            .then(|| self.dock_bar(&s, dock_right, gates.motion, &theme, cx));
+        // Lists under the dock stop above it (the map runs under it, the board leaves
+        // its own room).
+        let dock_room = dock.is_some() && matches!(shown, Shown::Feed(_) | Shown::Roster);
         let cmdk = (input == InputPlacement::Cmdk && self.cmdk_open)
             .then(|| self.cmdk_bar(&s, &theme, cx));
         let toast = self.toast_element(&theme, cx);
@@ -1902,7 +2460,6 @@ impl Render for CommandCenter {
             .then(|| self.title_row(title, controls, &theme));
         self.root(&theme, cx)
             .children(title_row)
-            .child(div().px_3().child(health))
             .when_some(digest, |el, d| el.child(div().px_3().pb_2().child(d)))
             .child(
                 h_flex()
@@ -1922,13 +2479,14 @@ impl Render for CommandCenter {
                                     .flex()
                                     .flex_1()
                                     .min_h_0()
+                                    .when(dock_room, |el| el.pb(px(DOCK_ROOM)))
                                     .child(content)
+                                    .children(dock)
                                     .children(floating)
                                     .children(cmdk)
                                     .children(toast),
                             )
-                            .children(access)
-                            .children(dock),
+                            .children(access),
                     )
                     .when(right_island, |el| {
                         let spacer = rail.is_none();

@@ -1006,6 +1006,8 @@ dependencies = [
  "gpui-kit",
  "ide-ui",
  "image",
+ "onboarding-core",
+ "onboarding-ui",
  "orchestrator-ui",
  "serde",
  "serde_json",
@@ -6494,6 +6496,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "onboarding-core"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
+name = "onboarding-ui"
+version = "0.1.0"
+dependencies = [
+ "bellona-components",
+ "gpui-kit",
+ "onboarding-core",
+ "orchestrator-core",
+ "orchestrator-ui",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6591,6 +6617,8 @@ name = "orchestrator-ui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bellona-components",
+ "chat-core",
  "gpui-kit",
  "image",
  "objc2-app-kit 0.3.2",

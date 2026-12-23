@@ -142,6 +142,10 @@ pub struct CoordinatorSpec {
     /// `user` or `orchestrator`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub created_by: String,
+    /// The environment its workers run on (its name in Bellona's settings), unless a task
+    /// says where; else this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
 }
 
 impl CoordinatorSpec {
@@ -227,7 +231,8 @@ impl ProjectConfig {
     }
 }
 
-/// Global list of onboarded project root paths stored in `~/.bellona/projects.json`.
+/// Global list of onboarded project root paths stored in `<config root>/projects.json`
+/// (`~/.bellona` unless `BELLONA_CONFIG_DIR` or a portable install says otherwise).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ProjectRegistry {
     pub projects: Vec<PathBuf>,
@@ -235,8 +240,25 @@ pub struct ProjectRegistry {
 
 impl ProjectRegistry {
     pub fn registry_path() -> PathBuf {
-        let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
-        PathBuf::from(home).join(".bellona").join("projects.json")
+        crate::config_dir::config_root()
+            .unwrap_or_else(|| {
+                let home = std::env::var("HOME").unwrap_or_else(|_| ".".into());
+                PathBuf::from(home).join(".bellona")
+            })
+            .join("projects.json")
+    }
+
+    /// Takes `repo_root` off the list (the project was removed from Bellona).
+    pub fn unregister(repo_root: &Path) -> Result<()> {
+        let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let want = canon(repo_root);
+        let mut reg = Self::load();
+        let before = reg.projects.len();
+        reg.projects.retain(|p| canon(p) != want);
+        if reg.projects.len() != before {
+            std::fs::write(Self::registry_path(), serde_json::to_string_pretty(&reg)?)?;
+        }
+        Ok(())
     }
 
     pub fn load() -> Self {

@@ -829,6 +829,12 @@ pub struct BellonaSettings {
     pub last_active_tab: String,
     #[serde(default)]
     pub theme_name: Option<String>,
+    /// The font Bellona's interface uses; `None` is the bundled Fira Sans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ui_font: Option<String>,
+    /// The font for code, paths and logs; `None` is the bundled Fira Code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_font: Option<String>,
     #[serde(default)]
     pub environments: Vec<EnvironmentEntry>,
     #[serde(default)]
@@ -853,6 +859,8 @@ impl Default for BellonaSettings {
             agents: HashMap::new(),
             last_active_tab: String::new(),
             theme_name: None,
+            ui_font: None,
+            code_font: None,
             environments: vec![local],
             active_environment: Some(local_id),
             disabled_skills: Vec::new(),
@@ -1005,6 +1013,8 @@ mod tests {
             agents,
             last_active_tab: "Chat".to_owned(),
             theme_name: Some("Tokyo Night".to_owned()),
+            ui_font: None,
+            code_font: Some("Menlo".to_owned()),
             environments: vec![EnvironmentEntry::local_default()],
             active_environment: Some(Uuid::nil()),
             disabled_skills: vec!["legacy-skill".into()],

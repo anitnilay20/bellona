@@ -114,10 +114,10 @@ fn new_chats_page() -> SettingPage {
                     Button::new("chat-settings-agents")
                         .small()
                         .outline()
-                        .label("Agent Onboarding")
+                        .label("Agents")
                         .on_click(|_, _, cx| {
                             cx.update_global::<Router, _>(|r, _| {
-                                r.push(Route::Settings(SettingRoutes::AgentOnboarding));
+                                r.push(Route::Settings(SettingRoutes::Agents));
                             });
                         })
                 }),

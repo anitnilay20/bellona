@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Selectable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
@@ -11,6 +12,7 @@ use gpui_kit::component::{
     popover::Popover,
     v_flex,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, Lane},
@@ -21,12 +23,17 @@ use orchestrator_core::{
 use super::CommandCenter;
 use crate::components::{Gates, QuestCard};
 
+/// Room the lanes leave at the bottom for the dock floating over them.
+const BOARD_DOCK_ROOM: f32 = 176.;
+
 /// The board's filters; `None` shows everything.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BoardFilter {
     pub project: Option<String>,
     pub coordinator: Option<String>,
     pub agent: Option<String>,
+    /// Only quests that failed or hit a conflict (the title bar's red pill).
+    pub failing: bool,
 }
 
 impl BoardFilter {
@@ -40,6 +47,7 @@ impl BoardFilter {
                 s.workers()
                     .any(|(_, w)| w.quest.as_deref() == Some(q.id.as_str()) && &w.agent == agent)
             })
+            && (!self.failing || derive::quest_border(q) == orchestrator_core::derive::Token::Bad)
     }
 }
 
@@ -55,9 +63,19 @@ impl CommandCenter {
         &self,
         s: &Snapshot,
         gates: Gates,
+        narrow: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
+        // Narrow windows fold Done into PR / CI: four lanes.
+        let lanes: Vec<Lane> = Lane::ALL
+            .into_iter()
+            .filter(|l| !narrow || *l != Lane::Merged)
+            .collect();
+        let lane_of = move |q: &Quest| match derive::lane(q.stage) {
+            Lane::Merged if narrow => Lane::PrCi,
+            lane => lane,
+        };
         let quests: Vec<&Quest> = s
             .quests
             .iter()
@@ -81,6 +99,8 @@ impl CommandCenter {
             .map(|a| (a.clone(), text::agent_name(&a).to_string()))
             .collect();
         let f = &self.board_filter;
+        // One project in view: no project chip on every card.
+        let several_projects = f.project.is_none() && s.projects.len() > 1;
         let open = quests
             .iter()
             .filter(|q| derive::lane(q.stage) != Lane::Merged)
@@ -111,6 +131,21 @@ impl CommandCenter {
                         cx,
                     ))
                     .child(self.filter_menu(Field::Agent, "Agent", f.agent.clone(), agents, cx))
+                    .when(f.failing, |el| {
+                        el.child(
+                            Button::new("filter-failing")
+                                .xsmall()
+                                .ghost()
+                                .selected(true)
+                                .icon(IconName::Close)
+                                .label("Failing")
+                                .tooltip("Show everything again")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.board_filter.failing = false;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(div().flex_1())
                     .child(
                         div()
@@ -128,12 +163,14 @@ impl CommandCenter {
                     .min_h_0()
                     .gap(px(10.))
                     .p_3()
+                    // The dock floats over the bottom: cards stop above it.
+                    .pb(px(BOARD_DOCK_ROOM))
                     .items_start()
-                    .children(Lane::ALL.into_iter().map(|lane| {
+                    .children(lanes.into_iter().map(|lane| {
                         let cards: Vec<&Quest> = quests
                             .iter()
                             .copied()
-                            .filter(|q| derive::lane(q.stage) == lane)
+                            .filter(|q| lane_of(q) == lane)
                             .collect();
                         v_flex()
                             .id(SharedString::from(format!("lane-{}", lane.label())))
@@ -149,23 +186,51 @@ impl CommandCenter {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
-                                    .child(lane.label())
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .rounded(px(6.))
-                                            .bg(theme.muted)
-                                            .child(cards.len().to_string()),
-                                    ),
+                                    .child(if narrow && lane == Lane::PrCi {
+                                        "PR / CI · Done"
+                                    } else {
+                                        lane.label()
+                                    })
+                                    // A count only when there's something to count.
+                                    .when(!cards.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .rounded(px(6.))
+                                                .bg(theme.muted)
+                                                .text_size(px(10.5))
+                                                .child(cards.len().to_string()),
+                                        )
+                                    }),
                             )
-                            .children(cards.into_iter().map(|q| {
-                                let id = q.id.clone();
-                                let this = cx.entity().downgrade();
-                                QuestCard::new(q, gates).on_click(Rc::new(move |_, cx| {
-                                    let id = id.clone();
-                                    let _ = this.update(cx, |this, cx| this.open_quest(id, cx));
-                                }))
-                            }))
+                            .children({
+                                let repeated = |q: &Quest| {
+                                    cards.iter().filter(|o| o.title == q.title).count() > 1
+                                };
+                                let slugs = |q: &Quest| {
+                                    let slugs: Vec<&str> = s
+                                        .workers()
+                                        .filter(|(_, w)| w.quest.as_deref() == Some(q.id.as_str()))
+                                        .map(|(_, w)| w.slug.as_str())
+                                        .collect();
+                                    (!slugs.is_empty()).then(|| slugs.join(", "))
+                                };
+                                cards
+                                    .iter()
+                                    .map(|q| {
+                                        let id = q.id.clone();
+                                        let this = cx.entity().downgrade();
+                                        QuestCard::new(q, gates)
+                                            .show_project(several_projects)
+                                            .slug(repeated(q).then(|| slugs(q)).flatten())
+                                            .on_click(Rc::new(move |_, cx| {
+                                                let id = id.clone();
+                                                let _ = this
+                                                    .update(cx, |this, cx| this.open_quest(id, cx));
+                                            }))
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
                     })),
             )
     }
@@ -216,6 +281,7 @@ impl CommandCenter {
                         let this = this.clone();
                         let popover = popover.clone();
                         ListItem::new(SharedString::from(format!("filter-{key}-{ix}")))
+                            .cursor_pointer()
                             .px_2()
                             .py_1()
                             .selected(value == current)

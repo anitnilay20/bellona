@@ -1,6 +1,9 @@
 //! The key–value editor for an agent's environment (replaces `k=v` text). Values that
 //! look like secrets are saved as `env:` / `keychain:` references, never as text.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -117,13 +120,18 @@ impl Render for KvEditor {
                     .items_center()
                     .gap_1p5()
                     .font_family(theme.mono_font_family.clone())
-                    .child(div().flex_1().min_w_0().child(Input::new(&row.key).small()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&row.key).field_sm().small()),
+                    )
                     .child(
                         div()
                             .flex_grow(1.4)
                             .flex_basis(relative(0.))
                             .min_w_0()
-                            .child(Input::new(&row.value).small()),
+                            .child(Input::new(&row.value).field_sm().small()),
                     )
                     .child(
                         div()
@@ -135,6 +143,7 @@ impl Render for KvEditor {
                             .text_color(theme.muted_foreground)
                             .hover(|s| s.text_color(theme.foreground))
                             .tooltip(tip("Remove this variable"))
+                            .press()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if i < this.rows.len() {
                                     this.rows.remove(i);
@@ -147,9 +156,11 @@ impl Render for KvEditor {
             .child(
                 div().child(
                     Button::new(SharedString::from(format!("{id}-add")))
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .label("+ Add variable")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, window, cx| this.add_row(window, cx))),
                 ),
             )

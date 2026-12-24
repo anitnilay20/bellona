@@ -5,7 +5,7 @@
 //! Like the terminal's and IDE's agent modules: [`tools::list`] and [`tools::parse`] turn a
 //! `tools/call` into a [`Command`]; the app answers it through a [`Dispatch`] function. All
 //! read-only tools can be answered straight from a [`Snapshot`] ([`answer`]);
-//! `create_coordinator` changes the project, so the app hands it to its runtime.
+//! `create_mate` changes the project, so the app hands it to its runtime.
 
 use std::fmt::Write as _;
 use std::sync::{Arc, mpsc};
@@ -15,6 +15,15 @@ use serde_json::{Value, json};
 use crate::coordinators::CoordinatorDraft;
 use crate::derive;
 use crate::model::*;
+use crate::record::{FeedDraft, FeedStatus};
+
+mod crew;
+mod roles;
+mod settings;
+
+pub use crew::{MATE_SETTINGS, PROJECT_SETTINGS, SettingChange, change_mate, change_policy};
+pub use roles::*;
+pub use settings::role_settings;
 
 /// Hands a command to the app; the app answers once on the returned channel.
 pub type Dispatch = Arc<dyn Fn(Command) -> mpsc::Receiver<ToolOutput> + Send + Sync>;
@@ -35,10 +44,164 @@ pub enum Command {
     ListEnvironments,
     /// Add an SSH machine workers can run on. The app asks the user first.
     AddEnvironment(EnvironmentDraft),
+    /// The settings and lessons `caller`'s role may see.
+    GetSettings {
+        caller: Caller,
+    },
+    /// A post for the feed by `caller`.
+    PostFeed {
+        caller: Caller,
+        draft: FeedDraft,
+    },
+    /// The feed as it stands, for one task or all.
+    ReadFeed {
+        caller: Caller,
+        task: Option<String>,
+    },
+    /// A lesson for `caller`'s role.
+    Remember {
+        caller: Caller,
+        lesson: String,
+    },
+    /// Work for a Mate, from the Captain.
+    StartTask {
+        caller: Caller,
+        task: TaskDraft,
+    },
+    /// A question for the user's Inbox; the answer comes back to `caller`.
+    AskUser {
+        caller: Caller,
+        question: QuestionDraft,
+    },
+    /// A Mate (`caller`) starts, messages, stops, merges or removes one of its Bots.
+    Bot {
+        caller: Caller,
+        action: BotAction,
+    },
+    /// A Mate (`caller`) passes a question up to the Captain.
+    AskUp {
+        caller: Caller,
+        question: QuestionDraft,
+    },
+    /// Whether an SSH machine is ready for Bots: it connects, has git and the agent
+    /// (signed in), and reaches the project's git host. Only reads.
+    CheckMachine {
+        caller: Caller,
+        machine: String,
+        /// The agent to check for; `None`: the caller's.
+        agent: Option<String>,
+    },
+    /// The Captain (`caller`) answers a question a Mate passed up (`ask`).
+    AnswerMate {
+        caller: Caller,
+        ask: String,
+        answer: String,
+    },
+    /// The Captain (`caller`) writes to Mate `mate`, which gets a turn on it.
+    MessageMate {
+        caller: Caller,
+        mate: String,
+        text: String,
+    },
+    /// The Captain (`caller`) removes Mate `mate`, once the user says yes.
+    RemoveMate {
+        caller: Caller,
+        mate: String,
+    },
+    /// The Captain (`caller`) changes a setting of the project or of a Mate.
+    ChangeSetting {
+        caller: Caller,
+        change: SettingChange,
+    },
+}
+
+/// What a Mate does with its Bots.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BotAction {
+    /// Start a Bot on a piece of work.
+    Start(BotDraft),
+    /// Write to a Bot: a running one gets it when its turn ends, a finished one runs
+    /// again in its worktree to pick it up.
+    Message { bot: String, text: String },
+    /// Stop a running Bot. Its worktree stays.
+    Stop { bot: String },
+    /// Merge a finished Bot's changes into its task's branch.
+    Merge { bot: String },
+    /// Take a Bot off the list (and its chat), and delete its worktree when
+    /// `delete_worktree`.
+    Remove { bot: String, delete_worktree: bool },
+    /// Answer the question a Bot is waiting on.
+    Answer { bot: String, answer: String },
+}
+
+/// A Bot a Mate starts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotDraft {
+    /// What the Bot does, in full.
+    pub task: String,
+    /// The task (quest) it is part of; `None`: the Mate's newest open one.
+    pub quest: Option<String>,
+    /// Where it runs, by environment name; `None`: the machine picked for the task, else
+    /// the Mate's own.
+    pub machine: Option<String>,
+    /// Which agent runs it, by name; `None`: the Mate's.
+    pub agent: Option<String>,
+}
+
+/// A task the Captain hands to a Mate.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskDraft {
+    pub text: String,
+    /// The Mate's id.
+    pub mate: String,
+    /// Where its Bot runs, by environment name; `None`: the one the user picked for this
+    /// message, else the Mate's machine, else this computer.
+    pub machine: Option<String>,
+    /// A task already handed to another Mate that this Mate works on too (a task that
+    /// spans several Mates); `None`: a task of its own.
+    pub quest: Option<String>,
+}
+
+/// A question for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuestionDraft {
+    pub question: String,
+    pub options: Vec<String>,
+    /// Index into `options`.
+    pub recommended: usize,
+    /// Who asked, what they were doing, what was tried.
+    pub context: String,
+    /// The Captain asking for a Mate: the id of the question the Mate passed up, so the
+    /// user's answer comes back with it.
+    pub ask: Option<String>,
+}
+
+impl Command {
+    /// The command as `caller` sends it: who is asking comes from the connection, never
+    /// from the agent's arguments.
+    pub fn from_caller(mut self, who: &Caller) -> Self {
+        match &mut self {
+            Self::GetSettings { caller }
+            | Self::PostFeed { caller, .. }
+            | Self::ReadFeed { caller, .. }
+            | Self::Remember { caller, .. }
+            | Self::StartTask { caller, .. }
+            | Self::AskUser { caller, .. }
+            | Self::Bot { caller, .. }
+            | Self::AskUp { caller, .. }
+            | Self::CheckMachine { caller, .. }
+            | Self::AnswerMate { caller, .. }
+            | Self::MessageMate { caller, .. }
+            | Self::RemoveMate { caller, .. }
+            | Self::ChangeSetting { caller, .. } => *caller = who.clone(),
+            _ => {}
+        }
+        self
+    }
 }
 
 /// An SSH machine to add to Bellona's environments.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EnvironmentDraft {
     pub name: String,
     pub host: String,
@@ -51,8 +214,8 @@ pub struct EnvironmentDraft {
 pub const READ_ONLY_TOOLS: &[&str] = &[
     "list_needs",
     "quest_status",
-    "coordinator_brief",
-    "list_coordinators",
+    "mate_brief",
+    "list_mates",
     "list_environments",
 ];
 
@@ -61,12 +224,29 @@ pub const READ_ONLY_TOOLS: &[&str] = &[
 pub const SETUP_TOOLS: &[&str] = &[
     "list_needs",
     "quest_status",
-    "coordinator_brief",
-    "list_coordinators",
+    "mate_brief",
+    "list_mates",
     "list_environments",
-    "create_coordinator",
+    "create_mate",
     "add_environment",
 ];
+
+/// A tool's current name: the older `coordinator_brief`, `list_coordinators` and
+/// `create_coordinator` still work as `mate_brief`, `list_mates` and `create_mate`, and
+/// `start_worker` and the like as `start_bot`.
+pub fn canonical_tool(name: &str) -> &str {
+    match name {
+        "coordinator_brief" => "mate_brief",
+        "list_coordinators" => "list_mates",
+        "create_coordinator" => "create_mate",
+        "start_worker" => "start_bot",
+        "message_worker" => "message_bot",
+        "stop_worker" => "stop_bot",
+        "merge_worker" => "merge_bot",
+        "remove_worker" => "remove_bot",
+        other => other,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolOutput {
@@ -118,18 +298,18 @@ pub mod tools {
                 "annotations": read_only,
             },
             {
-                "name": "coordinator_brief",
-                "title": "Coordinator brief",
-                "description": "A coordinator's area, default agent and autonomy, budget and usage window, its workers and their status, and its memory brief.",
+                "name": "mate_brief",
+                "title": "Mate brief",
+                "description": "A Mate's (coordinator's) area, default agent and autonomy, budget and usage window, its Bots (workers) and their status, and its memory brief.",
                 "inputSchema": { "type": "object", "properties": {
-                    "coordinator": { "type": "string", "description": "The coordinator id, e.g. \"billing\"." },
-                }, "required": ["coordinator"], "additionalProperties": false },
+                    "mate": { "type": "string", "description": "The Mate's id, e.g. \"billing\"." },
+                }, "required": ["mate"], "additionalProperties": false },
                 "annotations": read_only,
             },
             {
-                "name": "list_coordinators",
-                "title": "List coordinators",
-                "description": "Every coordinator: its id, project, the folders it owns, the words that send tasks to it, its agent and how far its workers may go without asking.",
+                "name": "list_mates",
+                "title": "List Mates",
+                "description": "Every Mate (coordinator): its id, project, the folders it owns, the words that send tasks to it, its agent and how far its Bots (workers) may go without asking.",
                 "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
                 "annotations": read_only,
             },
@@ -154,9 +334,9 @@ pub mod tools {
                 "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
             },
             {
-                "name": "create_coordinator",
-                "title": "Create a coordinator",
-                "description": "Creates a coordinator: an owner for one area of a project that runs workers there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. An area is folders, or a topic that isn't one folder (SSO, onboarding, billing emails): for a topic give its keywords and a brief and no folders. Give it any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a daily spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
+                "name": "create_mate",
+                "title": "Create a Mate",
+                "description": "Creates a Mate (a coordinator): an owner for one area of a project that runs Bots (workers) there. Use it when the user asks for one, or when a task belongs to an area no coordinator owns. An area is folders, or a topic that isn't one folder (SSO, onboarding, billing emails): for a topic give its keywords and a brief and no folders. Give it any boundaries the user set: folders it must skip, paths its workers may never change, an approval cap, a daily spending cap, a worker limit, whether merges need the user, and standing instructions. Saved to the project's .bellona/project.json; the user can edit it in the Command Center.",
                 "inputSchema": { "type": "object", "properties": {
                     "name": { "type": "string", "description": "A short name, e.g. \"payments\". Its id is made from it." },
                     "folders": { "type": "array", "items": { "type": "string" }, "description": "Globs it owns, relative to the project, e.g. [\"services/payments/**\"]. Leave out for a topic coordinator." },
@@ -177,7 +357,7 @@ pub mod tools {
         ]})
     }
 
-    /// A `create_coordinator` call's arguments as a draft.
+    /// A `create_mate` call's arguments as a draft.
     fn draft(arguments: &Value) -> Result<CoordinatorDraft, String> {
         let text = |key: &str| {
             arguments
@@ -250,14 +430,16 @@ pub mod tools {
             "quest_status" => Ok(Command::QuestStatus {
                 quest: string("quest")?,
             }),
-            "coordinator_brief" => Ok(Command::CoordinatorBrief {
-                coordinator: string("coordinator")?,
+            // The older names (`coordinator_brief`, `create_coordinator`,
+            // `list_coordinators`) still work.
+            "mate_brief" | "coordinator_brief" => Ok(Command::CoordinatorBrief {
+                coordinator: string("mate").or_else(|_| string("coordinator"))?,
             }),
-            "create_coordinator" => {
+            "create_mate" | "create_coordinator" => {
                 string("name")?;
                 Ok(Command::CreateCoordinator(Box::new(draft(arguments)?)))
             }
-            "list_coordinators" => Ok(Command::ListCoordinators),
+            "list_mates" | "list_coordinators" => Ok(Command::ListCoordinators),
             "list_environments" => Ok(Command::ListEnvironments),
             "add_environment" => {
                 let optional = |key: &str| {
@@ -283,9 +465,316 @@ pub mod tools {
                     identity_file: optional("identity_file"),
                 }))
             }
-            other => Err(format!("Unknown tool `{other}`")),
+            "get_settings" => Ok(Command::GetSettings {
+                caller: Caller::default(),
+            }),
+            "post_feed" => {
+                let status = string("status")?;
+                Ok(Command::PostFeed {
+                    caller: Caller::default(),
+                    draft: FeedDraft {
+                        task: string("task")?,
+                        status: FeedStatus::parse(&status)
+                            .ok_or_else(|| format!("`status` can't be `{status}`"))?,
+                        text: string("text")?,
+                        replaces: string("replaces").ok(),
+                    },
+                })
+            }
+            "read_feed" => Ok(Command::ReadFeed {
+                caller: Caller::default(),
+                task: string("task").ok(),
+            }),
+            "remember" => Ok(Command::Remember {
+                caller: Caller::default(),
+                lesson: string("lesson")?,
+            }),
+            "start_task" => Ok(Command::StartTask {
+                caller: Caller::default(),
+                task: TaskDraft {
+                    text: string("text")?,
+                    mate: string("mate")?,
+                    machine: string("machine").ok(),
+                    quest: string("quest").ok(),
+                },
+            }),
+            "ask_user" => Ok(Command::AskUser {
+                caller: Caller::default(),
+                question: QuestionDraft {
+                    ask: string("ask").ok(),
+                    ..question_draft(arguments)?
+                },
+            }),
+            "ask_up" => Ok(Command::AskUp {
+                caller: Caller::default(),
+                question: question_draft(arguments)?,
+            }),
+            "check_machine" => Ok(Command::CheckMachine {
+                caller: Caller::default(),
+                machine: string("machine")?,
+                agent: string("agent").ok(),
+            }),
+            "answer_mate" => Ok(Command::AnswerMate {
+                caller: Caller::default(),
+                ask: string("ask")?,
+                answer: string("answer")?,
+            }),
+            "answer_bot" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Answer {
+                    bot: string("bot")?,
+                    answer: string("answer")?,
+                },
+            }),
+            "start_bot" | "start_worker" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Start(BotDraft {
+                    task: string("task")?,
+                    quest: string("quest").ok(),
+                    machine: string("machine").ok(),
+                    agent: string("agent").ok(),
+                }),
+            }),
+            "message_bot" | "message_worker" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Message {
+                    bot: string("bot")?,
+                    text: string("text")?,
+                },
+            }),
+            "stop_bot" | "stop_worker" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Stop {
+                    bot: string("bot")?,
+                },
+            }),
+            "merge_bot" | "merge_worker" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Merge {
+                    bot: string("bot")?,
+                },
+            }),
+            "remove_bot" | "remove_worker" => Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Remove {
+                    bot: string("bot")?,
+                    delete_worktree: arguments
+                        .get("delete_worktree")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                },
+            }),
+            other => crew::parse(other, arguments)
+                .unwrap_or_else(|| Err(format!("Unknown tool `{other}`"))),
         }
     }
+
+    /// The tools only Bellona's own agents get, on a connection that says which role
+    /// it is: reading their settings and lessons, the feed, and saving lessons.
+    pub fn role_list() -> Value {
+        let read_only = json!({ "readOnlyHint": true, "openWorldHint": false });
+        let writes = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false });
+        let statuses: Vec<&str> = FeedStatus::ALL.iter().map(|s| s.as_str()).collect();
+        let mut list = json!({ "tools": [
+            {
+                "name": "get_settings",
+                "title": "Your settings and lessons",
+                "description": "The settings your role may see (the user's rules, approval, budgets, limits, cleanup, your folders and guards, the machines you may use) and the lessons your role has saved. Read them at the start of every turn and follow them: nothing else checks them for you. Secrets are never included.",
+                "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+                "annotations": read_only,
+            },
+            {
+                "name": "post_feed",
+                "title": "Post to the feed",
+                "description": "Posts a readable update about one task to the user's feed, with its status. The board is built from the latest status of each task. To update your last post about a task, pass its id as `replaces` instead of adding another.",
+                "inputSchema": { "type": "object", "properties": {
+                    "task": { "type": "string", "description": "The task this is about: its quest id or a short stable name, the same in every post about it." },
+                    "status": { "type": "string", "enum": statuses, "description": "Where the task stands now." },
+                    "text": { "type": "string", "description": "What changed and what is next, in plain words for the user. No raw logs." },
+                    "replaces": { "type": "string", "description": "The id of your earlier post this one takes the place of." },
+                }, "required": ["task", "status", "text"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "read_feed",
+                "title": "Read the feed",
+                "description": "The feed as it stands: the latest post for each task (posts that were replaced are left out), newest first, with ids, authors and statuses.",
+                "inputSchema": { "type": "object", "properties": {
+                    "task": { "type": "string", "description": "Only this task's posts; leave out for all." },
+                }, "additionalProperties": false },
+                "annotations": read_only,
+            },
+            {
+                "name": "start_task",
+                "title": "Start a task",
+                "description": "Hands one piece of work to a Mate (coordinator), which plans it and starts Bots (workers) for it. Call it once per piece of work, including work named earlier in the conversation. Pick the Mate that owns the work (list_mates); create one first with create_mate if none does. Work that spans several Mates is one task: start it on the first Mate, then call start_task for each other Mate with its share and that task's id as `quest`; you'll then get the Mates' posts about it to roll up.",
+                "inputSchema": { "type": "object", "properties": {
+                    "text": { "type": "string", "description": "The task in full, as the Mate should get it: what to do, and anything the user said about it." },
+                    "mate": { "type": "string", "description": "The Mate's id, from list_mates." },
+                    "machine": { "type": "string", "description": "Where its Bot runs, by its name in list_environments, when the user said so. Leave out for the machine the user picked, else the Mate's own." },
+                    "quest": { "type": "string", "description": "When the work spans several Mates: the task id start_task gave for the first Mate's share, so this Mate's share joins that task. Leave out for a task of its own." },
+                }, "required": ["text", "mate"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "ask_user",
+                "title": "Ask the user",
+                "description": "Puts a question in the user's Inbox when only they can decide, with options and the one you recommend. Their answer comes back to you as a new message. Don't ask what your settings, lessons or the conversation already answer.",
+                "inputSchema": { "type": "object", "properties": {
+                    "question": { "type": "string", "description": "One short question." },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "The choices, shortest first; the user can also type their own." },
+                    "recommended": { "type": "integer", "minimum": 0, "description": "Which option you recommend, counting from 0." },
+                    "context": { "type": "string", "description": "Who asked, what they were doing and what was tried, in a sentence or two." },
+                    "ask": { "type": "string", "description": "Captain only: the id of the Mate's question you are asking for (from ask_up), so the answer comes back with it." },
+                }, "required": ["question"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "ask_up",
+                "title": "Ask the Captain",
+                "description": "Passes a question you can't answer from your settings, lessons or the task up to the Captain, with your summary. The Captain answers it or asks the user; the answer comes back to you as a new message. Ask the user directly (ask_user) only when your settings say to.",
+                "inputSchema": { "type": "object", "properties": {
+                    "question": { "type": "string", "description": "One short question." },
+                    "options": { "type": "array", "items": { "type": "string" }, "description": "The choices, shortest first." },
+                    "recommended": { "type": "integer", "minimum": 0, "description": "Which option you recommend, counting from 0." },
+                    "context": { "type": "string", "description": "Who asked (which Bot), what it was doing and what was tried, in a sentence or two." },
+                }, "required": ["question"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "check_machine",
+                "title": "Check a machine",
+                "description": "Checks whether an SSH machine is ready for Bots: it connects with SSH keys, has git and the agent installed and signed in, and can get this project from its git host. Only reads; it changes nothing there. Run it before the first Bot on a machine, and when a Bot there fails. The report says what's missing and who can fix it.",
+                "inputSchema": { "type": "object", "properties": {
+                    "machine": { "type": "string", "description": "The machine's name, from list_environments." },
+                    "agent": { "type": "string", "description": "The agent to check for, by name. Leave out for yours." },
+                }, "required": ["machine"], "additionalProperties": false },
+                "annotations": { "readOnlyHint": true, "openWorldHint": true },
+            },
+            {
+                "name": "answer_mate",
+                "title": "Answer a Mate",
+                "description": "Answers a question a Mate passed up with ask_up, by its id. The answer goes back to the Mate, which passes it on.",
+                "inputSchema": { "type": "object", "properties": {
+                    "ask": { "type": "string", "description": "The question's id, from the message that brought it." },
+                    "answer": { "type": "string", "description": "The answer, in a sentence or two." },
+                }, "required": ["ask", "answer"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "answer_bot",
+                "title": "Answer a Bot",
+                "description": "Answers the question one of your Bots is waiting on; it picks up from there. Answer from your settings, lessons and the task; if they don't say, ask_up (or ask_user when your settings say to) and answer once you hear back.",
+                "inputSchema": { "type": "object", "properties": {
+                    "bot": { "type": "string", "description": "The Bot's name, from mate_brief." },
+                    "answer": { "type": "string", "description": "The answer, as the Bot should read it." },
+                }, "required": ["bot", "answer"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "start_bot",
+                "title": "Start a Bot",
+                "description": "Starts one of your Bots (workers) on a piece of work, in its own worktree, on this computer or an SSH machine. Split a task into pieces that can run side by side and start a Bot for each, up to your settings' limit. You hear when each one ends.",
+                "inputSchema": { "type": "object", "properties": {
+                    "task": { "type": "string", "description": "What this Bot does, in full: it sees nothing else." },
+                    "quest": { "type": "string", "description": "The task (quest id) it is part of. Leave out for your newest open task." },
+                    "machine": { "type": "string", "description": "Where it runs, by its name in list_environments. Leave out for the machine picked for the task, else your own." },
+                    "agent": { "type": "string", "description": "Which agent runs it, by name, when your settings allow another. Leave out for yours." },
+                }, "required": ["task"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "message_bot",
+                "title": "Message a Bot",
+                "description": "Writes to one of your Bots: a running one gets it when its turn ends, a finished one runs again in its worktree to pick it up.",
+                "inputSchema": { "type": "object", "properties": {
+                    "bot": { "type": "string", "description": "The Bot's name, from mate_brief." },
+                    "text": { "type": "string", "description": "What to tell it." },
+                }, "required": ["bot", "text"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "stop_bot",
+                "title": "Stop a Bot",
+                "description": "Stops one of your running Bots. Its worktree and changes stay until you remove it.",
+                "inputSchema": { "type": "object", "properties": {
+                    "bot": { "type": "string", "description": "The Bot's name, from mate_brief." },
+                }, "required": ["bot"], "additionalProperties": false },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+            },
+            {
+                "name": "merge_bot",
+                "title": "Merge a Bot's work",
+                "description": "Merges a finished Bot's changes into its task's branch, after the merge checks. Only when your settings and the project's merge rules let you merge on your own; otherwise ask the user first.",
+                "inputSchema": { "type": "object", "properties": {
+                    "bot": { "type": "string", "description": "The Bot's name, from mate_brief." },
+                }, "required": ["bot"], "additionalProperties": false },
+                "annotations": { "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false },
+            },
+            {
+                "name": "remove_bot",
+                "title": "Remove a Bot",
+                "description": "Takes a Bot that is done off your list, with its chat. Stops it first if it is still running. With delete_worktree its worktree goes too; its branch is kept. Follow your cleanup settings, or ask the user.",
+                "inputSchema": { "type": "object", "properties": {
+                    "bot": { "type": "string", "description": "The Bot's name, from mate_brief." },
+                    "delete_worktree": { "type": "boolean", "description": "Also delete its worktree folder." },
+                }, "required": ["bot"], "additionalProperties": false },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
+            },
+            {
+                "name": "remember",
+                "title": "Save a lesson",
+                "description": "Saves a lesson for your role, so a similar question is handled without asking next time: what happened and what to do. Use it after the user answers a question. Lessons come back in get_settings.",
+                "inputSchema": { "type": "object", "properties": {
+                    "lesson": { "type": "string", "description": "One or two sentences: the situation and what to do." },
+                }, "required": ["lesson"], "additionalProperties": false },
+                "annotations": writes,
+            },
+        ]});
+        if let Some(tools) = list["tools"].as_array_mut() {
+            tools.extend(crew::tools());
+        }
+        list
+    }
+}
+
+/// A question's fields, as `ask_user` and `ask_up` take them.
+fn question_draft(arguments: &Value) -> Result<QuestionDraft, String> {
+    let question = arguments
+        .get("question")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+        .ok_or("`question` is required")?
+        .to_string();
+    let options: Vec<String> = arguments
+        .get("options")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|o| !o.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    let recommended = arguments
+        .get("recommended")
+        .and_then(Value::as_u64)
+        .map_or(0, |r| r as usize);
+    Ok(QuestionDraft {
+        question,
+        recommended: recommended.min(options.len().saturating_sub(1)),
+        options,
+        context: arguments
+            .get("context")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        ask: None,
+    })
 }
 
 /// Answers a command from the current model.
@@ -297,6 +786,19 @@ pub fn answer(s: &Snapshot, now: UnixSecs, command: &Command) -> ToolOutput {
         Command::CreateCoordinator(_) => {
             ToolOutput::error("Creating a coordinator needs the app's runtime.")
         }
+        Command::GetSettings { caller } => role_settings(s, caller, None, ""),
+        Command::PostFeed { .. }
+        | Command::ReadFeed { .. }
+        | Command::Remember { .. }
+        | Command::StartTask { .. }
+        | Command::AskUser { .. }
+        | Command::Bot { .. }
+        | Command::AskUp { .. }
+        | Command::CheckMachine { .. }
+        | Command::AnswerMate { .. }
+        | Command::MessageMate { .. }
+        | Command::RemoveMate { .. }
+        | Command::ChangeSetting { .. } => ToolOutput::error("That needs the app's runtime."),
         Command::ListCoordinators => list_coordinators(s),
         Command::ListEnvironments => list_environments(s),
         Command::AddEnvironment(_) => {
@@ -566,6 +1068,64 @@ mod tests {
         );
         assert!(tools::parse("quest_status", &json!({})).is_err());
         assert!(tools::parse("nope", &json!({})).is_err());
+    }
+
+    #[test]
+    fn a_mate_runs_its_bots_with_its_tools() {
+        // Every role's tools are listed somewhere.
+        let listed: Vec<String> = tools::list()["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .chain(tools::role_list()["tools"].as_array().unwrap())
+            .filter_map(|t| t["name"].as_str().map(String::from))
+            .collect();
+        for role in Role::ALL {
+            for tool in role.tools() {
+                assert!(listed.iter().any(|l| l == tool), "{tool}");
+            }
+        }
+        assert_eq!(
+            tools::parse(
+                "start_bot",
+                &json!({ "task": "Add rate limits", "machine": "devbox" })
+            ),
+            Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Start(BotDraft {
+                    task: "Add rate limits".into(),
+                    quest: None,
+                    machine: Some("devbox".into()),
+                    agent: None,
+                }),
+            })
+        );
+        assert_eq!(
+            tools::parse(
+                "remove_bot",
+                &json!({ "bot": "T3", "delete_worktree": true })
+            ),
+            Ok(Command::Bot {
+                caller: Caller::default(),
+                action: BotAction::Remove {
+                    bot: "T3".into(),
+                    delete_worktree: true,
+                },
+            })
+        );
+        assert!(tools::parse("message_bot", &json!({ "bot": "T3" })).is_err());
+        // The older worker names still work, and who calls comes from the connection.
+        assert_eq!(canonical_tool("stop_worker"), "stop_bot");
+        let mate = Caller::coordinator("api");
+        assert_eq!(
+            tools::parse("stop_worker", &json!({ "bot": "T3" }))
+                .unwrap()
+                .from_caller(&mate),
+            Command::Bot {
+                caller: mate.clone(),
+                action: BotAction::Stop { bot: "T3".into() },
+            }
+        );
     }
 
     #[test]

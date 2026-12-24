@@ -1,7 +1,9 @@
+pub mod about;
 pub mod appearance_settings;
 pub mod automations;
 pub mod chat_settings;
 pub mod environments;
+mod hinted;
 pub mod mcp_roles;
 pub mod skills;
 pub mod store;
@@ -46,6 +48,7 @@ pub struct Settings {
     /// The Command Center's rules for the active project; its sections are listed under
     /// "Project Rules" in the sidebar.
     pub rules: Entity<orchestrator_ui::RulesView>,
+    pub about: Entity<about::AboutPage>,
 }
 
 impl EventEmitter<ide_ui::SettingsEvent> for Settings {}
@@ -115,6 +118,7 @@ impl Settings {
             chat_settings,
             ide_settings,
             rules,
+            about: cx.new(|cx| about::AboutPage::new(window, cx)),
         }
     }
 

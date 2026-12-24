@@ -124,9 +124,6 @@ pub struct OrchestratorSettings {
     pub digest_threshold_min: u32,
     /// A reminder for an item still waiting after this many minutes.
     pub reminder_threshold_min: u32,
-    /// A task no coordinator owns, still unrouted after this many minutes, goes to the
-    /// orchestrator's best guess, with an Inbox item to check it (0: it waits for you).
-    pub auto_route_after_min: u32,
     /// System notifications for new waiting items, failures and merges, while the app is
     /// in the background.
     pub system_notifications: bool,
@@ -157,7 +154,6 @@ impl Default for OrchestratorSettings {
             sound: false,
             digest_threshold_min: 10,
             reminder_threshold_min: 30,
-            auto_route_after_min: 10,
             system_notifications: true,
             last_recap_day: 0,
             levels: Default::default(),

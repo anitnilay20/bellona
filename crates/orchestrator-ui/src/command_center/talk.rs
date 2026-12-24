@@ -2,6 +2,10 @@
 //! here instead of starting work, and it says on its own when a task is sent or a worker
 //! finishes. Collapsed, it shows the latest line; expanded, the whole thread.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
+use bellona_components::motion;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Selectable as _, Sizable as _, Theme,
@@ -73,10 +77,9 @@ impl CommandCenter {
                 .py(px(7.))
                 .gap_2()
                 .items_center()
-                .border_b_1()
-                .border_color(theme.border)
                 .cursor_pointer()
                 .hover(|st| st.bg(theme.muted.opacity(0.4)))
+                .press()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.reply_expanded = !this.reply_expanded;
                     cx.notify();
@@ -116,7 +119,8 @@ impl CommandCenter {
                     let n = tasks.len();
                     el.child(
                         Button::new("dock-start")
-                            .xsmall()
+                            .sm()
+                            .strong()
                             .primary()
                             .label(if n == 1 {
                                 "Start it".to_string()
@@ -124,6 +128,7 @@ impl CommandCenter {
                                 format!("Start these {n}")
                             })
                             .tooltip("Give each task to the coordinator shown")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_tasks(tasks.clone(), cx)
                             })),
@@ -132,9 +137,11 @@ impl CommandCenter {
                 .when_some(line.quest.clone(), |el, q| {
                     el.child(
                         Button::new("dock-quest")
-                            .xsmall()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label("Open task")
+                            .cursor_pointer()
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.open_quest(q.clone(), cx)),
                             ),
@@ -142,7 +149,8 @@ impl CommandCenter {
                 })
                 .child(
                     Button::new("dock-talk")
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .selected(self.talk_open)
                         .icon(IconName::MessageSquare)
@@ -152,6 +160,7 @@ impl CommandCenter {
                         } else {
                             "Your questions, its answers, and what it reported"
                         })
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_talk(cx))),
                 ),
         )
@@ -173,7 +182,7 @@ impl CommandCenter {
         }
         let start = lines.len().saturating_sub(SHOWN);
         Some(
-            div().border_b_1().border_color(theme.border).child(
+            div().child(
                 div()
                     .id("dock-talk-list")
                     .max_h(px(300.))
@@ -217,8 +226,8 @@ impl CommandCenter {
         }
     }
 
+    /// Every message in a Mate's chat goes to that Mate, which decides what it means.
     fn message_coordinator(&mut self, id: &str, text: String, cx: &mut Context<Self>) -> bool {
-        let question = talk::is_question(&text);
         let request = DispatchRequest {
             text,
             attachments: Vec::new(),
@@ -226,13 +235,7 @@ impl CommandCenter {
             picks: Default::default(),
         };
         let id = id.to_string();
-        let ok = self.run(cx, |rt| {
-            if question {
-                rt.ask_coordinator(&id, request)
-            } else {
-                rt.dispatch_to(&id, request)
-            }
-        });
+        let ok = self.run(cx, |rt| rt.ask_coordinator(&id, request));
         if ok {
             self.coord_scroll.scroll_to_bottom();
         }
@@ -257,43 +260,33 @@ impl CommandCenter {
             self.coord_scroll.scroll_to_bottom();
         }
         let thinking = lines.last().is_some_and(|l| l.pending);
-        let header = v_flex()
-            .px_3()
-            .py_2()
-            .gap_0p5()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Chat with {id}")),
-                    )
-                    .when(thinking, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("thinking…"),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Ask about its work, or give it a task: it starts a worker."),
-            );
+        let header = v_flex().px_3().py_2().gap_0p5().child(
+            h_flex()
+                .gap_2()
+                .child(
+                    // What the chat is for is the title's tooltip.
+                    div()
+                        .id("coord-chat-title")
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .tooltip(tip(
+                            "Ask about its work, or give it a task: it starts a worker",
+                        ))
+                        .child(format!("Chat with {id}")),
+                )
+                .when(thinking, |el| {
+                    el.child(div().id("coord-thinking").tooltip(tip("Thinking")).child(
+                        motion::thinking_dots("coord-thinking-dots", theme.muted_foreground, cx),
+                    ))
+                }),
+        );
         let body = if lines.is_empty() {
             let suggest = |n: usize, label: &'static str, cx: &mut Context<Self>| {
                 let target = id.to_string();
                 Button::new(SharedString::from(format!("coord-suggest-{n}")))
-                    .xsmall()
-                    .outline()
+                    .sm()
                     .label(label)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.message_coordinator(&target, label.to_string(), cx);
                     }))
@@ -336,9 +329,7 @@ impl CommandCenter {
         v_flex().size_full().child(header).child(body).child(
             div()
                 .p_2()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(Input::new(&self.coord_input).small()),
+                .child(Input::new(&self.coord_input).field_sm().small()),
         )
     }
 
@@ -356,16 +347,16 @@ impl CommandCenter {
         }
     }
 
-    /// Sends what was asked as work after all.
+    /// Asks the Captain to start what was asked as work after all.
     fn send_as_task(&mut self, text: String, cx: &mut Context<Self>) {
         let request = DispatchRequest {
-            text,
+            text: format!("Start this as a task: {text}"),
             attachments: Vec::new(),
             source_kind: SourceKind::Text,
             picks: Default::default(),
         };
-        if self.run(cx, |rt| rt.dispatch(request)) {
-            self.show_toast("Sent to the orchestrator as a task", cx);
+        if self.run(cx, |rt| rt.ask(request)) {
+            self.talk_scroll.scroll_to_bottom();
         }
     }
 
@@ -380,9 +371,13 @@ impl CommandCenter {
                 source_kind: SourceKind::Text,
                 picks: Default::default(),
             };
+            // No Mate named for it: the Captain picks one, or makes one.
             let ok = self.run(cx, |rt| match &t.coordinator {
                 Some(c) => rt.dispatch_to(c, request),
-                None => rt.dispatch(request),
+                None => rt.ask(DispatchRequest {
+                    text: format!("Start this task: {}", request.text),
+                    ..request
+                }),
             });
             if !ok {
                 break;
@@ -422,17 +417,15 @@ impl CommandCenter {
                     .child("Orchestrator"),
             )
             .when(last.pending, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("thinking…"),
-                )
+                el.child(div().id("talk-thinking").tooltip(tip("Thinking")).child(
+                    motion::thinking_dots("talk-thinking-dots", theme.muted_foreground, cx),
+                ))
             })
             .child(div().flex_1())
             .child(
                 Button::new(SharedString::from(format!("{id}-talk-toggle")))
-                    .xsmall()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .label(if self.talk_open {
                         "Hide conversation".to_string()
@@ -440,6 +433,7 @@ impl CommandCenter {
                         format!("Conversation ({})", lines.len())
                     })
                     .tooltip("Your questions, its answers, and what it reported")
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_talk(cx))),
             );
         let body = if self.talk_open {
@@ -474,8 +468,6 @@ impl CommandCenter {
                 .py_2()
                 .gap_1()
                 .rounded_xl()
-                .border_1()
-                .border_color(theme.border)
                 .bg(theme.muted.opacity(0.35))
                 .child(header)
                 .child(body),
@@ -492,7 +484,9 @@ impl CommandCenter {
     ) -> Div {
         if l.from == TalkFrom::User {
             return h_flex().justify_end().child(
+                // It shrinks to fit a narrow chat (a Mate's), and its text wraps.
                 div()
+                    .min_w_0()
                     .max_w(px(520.))
                     .px_2p5()
                     .py_1()
@@ -507,6 +501,17 @@ impl CommandCenter {
         } else {
             l.text.clone()
         };
+        // In the full view the proposed tasks are rows of their own (with the routing
+        // rule as a tooltip), so their "• task → who" lines leave the text.
+        let rows = full && !l.tasks.is_empty();
+        let text = if rows {
+            text.lines()
+                .filter(|line| !line.starts_with("• "))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            text
+        };
         let paragraphs: Vec<String> = if full {
             text.split("\n\n").map(str::to_string).collect()
         } else {
@@ -519,9 +524,11 @@ impl CommandCenter {
             any = true;
             actions = actions.child(
                 Button::new(SharedString::from(format!("{key}-quest")))
-                    .xsmall()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .label("Open task")
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.open_quest(q.clone(), cx))),
             );
         }
@@ -529,9 +536,11 @@ impl CommandCenter {
             any = true;
             actions = actions.child(
                 Button::new(SharedString::from(format!("{key}-chat")))
-                    .xsmall()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .label(format!("Open {w}'s chat"))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_worker(c.clone(), w.clone(), cx)
                     })),
@@ -543,7 +552,8 @@ impl CommandCenter {
             let n = tasks.len();
             actions = actions.child(
                 Button::new(SharedString::from(format!("{key}-start")))
-                    .xsmall()
+                    .sm()
+                    .strong()
                     .primary()
                     .label(if n == 1 {
                         "Start it".to_string()
@@ -551,19 +561,27 @@ impl CommandCenter {
                         format!("Start these {n} tasks")
                     })
                     .tooltip("Give each task to the coordinator shown")
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.start_tasks(tasks.clone(), cx)),
                     ),
             );
         }
-        if let Some(asked) = l.asked.clone().filter(|_| !l.pending) {
+        // A Mate starts its Bots itself when asked, so its answers don't offer this.
+        if let Some(asked) = l
+            .asked
+            .clone()
+            .filter(|_| !l.pending && l.coordinator.is_none())
+        {
             any = true;
             actions = actions.child(
                 Button::new(SharedString::from(format!("{key}-task")))
-                    .xsmall()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .label("Send as a task instead")
                     .tooltip("Hand the question to a coordinator as work")
+                    .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.send_as_task(asked.clone(), cx)),
                     ),
@@ -607,8 +625,62 @@ impl CommandCenter {
                     .text_sm()
                     .when(l.pending, |el| el.text_color(theme.muted_foreground)),
             )
+            .when(rows, |el| el.child(proposal_rows(&key, &l.tasks, theme)))
             .when(any, |el| el.child(actions))
     }
+}
+
+/// One row per proposed task: the task, then who it goes to. The routing rule that
+/// picked the coordinator is the row's tooltip; the conditions are one muted sentence.
+pub(super) fn proposal_rows(key: &str, tasks: &[ProposedTask], theme: &Theme) -> Div {
+    let mut list = v_flex().w_full().gap_0p5().py_0p5();
+    for (ix, t) in tasks.iter().enumerate() {
+        let who = t
+            .coordinator
+            .clone()
+            .unwrap_or_else(|| "you pick, or a new coordinator".into());
+        let rule = match (&t.coordinator, &t.reason) {
+            (Some(c), Some(r)) => format!("Routing rule: {c}, because {r}"),
+            (Some(c), None) => format!("Routing rule: {c} was picked when the task arrived"),
+            (None, _) => "No routing rule matched: you pick when it starts".to_string(),
+        };
+        list = list.child(
+            h_flex()
+                .id(SharedString::from(format!("{key}-row-{ix}")))
+                .gap_2()
+                .items_center()
+                .min_w_0()
+                .px_1p5()
+                .py_0p5()
+                .rounded_md()
+                .text_sm()
+                .hover(|st| st.bg(theme.muted.opacity(0.4)))
+                .tooltip(tip(rule))
+                .child(
+                    div()
+                        .flex_none()
+                        .size(px(5.))
+                        .rounded_full()
+                        .bg(theme.muted_foreground),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(t.text.clone()))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("→ {who}")),
+                ),
+        );
+    }
+    list.child(
+        div()
+            .pt_0p5()
+            .px_1p5()
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child("Nothing starts until you press Start; each task then goes to the coordinator shown."),
+    )
 }
 
 /// The text with each file path cut to its last part: the dock's line never shows a path

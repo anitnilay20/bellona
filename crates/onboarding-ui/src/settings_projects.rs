@@ -2,10 +2,12 @@
 //! same setup step, in place. Removing deletes Bellona's data only; the repo's code,
 //! commits and branches are never touched.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
 };
@@ -130,9 +132,9 @@ impl ProjectsSettings {
     ) -> Button {
         let pid = id.to_string();
         Button::new(SharedString::from(format!("edit-{label}")))
-            .xsmall()
-            .outline()
+            .sm()
             .label(label)
+            .cursor_pointer()
             .on_click(cx.listener(move |_, _, _, cx| {
                 cx.emit(SetupEvent::EditProject {
                     id: pid.clone(),
@@ -193,6 +195,7 @@ impl ProjectsSettings {
                         gpui_kit::transparent_black()
                     })
                     .when(sel, |el| el.bg(theme.muted))
+                    .pressable()
                     .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx)))
                     .child(
                         div()
@@ -227,9 +230,11 @@ impl ProjectsSettings {
             }))
             .child(
                 Button::new("add-project")
-                    .small()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .label("Add a project…")
+                    .cursor_pointer()
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::AddProject))),
             )
     }
@@ -315,10 +320,10 @@ impl ProjectsSettings {
                             .child(mono(onboarding_core::path::tilde(&p.path), &theme).text_xs().text_color(theme.muted_foreground)),
                     )
                     .child(
-                        Button::new("open-cc")
-                            .small()
+                        Button::new("open-cc").sm().strong()
                             .primary()
                             .label("Open in Command Center")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(SetupEvent::OpenCommandCenter {
                                     path: path.clone(),
@@ -354,21 +359,23 @@ impl ProjectsSettings {
                         div()
                             .flex()
                             .gap_1()
-                            .child(self.edit_button(&pid, "Edit Domains", ProjectStep::Domains, cx))
-                            .child(note("Re-scan, rename, merge or add, in the same editor as setup.", &theme)),
+                            .child(
+                                self.edit_button(&pid, "Edit Domains", ProjectStep::Domains, cx)
+                                    .tooltip("Re-scan, rename, merge or add, in the same editor as setup."),
+                            ),
                     ),
             )
             .child(
                 Self::section("Allowed agents & routing", cx)
                     .child(allowed)
                     .child(note(
-                        format!(
-                            "{} · opens the same step as setup, in place.",
-                            if p.rules.len() == 1 { "1 routing rule".to_string() } else { format!("{} routing rules", p.rules.len()) }
-                        ),
+                        if p.rules.len() == 1 { "1 routing rule".to_string() } else { format!("{} routing rules", p.rules.len()) },
                         &theme,
                     ))
-                    .child(div().flex().child(self.edit_button(&pid, "Edit agents & routing", ProjectStep::Routing, cx))),
+                    .child(div().flex().child(
+                        self.edit_button(&pid, "Edit agents & routing", ProjectStep::Routing, cx)
+                            .tooltip("Opens the same step as setup, in place."),
+                    )),
             )
             .child(
                 Self::section("Safety & budget", cx)
@@ -399,10 +406,10 @@ impl ProjectsSettings {
                     ))
                     .child(
                         div().flex().child(
-                            Button::new("remove-project")
-                                .xsmall()
+                            Button::new("remove-project").sm()
                                 .danger()
                                 .label(format!("Remove {}…", p.name))
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.removing = Some(Removing {
                                         id: pid.clone(),
@@ -452,6 +459,7 @@ impl ProjectsSettings {
                             "Also delete {} Worker worktrees under .bellona/worktrees/",
                             p.worktrees
                         ))
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, v: &bool, _, cx| {
                             if let Some(r) = this.removing.as_mut() {
                                 r.worktrees = *v;
@@ -509,10 +517,10 @@ impl Render for ProjectsSettings {
                         .flex_1(),
                     )
                     .child(
-                        Button::new("add-project-top")
-                            .small()
+                        Button::new("add-project-top").sm().strong()
                             .primary()
                             .label("Add a project")
+                            .cursor_pointer()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::AddProject))),
                     ),
             )

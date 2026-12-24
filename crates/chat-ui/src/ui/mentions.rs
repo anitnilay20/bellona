@@ -1,6 +1,7 @@
 //! `@` mentions: typing `@` in the message box lists the project's files and folders,
 //! narrowed as you type; Tab or Enter puts the picked path in.
 
+use bellona_components::Pressable;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -137,6 +138,7 @@ impl ChatView {
                             .text_color(theme.muted_foreground)
                             .child(dir),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.complete_mention(&pick, window, cx)
                     })),

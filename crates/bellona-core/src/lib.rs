@@ -68,7 +68,8 @@ pub use ledger::{
 };
 pub use mcp::{
     JsonRpcRequest, JsonRpcResponse, McpServer, McpSocketHandle, WorkerScope, bridge_stdio_to_unix,
-    bridge_stdio_to_unix_as, bridge_stdio_to_unix_named, bridge_stdio_to_unix_scoped,
+    bridge_stdio_to_unix_as, bridge_stdio_to_unix_named, bridge_stdio_to_unix_role,
+    bridge_stdio_to_unix_scoped,
 };
 pub use mcp_registry::{
     McpServerEntry, build_role_mcp_config_json, discover_mcp_servers, parse_mcp_json_str,

@@ -15,6 +15,8 @@ pub enum SettingRoutes {
     Terminal,
     Chat,
     Ide,
+    /// About Bellona: the icon, name and version.
+    About,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -47,6 +49,7 @@ impl Route {
             Self::Settings(SettingRoutes::Terminal) => "Terminal Settings",
             Self::Settings(SettingRoutes::Chat) => "Chat Settings",
             Self::Settings(SettingRoutes::Ide) => "IDE Settings",
+            Self::Settings(SettingRoutes::About) => "About Bellona",
         }
     }
 
@@ -68,6 +71,7 @@ impl Route {
             Self::Settings(SettingRoutes::Terminal) => "settings/terminal",
             Self::Settings(SettingRoutes::Chat) => "settings/chat",
             Self::Settings(SettingRoutes::Ide) => "settings/ide",
+            Self::Settings(SettingRoutes::About) => "settings/about",
         }
     }
 
@@ -94,6 +98,7 @@ impl Route {
             "settings/terminal" => Self::Settings(SettingRoutes::Terminal),
             "settings/chat" => Self::Settings(SettingRoutes::Chat),
             "settings/ide" => Self::Settings(SettingRoutes::Ide),
+            "settings/about" => Self::Settings(SettingRoutes::About),
             _ => Self::Chats,
         }
     }

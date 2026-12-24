@@ -1,15 +1,22 @@
-//! The Needs-you Inbox (§6B): the groups on the left, full cards on the right, every action
-//! on the keyboard. A handled card collapses to a one-line receipt with Undo until you leave.
+//! The Needs-you Inbox (§6B): the groups on the left, the cards on the right, every action
+//! on the keyboard. Only the focused card is open; the others are one line, and a click or
+//! `j`/`k` moves the focus. A handled card collapses to a one-line receipt with Undo until
+//! you leave.
 
+use bellona_components::DesignButton as _;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
+use std::time::Duration;
+
+use bellona_components::motion;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::Textarea,
     list::ListItem,
+    popover::Popover,
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,12 +27,27 @@ use orchestrator_core::{
     screens::{self, InboxFilter},
 };
 
-use super::{CommandCenter, all_clear};
+use super::CommandCenter;
+use super::needs_view::all_clear;
 use crate::actions::*;
-use crate::components::{Gates, NeedCard, NeedCardMode, pill};
+use crate::components::{Gates, NeedCard, NeedCardMode, color};
 
-/// The shortcut legend at the foot of the Inbox.
-const LEGEND: &str = "j / k move · 1–3 pick · enter send · r reply · s snooze 1 h · d delegate · a always · e explain · ⌘Z undo · esc back";
+/// The three hints the shortcut bar always shows.
+const HINTS: &str = "j / k move · 1–3 pick · enter send";
+
+/// Every Inbox shortcut, in the "All shortcuts" menu.
+const SHORTCUTS: [(&str, &str); 10] = [
+    ("j / k", "Move between cards"),
+    ("1–3", "Pick an answer"),
+    ("Enter", "Send"),
+    ("r", "Reply in your own words"),
+    ("s", "Snooze 1 h"),
+    ("d", "Let the orchestrator decide"),
+    ("a", "Always do this"),
+    ("e", "Explain this"),
+    ("⌘Z", "Undo"),
+    ("Esc", "Back"),
+];
 
 impl CommandCenter {
     pub(super) fn inbox_view(
@@ -46,15 +68,16 @@ impl CommandCenter {
                     .h_full()
                     .child(self.inbox_list(s, now, gates, theme, cx))
                     .child(
-                        div()
+                        h_flex()
                             .flex_none()
                             .px_4()
                             .py_2()
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .gap_2()
+                            .items_center()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(LEGEND),
+                            .child(HINTS)
+                            .child(shortcuts_menu()),
                     ),
             )
     }
@@ -77,52 +100,46 @@ impl CommandCenter {
             .gap(px(2.))
             .overflow_y_scroll()
             .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
             .children(groups.into_iter().map(|filter| {
                 let n = screens::inbox_needs(s, now, filter).len();
                 let first_handled = filter == InboxFilter::Snoozed;
                 let selected = filter == self.inbox_filter;
-                div()
-                    .when(first_handled, |el| {
-                        el.mt_2().pt_2().border_t_1().border_color(theme.border)
-                    })
-                    .child(
-                        ListItem::new(SharedString::from(format!("inbox-{}", filter.key())))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .rounded(px(6.))
-                            .selected(selected)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.inbox_filter = filter;
-                                this.selected = 0;
-                                this.picked = None;
-                                this.always = false;
-                                window.focus(&this.needs_focus, cx);
-                                cx.notify();
-                            }))
-                            .child(
-                                h_flex()
-                                    .w_full()
-                                    .gap_2()
-                                    .text_sm()
-                                    .when(n == 0 && !selected, |el| {
-                                        el.text_color(theme.muted_foreground)
-                                    })
-                                    .child(div().flex_1().truncate().child(filter.label()))
-                                    .when(n > 0, |el| {
-                                        el.child(
-                                            div()
-                                                .px_1p5()
-                                                .rounded(px(6.))
-                                                .text_xs()
-                                                .bg(theme.muted)
-                                                .child(n.to_string()),
-                                        )
-                                    }),
-                            ),
-                    )
+                div().when(first_handled, |el| el.mt_4()).child(
+                    ListItem::new(SharedString::from(format!("inbox-{}", filter.key())))
+                        .cursor_pointer()
+                        .px_2()
+                        .py_1()
+                        .rounded(px(6.))
+                        .selected(selected)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.inbox_filter = filter;
+                            this.selected = 0;
+                            this.picked = None;
+                            this.always = false;
+                            window.focus(&this.needs_focus, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .text_sm()
+                                .when(n == 0 && !selected, |el| {
+                                    el.text_color(theme.muted_foreground)
+                                })
+                                .child(div().flex_1().truncate().child(filter.label()))
+                                .when(n > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .px_1p5()
+                                            .rounded(px(6.))
+                                            .text_xs()
+                                            .bg(theme.muted)
+                                            .child(n.to_string()),
+                                    )
+                                }),
+                        ),
+                )
             }))
     }
 
@@ -210,14 +227,31 @@ impl CommandCenter {
             self.inbox_scroll.scroll_to_item(row + 1);
         }
         let column = column.when(open.is_empty(), |el| el.child(all_clear(theme)));
+        // The top card (the first open one) gets the yellow inset.
+        let top = rows.iter().find_map(|(_, ix)| *ix);
         // Rows are the list's own children, so one can be scrolled to.
         list.child(column)
             .children(rows.into_iter().map(|(need, ix)| {
                 let row = match ix {
-                    Some(ix) => v_flex()
-                        .gap_1()
-                        .child(self.inbox_card(s, need, ix, ix == selected, now, gates, theme, cx))
-                        .child(self.explain_row(s, need, theme, cx))
+                    // The focused card opens (fading in and rising as focus arrives).
+                    Some(ix) if ix == selected => motion::arrive(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                self.inbox_card(s, need, ix, true, now, gates, theme, cx)
+                                    .top(top == Some(ix)),
+                            )
+                            .child(self.explain_row(s, need, theme, cx)),
+                        SharedString::from(format!("inbox-open-{}", need.id)),
+                        8.0,
+                        motion::T_BASE,
+                        Duration::ZERO,
+                        motion::e_out,
+                        cx,
+                    ),
+                    Some(ix) => self
+                        .inbox_card(s, need, ix, false, now, gates, theme, cx)
+                        .top(top == Some(ix))
                         .into_any_element(),
                     None => self.receipt_row(need, theme, cx).into_any_element(),
                 };
@@ -230,7 +264,8 @@ impl CommandCenter {
         let open = self.explaining.as_deref() == Some(need.id.as_str());
         let id = need.id.clone();
         let toggle = Button::new(SharedString::from(format!("explain-{}", need.id)))
-            .xsmall()
+            .sm()
+            .quiet()
             .ghost()
             .label(if open {
                 "Hide explanation"
@@ -238,6 +273,7 @@ impl CommandCenter {
                 "Explain this (e)"
             })
             .tooltip("What it's asking, why it came to you, and what each choice does")
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_explain(&id, cx)));
         let row = h_flex().px_1().child(toggle);
         if !open {
@@ -256,9 +292,7 @@ impl CommandCenter {
             .p_3()
             .gap_2()
             .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted.opacity(0.45))
+            .bg(theme.secondary)
             .child(heading("What it's asking"))
             .child(body(e.asking))
             .child(heading("Why it came to you"))
@@ -277,7 +311,7 @@ impl CommandCenter {
                                     .flex_none()
                                     .px_1p5()
                                     .rounded(px(6.))
-                                    .bg(theme.muted)
+                                    .bg(theme.accent)
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(o),
                             )
@@ -367,7 +401,7 @@ impl CommandCenter {
             let typed = !self.reply.read(cx).value().trim().is_empty();
             card.reply(
                 h_flex()
-                    .min_h(px(34.))
+                    .min_h(px(36.))
                     .px_1()
                     .py_0p5()
                     .gap_1()
@@ -375,9 +409,9 @@ impl CommandCenter {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(if self.replying {
-                        theme.foreground
+                        theme.ring
                     } else {
-                        theme.border
+                        theme.input
                     })
                     .child(
                         div().flex_1().min_w_0().child(
@@ -390,10 +424,12 @@ impl CommandCenter {
                     .when(typed, |el| {
                         el.child(
                             Button::new("reply-send")
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .label("Send")
                                 .tooltip("Send your reply (Enter)")
+                                .cursor_pointer()
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.send_reply(window, cx)),
                                 ),
@@ -417,12 +453,23 @@ impl CommandCenter {
             .py_2()
             .items_center()
             .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.muted.opacity(0.35))
+            .bg(theme.sidebar)
             .text_sm()
             .child(div().flex_none().text_color(theme.success).child("✓"))
-            .child(pill(need.kind.label(), derive::kind_tone(need.kind), theme))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1p5()
+                    .items_center()
+                    .text_xs()
+                    .child(
+                        div()
+                            .size(px(7.))
+                            .rounded_full()
+                            .bg(color(derive::kind_tone(need.kind), theme)),
+                    )
+                    .child(need.kind.label()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -434,12 +481,55 @@ impl CommandCenter {
             .child(div().flex_none().text_xs().child(screens::receipt(need)))
             .child(
                 Button::new(SharedString::from(format!("receipt-{}-undo", need.id)))
-                    .xsmall()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .icon(IconName::Undo2)
                     .label(if is_last { "Undo" } else { "Reopen" })
                     .tooltip("Put it back in the list")
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.reopen(id.clone(), cx))),
             )
     }
+}
+
+/// "All shortcuts": every Inbox key, in a menu beside the three hints.
+fn shortcuts_menu() -> Popover {
+    Popover::new("inbox-shortcuts")
+        .p(px(10.))
+        .anchor(Anchor::BottomLeft)
+        .trigger(
+            Button::new("inbox-shortcuts-trigger")
+                .sm()
+                .quiet()
+                .ghost()
+                .label("All shortcuts")
+                .dropdown_caret(true)
+                .cursor_pointer(),
+        )
+        .content(bellona_components::motion::menu_content(
+            "inbox-shortcuts-in",
+            true,
+            |_, _, cx| {
+                let theme = crate::components::theme(cx);
+                v_flex()
+                    .min_w(px(260.))
+                    .gap_1()
+                    .children(SHORTCUTS.iter().map(|(key, what)| {
+                        h_flex()
+                            .gap_3()
+                            .text_sm()
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .flex_none()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(*key),
+                            )
+                            .child(*what)
+                    }))
+            },
+        ))
 }

@@ -1,3 +1,6 @@
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use std::rc::Rc;
 
 use bellona_core::settings::{
@@ -144,8 +147,7 @@ impl AgentOnboarding {
                                 .border_color(cx.theme().border)
                                 .child(
                                     Button::new("agent-test-conn")
-                                        .outline()
-                                        .with_size(Size::Medium)
+                                        .md()
                                         .rounded(ButtonRounded::Size(radius::CONTROL))
                                         .cursor_pointer()
                                         .label("Test Connection")
@@ -161,8 +163,9 @@ impl AgentOnboarding {
                                         .when(editing.is_some(), |row| {
                                             row.child(
                                                 Button::new("agent-cancel-edit")
+                                                    .md()
+                                                    .quiet()
                                                     .ghost()
-                                                    .with_size(Size::Medium)
                                                     .rounded(ButtonRounded::Size(radius::CONTROL))
                                                     .cursor_pointer()
                                                     .label("Cancel")
@@ -175,8 +178,9 @@ impl AgentOnboarding {
                                         })
                                         .child(
                                             Button::new("agent-save-conn")
+                                                .md()
+                                                .strong()
                                                 .primary()
-                                                .with_size(Size::Medium)
                                                 .rounded(ButtonRounded::Size(radius::CONTROL))
                                                 .cursor_pointer()
                                                 .label(if editing.is_some() {
@@ -213,7 +217,7 @@ impl AgentOnboarding {
                             .text_color(label_color)
                             .child("Chat Slash Commands"),
                     )
-                    .child(Textarea::new(&self.commands_input)),
+                    .child(Textarea::new(&self.commands_input).field()),
             )
             .child(labeled_input(
                 "Skill Folders",
@@ -497,26 +501,21 @@ impl RenderOnce for DetectedClisCard {
                         .justify_between()
                         .items_center()
                         .child(
-                            v_flex()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.foreground)
-                                        .child("Detected on this machine"),
+                            v_flex().gap(px(2.0)).child(
+                                bellona_components::hint_label(
+                                    "hint-detected-on-this-machine",
+                                    "Detected on this machine",
+                                    "Click a detected CLI to prefill the form.",
+                                    cx,
                                 )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(t.muted_foreground)
-                                        .child("Click a detected CLI to prefill the form."),
-                                ),
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.foreground),
+                            ),
                         )
                         .child(
                             Button::new("rescan-clis-btn")
-                                .outline()
-                                .with_size(Size::Small)
+                                .sm()
                                 .rounded(ButtonRounded::Size(radius::PILL))
                                 .cursor_pointer()
                                 .label("Re-scan")
@@ -550,7 +549,8 @@ impl RenderOnce for DetectedClisCard {
                             })
                             .when(!found && !added, |el| el.opacity(0.6))
                             .when(!added, |el| {
-                                el.on_click(move |_, window, cx| on_select(idx, window, cx))
+                                el.press()
+                                    .on_click(move |_, window, cx| on_select(idx, window, cx))
                             })
                             .child(
                                 v_flex()
@@ -636,7 +636,7 @@ impl RenderOnce for ConnectionTypeTabs {
                     let is_active = variant.same_variant(&self.active);
                     let label = variant.label();
                     let btn = Button::new(("conn-kind", idx))
-                        .with_size(Size::Small)
+                        .sm()
                         .rounded(ButtonRounded::Size(radius::PILL))
                         .cursor_pointer()
                         .label(label)
@@ -783,8 +783,9 @@ impl RenderOnce for OnboardedAgentsCard {
                     })
                     .child(
                         Button::new("continue-project-onboarding")
+                            .md()
+                            .strong()
                             .primary()
-                            .with_size(Size::Medium)
                             .rounded(ButtonRounded::Size(radius::CONTROL))
                             .disabled(!has_agents)
                             .when(has_agents, |b| b.cursor_pointer())
@@ -883,7 +884,7 @@ fn labeled_input(
                 .text_color(label_color)
                 .child(label),
         )
-        .child(Input::new(state))
+        .child(Input::new(state).field())
 }
 
 fn chip_group(
@@ -912,7 +913,7 @@ fn chip_group(
                 .children(options.iter().enumerate().map(|(idx, opt)| {
                     let on_select = on_select.clone();
                     let btn = Button::new((id_prefix, idx))
-                        .with_size(Size::Small)
+                        .sm()
                         .rounded(ButtonRounded::Size(radius::PILL))
                         .cursor_pointer()
                         .label(*opt)

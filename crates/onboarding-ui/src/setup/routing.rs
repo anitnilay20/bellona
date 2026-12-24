@@ -1,6 +1,8 @@
 //! Agents & routing: which agents may work here, the default, and rules as sentences.
 //! Suggestions from the scan apply only when accepted.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -140,11 +142,7 @@ impl SetupView {
                 .rounded(px(R_CARD))
                 .bg(theme.muted)
                 .border_1()
-                .border_color(if is_default {
-                    theme.foreground
-                } else {
-                    theme.border
-                })
+                .border_color(if is_default { theme.ring } else { theme.border })
                 .when(!on, |el| el.opacity(0.55))
                 .child(
                     div()
@@ -154,6 +152,7 @@ impl SetupView {
                         .child(
                             Switch::new(SharedString::from(format!("allow-{}", a.id)))
                                 .checked(on)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                     let all = all.clone();
                                     let id = id.clone();
@@ -204,6 +203,7 @@ impl SetupView {
                                         .label("default")
                                         .checked(is_default)
                                         .disabled(!eligible)
+                                        .cursor_pointer()
                                         .on_click(cx.listener(move |this, _: &bool, _, cx| {
                                             let id = id2.clone();
                                             this.edit_draft(cx, |d| {
@@ -261,9 +261,9 @@ impl SetupView {
             .unwrap_or_else(|| "Pick an agent".into());
         let view = cx.entity().downgrade();
         let picker = Button::new("rule-agent")
-            .small()
-            .outline()
+            .sm()
             .label(format!("→ {chosen_name} ▾"))
+            .cursor_pointer()
             .dropdown_menu(move |mut menu, _, _| {
                 for (id, name) in &rule_agents {
                     let id = id.clone();
@@ -278,10 +278,11 @@ impl SetupView {
                 menu
             });
         let body = scroll_body("routing-body")
-            .child(crate::style::heading(
+            .child(crate::style::heading_hint(
+                "routing-heading",
                 "Agents & routing",
                 format!("Which agents may work in {}, which one is the default, and who gets what kind of task.", d.name),
-                &theme,
+                cx,
             ))
             .child(
                 div()
@@ -293,10 +294,10 @@ impl SetupView {
                     .child(div().text_color(theme.muted_foreground).child(format!("· {allowed_n} of {}", agents.len())))
                     .child(div().flex_1())
                     .child(
-                        Button::new("routing-connect")
-                            .xsmall()
+                        Button::new("routing-connect").sm().quiet()
                             .ghost()
                             .label("Connect another agent")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.go_agents(window, cx))),
                     ),
             )
@@ -311,8 +312,12 @@ impl SetupView {
                     .items_center()
                     .gap_1()
                     .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Routing rules"))
-                    .child(div().text_color(theme.muted_foreground).child("· read top to bottom, first match wins")),
+                    .child(bellona_components::hint_label(
+                        "routing-rules-hint",
+                        div().font_weight(FontWeight::SEMIBOLD).child("Routing rules"),
+                        "read top to bottom, first match wins",
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -328,13 +333,13 @@ impl SetupView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.rule_when).small()))
+                            .child(div().flex_1().child(Input::new(&self.rule_when).field_sm().small()))
                             .child(picker)
                             .child(
-                                Button::new("rule-add")
-                                    .small()
+                                Button::new("rule-add").sm().strong()
                                     .primary()
                                     .label("Add rule")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx))),
                             ),
                     ),
@@ -353,10 +358,9 @@ impl SetupView {
                         )))
                         .child(div().flex_1())
                         .child(
-                            Button::new("sug-accept-all")
-                                .xsmall()
-                                .outline()
+                            Button::new("sug-accept-all").sm()
                                 .label("Accept all")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.edit_draft(cx, draft::accept_all))),
                         ),
                 )

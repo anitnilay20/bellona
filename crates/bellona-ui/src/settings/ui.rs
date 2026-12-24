@@ -31,6 +31,7 @@ impl Settings {
             SettingRoutes::Terminal => self.terminal_settings.clone().into_any_element(),
             SettingRoutes::Chat => self.chat_settings.clone().into_any_element(),
             SettingRoutes::Ide => self.ide_settings.clone().into_any_element(),
+            SettingRoutes::About => self.about.clone().into_any_element(),
         }
     }
 }

@@ -75,6 +75,12 @@ pub struct App {
     core_runtime: Option<std::sync::Arc<orchestrator::CoreRuntime>>,
     /// Items waiting on the user, for the sidebar.
     needs_count: usize,
+    /// The live logo at the top of the rail.
+    logo: Entity<bellona_components::BellonaLogo>,
+    /// The first-paint splash (the logo playing Launch), over the window until it fades.
+    splash: Option<Entity<bellona_components::splash::Splash>>,
+    /// What the logo last saw, to play Launch on a dispatch and All done on a merge.
+    logo_seen: Option<orchestrator_ui::LogoSignals>,
     /// Projects folded shut in the Command Center's sidebar.
     cc_folded: std::collections::HashSet<String>,
     /// The full Command Center sidebar on a narrow window, instead of its icons.
@@ -182,8 +188,8 @@ impl App {
             },
             cx,
         );
-        // Links clicked anywhere in Bellona open there too, and so do the sign-in pages
-        // of agents on other computers.
+        // Links clicked anywhere in Bellona open there too. Sign-in pages open in the
+        // system's browser instead (`links::in_app`): providers turn embedded browsers away.
         let app = cx.entity().downgrade();
         bellona_components::links::set_opener(
             move |url, cx| {
@@ -207,7 +213,17 @@ impl App {
         })
         .detach();
 
+        let logo = cx.new(|cx| {
+            bellona_components::BellonaLogo::new(gpui_kit::px(30.0), window, cx)
+                .interactive("Bellona")
+        });
+        let splash = bellona_components::splash::Splash::new(window, cx);
+        bellona_components::logo::launch(cx);
+
         Self {
+            logo,
+            splash,
+            logo_seen: None,
             sidebar_open: true,
             browser_open: false,
             browser_anim: 0.0,

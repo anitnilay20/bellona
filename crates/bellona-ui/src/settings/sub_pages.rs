@@ -60,7 +60,8 @@ impl Settings {
             | SettingRoutes::Skills
             | SettingRoutes::McpRegistry
             | SettingRoutes::Automations
-            | SettingRoutes::Appearance => Vec::new(),
+            | SettingRoutes::Appearance
+            | SettingRoutes::About => Vec::new(),
         }
     }
 
@@ -85,7 +86,8 @@ impl Settings {
             | SettingRoutes::Skills
             | SettingRoutes::McpRegistry
             | SettingRoutes::Automations
-            | SettingRoutes::Appearance => 0,
+            | SettingRoutes::Appearance
+            | SettingRoutes::About => 0,
         }
     }
 
@@ -119,7 +121,8 @@ impl Settings {
             | SettingRoutes::Skills
             | SettingRoutes::McpRegistry
             | SettingRoutes::Automations
-            | SettingRoutes::Appearance => {}
+            | SettingRoutes::Appearance
+            | SettingRoutes::About => {}
         }
     }
 }

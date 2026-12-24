@@ -2,11 +2,13 @@
 //! (already onboarded, not a git repo, an unreadable project.json, a huge monorepo) each
 //! say what happens and offer the fix.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -177,8 +179,9 @@ impl SetupView {
                             .enumerate()
                             .map(|(i, (label, primary, f))| {
                                 let b = Button::new(SharedString::from(format!("edge-{i}")))
-                                    .small()
+                                    .sm()
                                     .label(label)
+                                    .cursor_pointer()
                                     .on_click(
                                         cx.listener(move |this, _, window, cx| f(this, window, cx)),
                                     );
@@ -366,6 +369,7 @@ impl SetupView {
                                 .rounded(px(8.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme.muted))
+                                .press()
                                 .on_click(cx.listener(move |this, _, _, cx| this.read_folder(pick.clone(), true, cx)))
                                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
                                 .child(crate::style::mono(tilde(&p), &theme).text_color(theme.muted_foreground))

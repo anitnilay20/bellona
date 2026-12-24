@@ -600,6 +600,15 @@ impl UnitTier {
         }
     }
 
+    /// The name a new project gives this tier (the Ship set): Captain, Mate, Bot.
+    pub fn default_name(self) -> &'static str {
+        match self {
+            Self::Orchestrator => "Captain",
+            Self::Coordinator => "Mate",
+            Self::Worker => "Bot",
+        }
+    }
+
     pub fn file_stem(self) -> &'static str {
         match self {
             Self::Orchestrator => "orchestrator",
@@ -638,7 +647,7 @@ impl UnitSpec {
     pub fn defaults() -> [Self; 3] {
         UnitTier::ALL.map(|tier| Self {
             tier,
-            name: tier.label().to_string(),
+            name: tier.default_name().to_string(),
             icon: UnitIcon::Default,
         })
     }

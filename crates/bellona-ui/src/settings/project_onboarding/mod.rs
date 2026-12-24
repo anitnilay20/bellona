@@ -21,6 +21,10 @@ use uuid::Uuid;
 use crate::app::{TerminalLogSink, TerminalTaskSink};
 use crate::settings::SettingsStore;
 
+mod finish;
+mod role_art;
+mod scanning;
+
 pub struct OnboardingCompletedEvent {
     pub project: ProjectSettings,
     pub domains: Vec<DiscoveredDomain>,
@@ -317,18 +321,18 @@ impl OnboardingView {
         let rule_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("e.g. UI-only tasks -> Claude"));
         let role_orch_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Orchestrator");
-            st.set_value("Orchestrator", window, cx);
+            let mut st = InputState::new(window, cx).placeholder("Captain");
+            st.set_value("Captain", window, cx);
             st
         });
         let role_coord_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Coordinator");
-            st.set_value("Coordinator", window, cx);
+            let mut st = InputState::new(window, cx).placeholder("Mate");
+            st.set_value("Mate", window, cx);
             st
         });
         let role_worker_input = cx.new(|cx| {
-            let mut st = InputState::new(window, cx).placeholder("Worker");
-            st.set_value("Worker", window, cx);
+            let mut st = InputState::new(window, cx).placeholder("Bot");
+            st.set_value("Bot", window, cx);
             st
         });
 
@@ -336,7 +340,7 @@ impl OnboardingView {
             if matches!(ev, InputEvent::Change) {
                 let val = ent.read(cx).value().to_string();
                 this.role_orch_name = if val.trim().is_empty() {
-                    "Orchestrator".into()
+                    "Captain".into()
                 } else {
                     val
                 };
@@ -347,7 +351,7 @@ impl OnboardingView {
             if matches!(ev, InputEvent::Change) {
                 let val = ent.read(cx).value().to_string();
                 this.role_coord_name = if val.trim().is_empty() {
-                    "Coordinator".into()
+                    "Mate".into()
                 } else {
                     val
                 };
@@ -358,7 +362,7 @@ impl OnboardingView {
             if matches!(ev, InputEvent::Change) {
                 let val = ent.read(cx).value().to_string();
                 this.role_worker_name = if val.trim().is_empty() {
-                    "Worker".into()
+                    "Bot".into()
                 } else {
                     val
                 };
@@ -462,9 +466,9 @@ impl OnboardingView {
             role_orch_input,
             role_coord_input,
             role_worker_input,
-            role_orch_name: "Orchestrator".into(),
-            role_coord_name: "Coordinator".into(),
-            role_worker_name: "Worker".into(),
+            role_orch_name: "Captain".into(),
+            role_coord_name: "Mate".into(),
+            role_worker_name: "Bot".into(),
             svg_paths: RoleSvgPaths::default(),
             svg_restyled: [false, false, false],
             svg_restyling: [false, false, false],
@@ -644,541 +648,7 @@ impl OnboardingView {
     fn project_path(&self, cx: &App) -> PathBuf {
         PathBuf::from(self.project_path_input.read(cx).value().trim())
     }
-
-    // Replacing the task cancels a pending refresh when typing or starting an AI scan.
-    fn refresh_manifests(&mut self, cx: &mut Context<Self>) {
-        self.domains.clear();
-        self.scan_state = ScanState::Pending;
-        self.scan_status = "Checking project folder...".into();
-        let path = self.project_path(cx);
-        self.manifest_task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
-            let (path, domains) = cx
-                .background_executor()
-                .spawn(async move {
-                    let domains = path.is_dir().then(|| discover_workspace_domains(&path));
-                    (path, domains)
-                })
-                .await;
-            let _ = this.update(cx, |view, cx| {
-                if let Some(domains) = domains {
-                    view.complete_scan(path, domains, "Manifest scan", cx);
-                } else {
-                    view.scan_state = ScanState::InvalidFolder;
-                    view.scan_status = "Choose an existing project folder.".into();
-                    cx.notify();
-                }
-            });
-        }));
-        cx.notify();
-    }
-
-    fn complete_scan(
-        &mut self,
-        path: PathBuf,
-        domains: Vec<DiscoveredDomain>,
-        via: &str,
-        cx: &mut Context<Self>,
-    ) {
-        if self.project_path(cx) != path {
-            self.refresh_manifests(cx);
-            return;
-        }
-        self.scan_state = ScanState::Ready(path);
-        self.scan_status = format!(
-            "Scan complete ({via}) · {} discovered",
-            counted_label(domains.len(), "domain")
-        )
-        .into();
-        self.domains = domains;
-        cx.notify();
-    }
-
-    fn scan_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.scan_state == ScanState::Running {
-            return;
-        }
-        let path = self.project_path(cx);
-        if !path.is_dir() {
-            self.refresh_manifests(cx);
-            return;
-        }
-        let custom_prompt = self.scan_prompt_input.read(cx).value().to_string();
-        let label = self.scan_agent_label(cx);
-        if let Some(scan) = self
-            .selected_agent(self.scan_agent_id, cx)
-            .and_then(RovoScan::for_agent)
-        {
-            self.manifest_task = None;
-            self.scan_state = ScanState::Running;
-            self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
-            self.push_terminal_line(format!("Scanning with {}", scan.binary), cx);
-            cx.notify();
-            let task = cx.background_executor().spawn(async move {
-                let mut lines = Vec::new();
-                let (domains, source) =
-                    scan.run(&path, &custom_prompt, |line| lines.push(line.to_owned()));
-                (path, domains, source, lines)
-            });
-            cx.spawn(async move |this, cx| {
-                let (path, domains, source, lines) = task.await;
-                let _ = this.update(cx, |view, cx| {
-                    for line in lines {
-                        view.push_terminal_line(line, cx);
-                    }
-                    let via = if source == "ai:rovo" {
-                        &label
-                    } else {
-                        "Manifest fallback"
-                    };
-                    view.complete_scan(path, domains, via, cx);
-                });
-            })
-            .detach();
-            return;
-        }
-        let prov = self.scan_provider(cx);
-        if prov == "rovo" {
-            self.scan_status = "Rovo connection unavailable. Choose a scan agent.".into();
-            cx.notify();
-            return;
-        }
-        let bin_override = self.scan_agent_binary(cx);
-        let cmd = build_ai_scan_command(&path, prov, bin_override.as_deref(), Some(&custom_prompt));
-
-        let Some(term_view) = cx
-            .try_global::<TerminalTaskSink>()
-            .map(|s| s.0.clone())
-            .and_then(|cb| {
-                cx.update_global::<TerminalTaskSink, _>(|_, cx| cb(path.clone(), window, cx))
-            })
-        else {
-            self.refresh_manifests(cx);
-            return;
-        };
-
-        self.manifest_task = None;
-        self.scan_state = ScanState::Running;
-        self.scan_status = format!("Scanning {} with {label}...", path.display()).into();
-
-        cx.spawn(async move |this, cx| {
-            // Wait for the newly spawned shell prompt to become ready (max ~10s).
-            let mut receiver = None;
-            for _ in 0..200 {
-                let attempt = term_view.update(cx, |v, cx| v.run(&cmd, cx));
-                match attempt {
-                    Ok(rx) => {
-                        receiver = Some(rx);
-                        break;
-                    }
-                    Err(RunError::Starting) => {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            let parsed_domains = if let Some(rx) = receiver {
-                match rx.await {
-                    Ok(res) => parse_ai_scan_output(&res.output, prov)
-                        .ok()
-                        .filter(|d| !d.is_empty()),
-                    Err(_) => None,
-                }
-            } else {
-                None
-            };
-
-            let (domains, via) = match parsed_domains {
-                Some(d) => (d, label.as_str()),
-                None => {
-                    let scan_path = path.clone();
-                    let fallback = cx
-                        .background_executor()
-                        .spawn(async move { discover_workspace_domains(&scan_path) })
-                        .await;
-                    (fallback, "Manifest scan")
-                }
-            };
-
-            let _ = this.update(cx, |view, cx| {
-                view.complete_scan(path, domains, via, cx);
-            });
-        })
-        .detach();
-    }
-
-    fn pick_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
-        let icons_dir = project_icons_dir(self.project_id);
-        let role_key = match role_idx {
-            0 => "orchestrator",
-            1 => "coordinator",
-            _ => "worker",
-        };
-        cx.spawn(async move |this, cx| {
-            let picked = cx
-                .background_executor()
-                .spawn(async move {
-                    let out = std::process::Command::new("osascript")
-                        .args([
-                            "-e",
-                            "POSIX path of (choose file of type {\"public.svg-image\"} with prompt \"Select unit SVG icon\")",
-                        ])
-                        .output()
-                        .ok()?;
-                    if out.status.success() {
-                        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                        if !s.is_empty() {
-                            return Some(copy_svg_to_dir(&icons_dir, role_key, &PathBuf::from(s)));
-                        }
-                    }
-                    None
-                })
-                .await;
-            if let Some(path) = picked {
-                let _ = this.update(cx, |view, cx| {
-                    match role_idx {
-                        0 => view.svg_paths.orchestrator = Some(path),
-                        1 => view.svg_paths.coordinator = Some(path),
-                        _ => view.svg_paths.worker = Some(path),
-                    }
-                    view.svg_restyled[role_idx] = false;
-                    view.svg_restyle_note = None;
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
-    }
-
-    fn restyle_svg_for_role(&mut self, role_idx: usize, cx: &mut Context<Self>) {
-        let prov = self.suggest_provider(cx);
-        if prov == "rovo" || self.svg_restyling[role_idx] {
-            return;
-        }
-        let src_path = match role_idx {
-            0 => self.svg_paths.orchestrator.clone(),
-            1 => self.svg_paths.coordinator.clone(),
-            _ => self.svg_paths.worker.clone(),
-        };
-        let Some(src) = src_path else { return };
-        let (role_key, role_name) = match role_idx {
-            0 => ("orchestrator", self.role_orch_name.clone()),
-            1 => ("coordinator", self.role_coord_name.clone()),
-            _ => ("worker", self.role_worker_name.clone()),
-        };
-        // Restyle the upload again, not the last restyle: redrawing a redraw drifts.
-        let src = match src.with_file_name(format!("{role_key}.svg")) {
-            original if src.ends_with(format!("{role_key}_restyled.svg")) && original.is_file() => {
-                original
-            }
-            _ => src,
-        };
-        let bin_override = self.suggest_agent_binary(cx);
-        let agent_label = self.suggest_agent_label(cx);
-        let out_dir = project_icons_dir(self.project_id);
-
-        self.svg_restyling[role_idx] = true;
-        self.open_output_terminal(cx);
-        self.push_terminal_line(format!("── Restyle {role_name} SVG ({agent_label}) ──"), cx);
-        self.svg_restyle_note =
-            Some(format!("Restyling the {role_name} piece with {agent_label}...").into());
-
-        enum RestyleMsg {
-            Line(String),
-            Done(Result<PathBuf, String>),
-        }
-
-        let (tx, rx) = std::sync::mpsc::channel::<RestyleMsg>();
-        let role_name_for_task = role_name.clone();
-        std::thread::spawn(move || {
-            let res = restyle_svg_with_ai_streaming_with_binary(
-                &src,
-                role_key,
-                &role_name_for_task,
-                prov,
-                bin_override.as_deref(),
-                &out_dir,
-                |line| {
-                    let _ = tx.send(RestyleMsg::Line(line.to_string()));
-                },
-            )
-            .map_err(|e| e.to_string());
-            let _ = tx.send(RestyleMsg::Done(res));
-        });
-
-        cx.spawn(async move |this, cx| {
-            let mut last_tick = Instant::now();
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(50))
-                    .await;
-                let mut finished = false;
-                let tick_elapsed = last_tick.elapsed() >= Duration::from_secs(1);
-                if tick_elapsed {
-                    last_tick = Instant::now();
-                }
-                let alive = this
-                    .update(cx, |view, cx| {
-                        let mut changed = tick_elapsed;
-                        while let Ok(msg) = rx.try_recv() {
-                            changed = true;
-                            match msg {
-                                RestyleMsg::Line(l) => view.push_terminal_line(l, cx),
-                                RestyleMsg::Done(res) => {
-                                    view.svg_restyling[role_idx] = false;
-                                    match res {
-                                        Ok(dest) => {
-                                            match role_idx {
-                                                0 => view.svg_paths.orchestrator = Some(dest),
-                                                1 => view.svg_paths.coordinator = Some(dest),
-                                                _ => view.svg_paths.worker = Some(dest),
-                                            }
-                                            view.svg_restyled[role_idx] = true;
-                                            view.svg_restyle_note = Some(
-                                                format!(
-                                                    "Restyled the {role_name} piece with {agent_label} ✓"
-                                                )
-                                                .into(),
-                                            );
-                                        }
-                                        Err(e) => {
-                                            view.push_terminal_line(format!("error: {e}"), cx);
-                                            view.svg_restyle_note =
-                                                Some(format!("Restyle failed: {e}").into());
-                                        }
-                                    }
-                                    finished = true;
-                                }
-                            }
-                        }
-                        if changed {
-                            cx.notify();
-                        }
-                        true
-                    })
-                    .unwrap_or(false);
-                if !alive || finished {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn finish_and_launch(&mut self, cx: &mut Context<Self>) {
-        let repo_root = self.project_path(cx);
-        if !self.scan_state.can_launch(&repo_root) {
-            return;
-        }
-        if !repo_root.is_dir() {
-            self.step = OnboardingStep::ProjectScan;
-            self.refresh_manifests(cx);
-            return;
-        }
-        // A relative entry must reopen in the same folder after an app restart.
-        let repo_root = std::path::absolute(&repo_root).unwrap_or(repo_root);
-        let icons_dir = project_icons_dir(self.project_id);
-        let custom_svg_paths = RoleSvgPaths {
-            orchestrator: self
-                .svg_paths
-                .orchestrator
-                .as_ref()
-                .map(|p| copy_svg_to_dir(&icons_dir, "orchestrator", p)),
-            coordinator: self
-                .svg_paths
-                .coordinator
-                .as_ref()
-                .map(|p| copy_svg_to_dir(&icons_dir, "coordinator", p)),
-            worker: self
-                .svg_paths
-                .worker
-                .as_ref()
-                .map(|p| copy_svg_to_dir(&icons_dir, "worker", p)),
-        };
-        let name = repo_root
-            .file_name()
-            .and_then(|n| n.to_str())
-            .filter(|s| !s.is_empty())
-            .unwrap_or("Project")
-            .to_string();
-        let project = ProjectSettings {
-            id: self.project_id,
-            name,
-            default_agent: self.selected_agent_ids.first().copied(),
-            available_agents: self.selected_agent_ids.clone(),
-            project_locations: vec![repo_root],
-            plugins: Vec::new(),
-            skills: Vec::new(),
-            rules: self
-                .routing_rules
-                .iter()
-                .map(|r| r.instruction.clone())
-                .collect(),
-            routing_rules: self.routing_rules.clone(),
-            compression_enabled: self.compression_enabled,
-            seatbelt_enabled: self.seatbelt_enabled,
-            cow_worktrees_enabled: self.cow_enabled,
-            roles: RoleNames {
-                orchestrator: self.role_orch_name.clone(),
-                coordinator: self.role_coord_name.clone(),
-                worker: self.role_worker_name.clone(),
-            },
-            custom_svg_paths,
-            orchestrator: Default::default(),
-        };
-        // The wizard is reused for subsequent projects. Keep their domain files separate.
-        self.project_id = Uuid::new_v4();
-        self.step = OnboardingStep::ProjectScan;
-        cx.emit(OnboardingCompletedEvent {
-            project,
-            domains: self.domains.clone(),
-        });
-    }
-}
-
-fn copy_svg_to_dir(icons_dir: &std::path::Path, role_key: &str, src: &std::path::Path) -> PathBuf {
-    if src.starts_with(icons_dir) && src.is_file() {
-        return src.to_path_buf();
-    }
-    if std::fs::create_dir_all(icons_dir).is_ok() {
-        let file_name = if src
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.contains("_restyled"))
-        {
-            format!("{role_key}_restyled.svg")
-        } else {
-            format!("{role_key}.svg")
-        };
-        let dest = icons_dir.join(file_name);
-        if std::fs::copy(src, &dest).is_ok() {
-            return dest;
-        }
-    }
-    src.to_path_buf()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        AgentConnection, AgentConnectionType, RovoScan, RpcTransport, Uuid, agent_provider_key,
-        provider_short,
-    };
-
-    fn local(binary: &str) -> AgentConnection {
-        serde_json::from_value(serde_json::json!({
-            "id": Uuid::new_v4(),
-            "name": "My Claude alternative",
-            "agent_type": {"type": "local_cli", "binary": binary, "args": ["acp"]}
-        }))
-        .unwrap()
-    }
-
-    #[test]
-    fn launch_requires_a_completed_scan_of_the_current_folder() {
-        use super::ScanState;
-        let root = std::path::Path::new("/project");
-        assert!(!ScanState::Running.can_launch(root));
-        assert!(!ScanState::Pending.can_launch(root));
-        assert!(!ScanState::InvalidFolder.can_launch(root));
-        let ready = ScanState::Ready(root.into());
-        assert!(ready.can_launch(root));
-        assert!(!ready.can_launch(std::path::Path::new("/changed")));
-    }
-
-    #[test]
-    fn saved_rovo_is_identified_by_executable_before_display_name() {
-        let agent = local("/opt/custom tools/rovo");
-        assert_eq!(agent_provider_key(&agent), "rovo");
-        assert_eq!(provider_short("rovo"), "Rovo");
-        let mut unrelated = local("/opt/rovo/codex");
-        unrelated.name = "Rovo".into();
-        assert_eq!(agent_provider_key(&unrelated), "openai");
-        assert_ne!(agent_provider_key(&local("my-rovo")), "rovo");
-        assert!(RovoScan::for_agent(&unrelated).is_none());
-    }
-
-    #[test]
-    fn adding_rovo_preserves_the_project_default_and_current_choice() {
-        let mut original = local("codex");
-        original.name = "Work".into();
-        let rovo = local("/opt/tools/rovo");
-        let project = Uuid::new_v4();
-        let mut settings: super::BellonaSettings = serde_json::from_value(serde_json::json!({
-            "active_project": project,
-            "projects": [{"id": project, "name": "Example", "default_agent": original.id}]
-        }))
-        .unwrap();
-        settings.agents.insert(original.id, original.clone());
-        settings.agents.insert(rovo.id, rovo.clone());
-        let agents = super::onboarding_agents(&settings, None);
-        assert_eq!(agents, [&original, &rovo]);
-        assert_eq!(super::onboarding_agents(&settings, Some(rovo.id))[0], &rovo);
-        assert_eq!(settings.projects[0].default_agent, Some(original.id));
-    }
-
-    #[test]
-    fn stdio_rovo_preserves_a_quoted_program_path() {
-        let mut agent = local("codex");
-        agent.agent_type = AgentConnectionType::Protocol {
-            transport: RpcTransport::Stdio,
-            endpoint: r#""/opt/my tools/rovo" acp"#.into(),
-        };
-        assert_eq!(agent_provider_key(&agent), "rovo");
-        assert_eq!(
-            RovoScan::for_agent(&agent).unwrap().binary,
-            "/opt/my tools/rovo"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn wizard_runs_the_selected_rovo_and_reports_manifest_fallback() {
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-
-        let project = tempfile::tempdir().unwrap();
-        let root = project.path();
-        let tools = root.join("custom tools");
-        fs::create_dir(&tools).unwrap();
-        let binary = tools.join("rovo");
-        fs::write(&binary, r#"#!/bin/sh
-set -eu
-test "$1" = run && test "$2" = --output-file || exit 1
-case "$7" in *"Map the weather CLI"*) ;; *) exit 2 ;; esac
-echo "$0" > invoked
-echo '{"domains":[{"id":"weather","name":"Weather","glob_scope":"tools/weather/**","evidence":"tools/weather/Cargo.toml"}]}' > "$3"
-"#).unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-        let preset = bellona_core::settings::DetectedCli {
-            id: "rovo",
-            name: "Rovo",
-            binary: "rovo",
-            default_args: "acp",
-            path: Some(binary.clone()),
-        };
-        let agent = local(crate::settings::agent_onboarding::preset_binary(&preset));
-        let scan = RovoScan::for_agent(&agent).unwrap();
-        assert_eq!(scan.binary, binary.to_str().unwrap());
-        let (domains, source) = scan.run(root, "Map the weather CLI", |_| {});
-        assert_eq!(source, "ai:rovo");
-        assert_eq!(domains[0].glob_scope, "tools/weather/**");
-        assert_eq!(
-            fs::read_to_string(root.join("invoked")).unwrap().trim(),
-            scan.binary
-        );
-
-        fs::write(&binary, "#!/bin/sh\necho offline >&2\nexit 1\n").unwrap();
-        let mut log = String::new();
-        let (_, source) = scan.run(root, "", |line| log.push_str(line));
-        assert_eq!(source, "manifest-fallback");
-        assert!(log.contains("offline"));
-        fs::remove_file(binary).unwrap();
-        assert_eq!(scan.run(root, "", |_| {}).1, "manifest-fallback");
-    }
-}
+mod tests;

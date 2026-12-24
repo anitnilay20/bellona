@@ -16,21 +16,22 @@ pub enum Theme {
 
 /// `(id, dark, latte)`.
 pub const COORDINATORS: &[(&str, u32, u32)] = &[
-    ("api", 0xd946ef, 0xa21caf),
-    ("web", 0x14b8a6, 0x0f766e),
-    ("billing", 0xa78bfa, 0x6d28d9),
-    ("auth", 0xec4899, 0x8e1f5a),
-    ("infra", 0x78716c, 0x57534e),
+    ("api", 0xe07bd0, 0xa21caf),
+    ("web", 0x7f8cff, 0x0f766e),
+    ("billing", 0xc08a52, 0x6d28d9),
+    ("auth", 0xa860e0, 0x8e1f5a),
+    ("infra", 0x8e8a84, 0x57534e),
     ("ios", 0x84cc16, 0x556b2f),
-    ("android", 0xfdba74, 0x8b4513),
+    ("android", 0xe38a5c, 0x8b4513),
     ("docs", 0xf9a8d4, 0xc2537f),
+    ("db", 0xf2a0b8, 0xb0476a),
 ];
 
 /// `(agent id, dark, latte)`.
 pub const AGENTS: &[(&str, u32, u32)] = &[
     ("claude", 0xd97757, 0xae5630),
     ("codex", 0xe4e4e7, 0x52525b),
-    ("gemini", 0x7dd3fc, 0x0369a1),
+    ("gemini", 0xc0e4f0, 0x0369a1),
     ("coderabbit", 0xf97316, 0xd9480f),
 ];
 
@@ -57,7 +58,7 @@ mod tests {
     use super::*;
 
     /// ok, warn, bad, info.
-    const STATUS_DARK: [u32; 4] = [0x4ade80, 0xfbbf24, 0xf43f5e, 0x60a5fa];
+    const STATUS_DARK: [u32; 4] = [0x56e0c8, 0xffd166, 0xff5c8a, 0x6cb6ff];
     const STATUS_LATTE: [u32; 4] = [0x40a02b, 0xdf8e1d, 0xd20f39, 0x1e66f5];
     const LATTE_SURFACE: u32 = 0xeff1f5;
 

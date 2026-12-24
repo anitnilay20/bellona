@@ -1,8 +1,10 @@
 //! Agent card: one CLI found on this Mac (or not). Not installed: 60 % opacity, dashed
 //! monogram, only the docs link is clickable.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -147,7 +149,7 @@ impl RenderOnce for AgentCard {
                 }
             })
             .when_some(self.on_select.filter(|_| found), |el, f| {
-                el.cursor_pointer().on_click(move |_, w, cx| f(w, cx))
+                el.pressable().on_click(move |_, w, cx| f(w, cx))
             })
             .child(
                 div()
@@ -203,9 +205,11 @@ impl RenderOnce for AgentCard {
                             el.when_some(self.on_docs, |el, f| {
                                 el.child(
                                     Button::new(SharedString::from(format!("{id}-docs")))
-                                        .xsmall()
+                                        .sm()
+                                        .quiet()
                                         .ghost()
                                         .label("Install docs ↗")
+                                        .cursor_pointer()
                                         .on_click(move |_, w, cx| f(w, cx)),
                                 )
                             })
@@ -215,9 +219,11 @@ impl RenderOnce for AgentCard {
                             el.when_some(self.on_add, |el, f| {
                                 el.child(
                                     Button::new(SharedString::from(format!("{id}-add")))
-                                        .xsmall()
+                                        .sm()
+                                        .strong()
                                         .primary()
                                         .label("Add")
+                                        .cursor_pointer()
                                         .on_click(move |_, w, cx| {
                                             cx.stop_propagation();
                                             f(w, cx)

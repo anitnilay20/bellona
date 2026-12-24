@@ -1,5 +1,6 @@
 //! The shared pieces every orchestrator screen is built from (spec §10 step 3): the health
-//! line, the digest, the waiting-item card (compact and full), the quest card, the
+//! line, the digest, the waiting-item card (compact and full), the quest card, the board's
+//! post card, the
 //! coordinator node and worker unit, the context header and the rule row.
 //!
 //! Each is a `RenderOnce` element built from the snapshot. The words come from
@@ -12,12 +13,14 @@ mod coordinator;
 mod digest;
 mod health;
 mod need_card;
+mod post_card;
 mod quest_card;
 mod rule_row;
 
 use std::rc::Rc;
 
 use gpui_kit::component::{ActiveTheme as _, Theme};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{derive::Token, palette};
 
@@ -28,6 +31,7 @@ pub use coordinator::{CoordinatorAvatar, CoordinatorNode, WorkerUnit, units};
 pub use digest::DigestBar;
 pub use health::HealthLine;
 pub use need_card::{NeedCard, NeedCardMode};
+pub use post_card::PostCard;
 pub use quest_card::QuestCard;
 pub use rule_row::RuleRow;
 
@@ -117,12 +121,13 @@ pub fn color(token: Token, theme: &Theme) -> Hsla {
 
 /// A status color that reads as text and marks. Themes differ: in some the base color is
 /// the vivid one and `*_foreground` is the text on it (white or black); in others (Bellona
-/// Dark) the base is a dark tint and `*_foreground` is the vivid one. Takes whichever is
-/// colored and stands out more from the background.
+/// Dark) the base is a see-through tint and `*_foreground` is the vivid one. Takes
+/// whichever is colored, solid and stands out more from the background.
 fn status(base: Hsla, foreground: Hsla, theme: &Theme) -> Hsla {
     let bg = theme.background.l;
     let stands_out = |c: Hsla| (c.l - bg).abs();
-    if foreground.s > 0.3 && stands_out(foreground) > stands_out(base) {
+    let tint = base.a < 0.5;
+    if foreground.s > 0.3 && (tint || stands_out(foreground) > stands_out(base)) {
         foreground
     } else {
         base
@@ -151,19 +156,71 @@ pub fn agent_color(id: &str, theme: &Theme) -> Hsla {
         .unwrap_or(theme.muted_foreground)
 }
 
-/// A status pill: tinted fill, colored text. Neutral tones use the muted surface.
+/// The one solid-yellow chip, "n waiting on you": the needs-you colour with dark
+/// text on it, semibold. Every other status chip is tinted ([`pill`]).
+pub fn waiting_chip(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    waiting_chip_with(text.into(), theme)
+}
+
+/// [`waiting_chip`] around any content (a rolling count and its words).
+pub fn waiting_chip_with(content: impl IntoElement, theme: &Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(24.))
+        .px(px(9.))
+        .flex()
+        .items_center()
+        .rounded(px(8.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .bg(color(Token::Warn, theme))
+        .text_color(rgb(0x1f1600))
+        .child(content)
+}
+
+/// A status pill: tinted fill, colored text and a 7 px dot. Neutral tones use the
+/// muted surface and no dot.
 pub fn pill(text: impl Into<SharedString>, tone: Token, theme: &Theme) -> Div {
+    pill_with(text.into(), tone, theme)
+}
+
+/// [`pill`] around any content (a rolling count and its words). Inline in a
+/// row: 20 px tall, radius 8, 11 px text.
+pub fn pill_with(content: impl IntoElement, tone: Token, theme: &Theme) -> Div {
+    tinted(content, tone, theme)
+        .gap(px(5.))
+        .h(px(20.))
+        .px(px(7.))
+        .text_size(px(11.))
+}
+
+/// A status chip for a top bar or filter row: 24 px tall, radius 8, 12 px
+/// medium text, tinted, with a 7 px dot.
+pub fn status_chip_with(content: impl IntoElement, tone: Token, theme: &Theme) -> Div {
+    tinted(content, tone, theme)
+        .gap(px(6.))
+        .h(px(24.))
+        .px(px(9.))
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+}
+
+/// The shared look of [`pill_with`] and [`status_chip_with`].
+fn tinted(content: impl IntoElement, tone: Token, theme: &Theme) -> Div {
     let c = color(tone, theme);
     let neutral = matches!(
         tone,
         Token::Foreground | Token::SidebarForeground | Token::MutedForeground | Token::Border
     );
     div()
+        .flex()
+        .items_center()
+        .when(!neutral, |el| {
+            el.child(div().flex_none().size(px(7.)).rounded_full().bg(c))
+        })
         .flex_none()
-        .px_1p5()
-        .py(px(1.))
-        .rounded(px(6.))
-        .text_xs()
+        .rounded(px(8.))
         .whitespace_nowrap()
         .text_color(c)
         .bg(if neutral {
@@ -171,7 +228,21 @@ pub fn pill(text: impl Into<SharedString>, tone: Token, theme: &Theme) -> Div {
         } else {
             c.opacity(0.14)
         })
-        .child(text.into())
+        .child(content)
+}
+
+/// A count that rolls when it changes, followed by its words: "3 waiting on you".
+pub fn rolling_label(key: &str, n: usize, words: &str, cx: &App) -> Div {
+    gpui_kit::component::h_flex()
+        .gap(px(3.5))
+        .items_center()
+        .child(bellona_components::motion::rolling_count(
+            key,
+            n,
+            px(16.),
+            cx,
+        ))
+        .child(words.to_string())
 }
 
 /// A small mono chip on the muted surface (paths, branches, rule forms).

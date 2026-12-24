@@ -94,6 +94,11 @@ pub fn inbox_needs(s: &Snapshot, now: UnixSecs, filter: InboxFilter) -> Vec<&Nee
     needs
 }
 
+/// Whether `need` is a Bot's question or failure that went to its Mate first.
+fn is_with_mate(need: &Need) -> bool {
+    (need.id.starts_with("gate:") || need.id.starts_with("failed:")) && !need.coordinator.is_empty()
+}
+
 /// The one-line receipt a handled item collapses to: `Answered “Keep ios” · 10:26`.
 pub fn receipt(need: &Need) -> String {
     match need.state {
@@ -102,6 +107,13 @@ pub fn receipt(need: &Need) -> String {
             Some(until) => format!("Snoozed until {}", text::clock(until)),
             None => "Snoozed".into(),
         },
+        // A Bot's question or failure its Mate is looking at first.
+        NeedState::Delegated if is_with_mate(need) => {
+            format!(
+                "With {} · it asks you if it can't settle it",
+                need.coordinator
+            )
+        }
         NeedState::Delegated => "Handed to the orchestrator · it will ping you".into(),
         NeedState::Answered => {
             let Some(answer) = &need.answer else {

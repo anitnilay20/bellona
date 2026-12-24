@@ -46,6 +46,16 @@ impl RenderOnce for TopBar {
                         })
                         .when(!collapsed, |row| row.child(div().w(px(220.0))))
                         .child(div().w(px(1.0)).h_full().bg(cx.theme().border))
+                        .when_some(self.on_back, |row, back| {
+                            row.child(
+                                IconButton::new(
+                                    "topbar-back",
+                                    IconName::ChevronLeft,
+                                    "Back to the Command Center",
+                                )
+                                .on_click(move |ev, win, cx| back(ev, win, cx)),
+                            )
+                        })
                         .when_some(self.project, |row, picker| {
                             row.child(picker).child(
                                 div()

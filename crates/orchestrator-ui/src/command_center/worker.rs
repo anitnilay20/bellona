@@ -237,9 +237,9 @@ impl CommandCenter {
                             .px_3()
                             .py_2()
                             .gap_1()
-                            .rounded(px(12.))
+                            .rounded(px(10.))
                             .border_1()
-                            .border_color(theme.border)
+                            .border_color(theme.input)
                             .child(
                                 Input::new(&self.worker_input)
                                     .appearance(false)

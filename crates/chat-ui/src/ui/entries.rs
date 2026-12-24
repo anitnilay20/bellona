@@ -2,6 +2,7 @@
 //! (commands and their output, diffs, file reads, subagents, todo lists), notes and turn
 //! endings.
 
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::clipboard::Clipboard;
@@ -260,7 +261,9 @@ impl ChatView {
                         }))
                     })
                     .when(!text.is_empty(), |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_owned, cx)))
+                        el.press().on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle(&key_owned, cx)),
+                        )
                     }),
             )
             .when(open, |el| {
@@ -391,6 +394,7 @@ impl ChatView {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     }
                 })
+                .press()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.open_file(path.clone(), line, cx);
@@ -458,7 +462,8 @@ impl ChatView {
                 )
             })
             .when(has_body, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_click, cx)))
+                el.press()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_click, cx)))
             });
 
         let body = (open && has_body)
@@ -745,6 +750,7 @@ impl ChatView {
                         } else {
                             format!("Show all {total} lines")
                         })
+                        .press()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx))),
                 )
             })
@@ -872,6 +878,7 @@ impl ChatView {
                         } else {
                             format!("Show all {total} lines")
                         })
+                        .pressable()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx))),
                 )
             })

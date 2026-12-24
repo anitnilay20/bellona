@@ -66,11 +66,16 @@ fn bellona_tool(tool: &str) -> Option<&str> {
 const COMMAND_CENTER: &[&str] = &[
     "list_needs",
     "quest_status",
+    "mate_brief",
+    "list_mates",
+    "list_environments",
+    "create_mate",
+    "add_environment",
+    "get_settings",
+    // Their older names.
     "coordinator_brief",
     "list_coordinators",
-    "list_environments",
     "create_coordinator",
-    "add_environment",
 ];
 
 /// Browser tools that only look, or move around without acting on a page.
@@ -540,16 +545,11 @@ mod tests {
         // The Command Center's tools act through Bellona, so even a worker kept off every
         // path can use them (a setup worker used to be refused all of them).
         assert_eq!(
-            classify("mcp__bellona__list_coordinators", &json!({}), wt),
-            ("read", "list_coordinators".to_string())
+            classify("mcp__bellona__list_mates", &json!({}), wt),
+            ("read", "list_mates".to_string())
         );
         assert_eq!(
-            classify(
-                "mcp__bellona__create_coordinator",
-                &json!({"name": "sso"}),
-                wt
-            )
-            .0,
+            classify("mcp__bellona__create_mate", &json!({"name": "sso"}), wt).0,
             "read"
         );
         let dir = temp();

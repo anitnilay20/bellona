@@ -1,8 +1,10 @@
 //! A routing rule as a sentence: ordinal · when → agent. Suggestions are dashed, carry a
 //! short why, and apply only when accepted.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -157,18 +159,20 @@ impl RenderOnce for RuleChip {
             .when_some(self.on_accept, |el, f| {
                 el.child(
                     Button::new(SharedString::from(format!("{id}-accept")))
-                        .xsmall()
-                        .outline()
+                        .sm()
                         .label("Accept")
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })
             .when_some(self.on_dismiss, |el, f| {
                 el.child(
                     Button::new(SharedString::from(format!("{id}-dismiss")))
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .label("Dismiss")
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })
@@ -182,6 +186,7 @@ impl RenderOnce for RuleChip {
                         .text_color(theme.muted_foreground)
                         .hover(|s| s.text_color(theme.foreground))
                         .tooltip(tip("Remove this rule"))
+                        .press()
                         .on_click(move |_, w, cx| f(w, cx))
                         .child("×"),
                 )

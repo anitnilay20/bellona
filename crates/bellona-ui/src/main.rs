@@ -13,7 +13,7 @@ use gpui_kit::{
     AppContext, KeyBinding, Menu, MenuItem, WindowOptions, actions, application, init, open_window,
 };
 
-actions!(bellona, [Quit, CloseWindow, ToggleFullscreen]);
+actions!(bellona, [About, Quit, CloseWindow, ToggleFullscreen]);
 
 /// Bellona's icon and notifications. From an app bundle, notifications go to macOS's
 /// notification center as Bellona's own, so a click brings Bellona forward. Run outside
@@ -73,7 +73,7 @@ fn main() {
     if args.next().as_deref() == Some("--mcp-bridge") {
         let Some(socket) = args.next() else {
             eprintln!(
-                "usage: bellona-ui --mcp-bridge <socket> [--worker <task> --domain <area>] [--as <name>] [--scope read-only]"
+                "usage: bellona-ui --mcp-bridge <socket> [--worker <task> --domain <area>] [--as <name>] [--scope read-only|orchestrator|coordinator] [--project <id>] [--coordinator <id>]"
             );
             std::process::exit(2);
         };
@@ -81,29 +81,55 @@ fn main() {
         // `--as <name>`: who is calling ("Chat · Claude Code"), shown on browser tabs.
         let mut caller: Option<String> = None;
         // `--scope read-only`: the orchestrator's answers, which may only read.
+        // `--scope orchestrator|coordinator` (with `--project`, `--coordinator`): one of
+        // Bellona's own agents, which gets its role's tools.
         let mut read_only = false;
+        let mut role: Option<orchestrator_ui::orchestrator_core::agent::Caller> = None;
+        let mut project = None;
+        let mut coordinator = None;
         while let Some(flag) = args.next() {
             let value = args.next().unwrap_or_default();
             match flag.as_str() {
                 "--worker" => worker.get_or_insert_with(Default::default).task_id = value,
                 "--domain" => worker.get_or_insert_with(Default::default).domain = value,
                 "--as" => caller = Some(value),
-                "--scope" => read_only = value == "read-only",
+                "--scope" => {
+                    read_only = value == "read-only";
+                    role = orchestrator_ui::orchestrator_core::agent::Role::parse(&value).map(
+                        |role| orchestrator_ui::orchestrator_core::agent::Caller {
+                            role,
+                            ..Default::default()
+                        },
+                    );
+                }
+                "--project" => project = Some(value),
+                "--coordinator" => coordinator = Some(value),
                 _ => {}
             }
         }
+        if let Some(role) = role.as_mut() {
+            role.project = project;
+            role.coordinator = coordinator;
+        }
+        let socket = std::path::Path::new(&socket);
         let result = match tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
         {
-            Ok(runtime) => runtime
-                .block_on(bellona_core::bridge_stdio_to_unix_scoped(
-                    std::path::Path::new(&socket),
+            Ok(runtime) => match &role {
+                Some(role) => runtime.block_on(bellona_core::bridge_stdio_to_unix_role(
+                    socket,
+                    role,
+                    caller.as_deref(),
+                )),
+                None => runtime.block_on(bellona_core::bridge_stdio_to_unix_scoped(
+                    socket,
                     worker.as_ref(),
                     caller.as_deref(),
                     read_only,
-                ))
-                .map_err(|err| err.to_string()),
+                )),
+            }
+            .map_err(|err| err.to_string()),
             Err(err) => Err(err.to_string()),
         };
         if let Err(err) = result {
@@ -136,7 +162,11 @@ fn main() {
         cx.set_menus(vec![
             Menu {
                 name: "Bellona".into(),
-                items: vec![MenuItem::action("Quit Bellona", Quit)],
+                items: vec![
+                    MenuItem::action("About Bellona", About),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit Bellona", Quit),
+                ],
                 disabled: false,
             },
             Menu {
@@ -167,6 +197,12 @@ fn main() {
             },
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &About, cx| {
+            use bellona_ui::router::{Route, SettingRoutes};
+            use gpui_kit::BorrowAppContext as _;
+            cx.update_global::<Router, _>(|r, _| r.push(Route::Settings(SettingRoutes::About)));
+            cx.refresh_windows();
+        });
         cx.on_action(|_: &CloseWindow, cx| {
             if let Some(win) = cx.active_window() {
                 let _ = win.update(cx, |_, window, _| window.remove_window());

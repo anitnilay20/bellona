@@ -1,6 +1,7 @@
 //! The project's files as a tree: folders expand on click, ignored files stay hidden.
 //! Rows are a uniform list, so big folders scroll smoothly.
 
+use bellona_components::Pressable;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -187,6 +188,7 @@ impl Render for FileTree {
                                     .truncate()
                                     .child(row.entry.name.clone()),
                             )
+                            .press()
                             .on_click(cx.listener(move |this, _, _, cx| this.click(ix, cx)))
                     })
                     .collect()

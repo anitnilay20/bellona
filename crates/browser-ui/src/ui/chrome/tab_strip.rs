@@ -1,3 +1,5 @@
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
     ActiveTheme as _, Icon, IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -79,10 +81,12 @@ impl BrowserWindow {
                     })
                     .child(
                         Button::new(("close-tab", id))
+                            .icon_sm()
+                            .dim()
                             .ghost()
-                            .xsmall()
                             .icon(IconName::Close)
                             .tooltip("Close tab")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if let Some(ix) = this.tab_ix(id) {
@@ -98,6 +102,7 @@ impl BrowserWindow {
                             }
                         }),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some(ix) = this.tab_ix(id) {
                             this.activate(ix, window, cx);

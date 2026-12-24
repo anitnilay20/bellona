@@ -2,7 +2,8 @@
 //! coordinator in its identity color. [`WorkerHeader`] (spec §6F) puts it on top of a
 //! worker's chat with the worktree, status, agent, context bar and Ask coordinator.
 
-use gpui_kit::component::{Sizable as _, button::Button, h_flex};
+use bellona_components::DesignButton as _;
+use gpui_kit::component::{button::Button, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
@@ -216,9 +217,9 @@ impl RenderOnce for WorkerHeader {
             )
             .child(
                 Button::new("ask-coordinator")
-                    .xsmall()
-                    .outline()
+                    .sm()
                     .label("Ask coordinator")
+                    .cursor_pointer()
                     .when_some(self.on_ask, |b, f| b.on_click(move |_, w, cx| f(w, cx))),
             )
     }

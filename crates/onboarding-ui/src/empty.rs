@@ -2,10 +2,11 @@
 //! line naming what's missing in the user's words, one sentence on why it matters, a
 //! primary action that opens the exact setup step, and a ghost link. No illustration.
 
+use bellona_components::DesignButton as _;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -95,17 +96,21 @@ impl RenderOnce for EmptyState {
                     .when_some(self.primary, |el, (label, f)| {
                         el.child(
                             Button::new("empty-primary")
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .label(label)
+                                .cursor_pointer()
                                 .on_click(move |_, w, cx| f(w, cx)),
                         )
                     })
                     .children(self.ghost.into_iter().enumerate().map(|(i, (label, f))| {
                         Button::new(("empty-ghost", i))
-                            .small()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label(label)
+                            .cursor_pointer()
                             .on_click(move |_, w, cx| f(w, cx))
                     })),
             )
@@ -179,7 +184,7 @@ impl RenderOnce for MissingAgentBanner {
             )))
             .child(
                 div().flex().gap_1().children(self.actions.into_iter().enumerate().map(|(i, (label, f))| {
-                    let b = Button::new(("missing-agent", i)).xsmall().label(label).on_click(move |_, w, cx| f(w, cx));
+                    let b = Button::new(("missing-agent", i)).sm().cursor_pointer().label(label).on_click(move |_, w, cx| f(w, cx));
                     if i == 0 { b.outline() } else { b.ghost() }
                 })),
             )

@@ -43,97 +43,82 @@ impl Render for TerminalSettingsPage {
 }
 
 fn appearance_page() -> SettingPage {
+    use super::hinted::{number, text};
     SettingPage::new("Appearance").groups(vec![SettingGroup::new().items(vec![
-        SettingItem::new(
+        text(
+            "terminal-font-family",
             "Font family",
-            SettingField::input(
-                |cx| TerminalSettings::get(cx).font_family.clone(),
-                |val, cx| {
-                    let font = val.trim().to_string();
-                    // A font the Mac doesn't have would stop the terminal drawing.
-                    if !font.is_empty() && crate::fonts::installed(cx, &font) {
-                        terminal_ui::update_settings(cx, |s| s.font_family = font.into());
-                    }
-                },
-            ),
-        )
-        .description(
-            "Monospace font used to render the terminal cell grid. Bellona ships with Fira Code; a font this Mac doesn't have is ignored.",
+            "Monospace font used to render the terminal cell grid. Bellona ships with JetBrains Mono and Fira Code; a font this Mac doesn't have is ignored.",
+            |cx| TerminalSettings::get(cx).font_family.clone(),
+            |val, cx| {
+                let font = val.trim().to_string();
+                // A font the Mac doesn't have would stop the terminal drawing.
+                if !font.is_empty() && crate::fonts::installed(cx, &font) {
+                    terminal_ui::update_settings(cx, |s| s.font_family = font.into());
+                }
+            },
         ),
-        SettingItem::new(
+        number(
+            "terminal-font-size",
             "Font size",
-            SettingField::number_input(
-                NumberFieldOptions { min: 9., max: 28., step: 1. },
-                |cx| TerminalSettings::get(cx).font_size as f64,
-                |val, cx| {
-                    terminal_ui::update_settings(cx, |s| s.font_size = val as f32);
-                },
-            ),
-        )
-        .description("Base terminal font size in points."),
-        SettingItem::new(
+            "Base terminal font size in points.",
+            NumberFieldOptions { min: 9., max: 28., step: 1. },
+            |cx| TerminalSettings::get(cx).font_size as f64,
+            |val, cx| terminal_ui::update_settings(cx, |s| s.font_size = val as f32),
+        ),
+        number(
+            "terminal-line-height",
             "Line height",
-            SettingField::number_input(
-                NumberFieldOptions { min: 1.0, max: 2.0, step: 0.05 },
-                |cx| (TerminalSettings::get(cx).line_height as f64 * 100.).round() / 100.,
-                |val, cx| {
-                    terminal_ui::update_settings(cx, |s| s.line_height = val as f32);
-                },
-            ),
-        )
-        .description("Multiplier applied to font size for row spacing."),
-        SettingItem::new(
+            "Multiplier applied to font size for row spacing.",
+            NumberFieldOptions { min: 1.0, max: 2.0, step: 0.05 },
+            |cx| (TerminalSettings::get(cx).line_height as f64 * 100.).round() / 100.,
+            |val, cx| terminal_ui::update_settings(cx, |s| s.line_height = val as f32),
+        ),
+        number(
+            "terminal-scrollback",
             "Scrollback lines",
-            SettingField::number_input(
-                NumberFieldOptions { min: 500., max: 100_000., step: 500. },
-                |cx| TerminalSettings::get(cx).scrollback as f64,
-                |val, cx| {
-                    terminal_ui::update_settings(cx, |s| s.scrollback = val.round() as usize);
-                },
-            ),
-        )
-        .description("Number of history lines retained above the visible screen."),
+            "Number of history lines retained above the visible screen.",
+            NumberFieldOptions { min: 500., max: 100_000., step: 500. },
+            |cx| TerminalSettings::get(cx).scrollback as f64,
+            |val, cx| terminal_ui::update_settings(cx, |s| s.scrollback = val.round() as usize),
+        ),
     ])])
 }
 
 fn shell_page() -> SettingPage {
+    use super::hinted::{switch, text};
     SettingPage::new("Shell & Input").groups(vec![SettingGroup::new().items(vec![
-            SettingItem::new(
-                "Shell program",
-                SettingField::input(
-                    |cx| {
-                        SharedString::from(
-                            TerminalSettings::get(cx).shell.clone().unwrap_or_default(),
-                        )
-                    },
-                    |val, cx| {
-                        let trimmed = val.trim().to_string();
-                        terminal_ui::update_settings(cx, |s| {
-                            s.shell = (!trimmed.is_empty()).then_some(trimmed);
-                        });
-                    },
-                ),
-            )
-            .description("Leave empty to use $SHELL (or /bin/zsh)."),
-            SettingItem::new(
-                "Option as Meta",
-                SettingField::switch(
-                    |cx| TerminalSettings::get(cx).option_as_meta,
-                    |on, cx| terminal_ui::update_settings(cx, |s| s.option_as_meta = on),
-                ),
-            )
-            .description("Send ESC-prefixed keys for shell word motions (Alt/Option)."),
-            SettingItem::new(
-                "Shell integration",
-                SettingField::switch(
-                    |cx| TerminalSettings::get(cx).shell_integration,
-                    |on, cx| terminal_ui::update_settings(cx, |s| s.shell_integration = on),
-                ),
-            )
-            .description("Mark prompts and commands in zsh for exit-code tracking."),
-        ])])
+        text(
+            "terminal-shell",
+            "Shell program",
+            "Leave empty to use $SHELL (or /bin/zsh).",
+            |cx| SharedString::from(TerminalSettings::get(cx).shell.clone().unwrap_or_default()),
+            |val, cx| {
+                let trimmed = val.trim().to_string();
+                terminal_ui::update_settings(cx, |s| {
+                    s.shell = (!trimmed.is_empty()).then_some(trimmed);
+                });
+            },
+        ),
+        switch(
+            "terminal-option-meta",
+            "Option as Meta",
+            "Send ESC-prefixed keys for shell word motions (Alt/Option).",
+            |cx| TerminalSettings::get(cx).option_as_meta,
+            |on, cx| terminal_ui::update_settings(cx, |s| s.option_as_meta = on),
+        ),
+        switch(
+            "terminal-shell-integration",
+            "Shell integration",
+            "Mark prompts and commands in zsh for exit-code tracking.",
+            |cx| TerminalSettings::get(cx).shell_integration,
+            |on, cx| terminal_ui::update_settings(cx, |s| s.shell_integration = on),
+        ),
+    ])])
 }
 
+/// "Allow AI agents to run commands…" states what agents may do, so it stays visible
+/// (a trust fact, not a helper sentence).
 fn agent_page() -> SettingPage {
     SettingPage::new("Agent Control").groups(vec![SettingGroup::new().items(vec![
         SettingItem::new(

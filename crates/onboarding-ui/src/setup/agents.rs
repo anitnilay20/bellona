@@ -1,10 +1,11 @@
 //! Connect your agents: the CLIs found on this Mac, added with one click and tested with
 //! the same PATH agents run with. Bellona never signs in; it says what to run.
 
+use bellona_components::DesignButton as _;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -225,7 +226,27 @@ impl SetupView {
     ) -> Option<AnyElement> {
         let id = format!("verify-{key}");
         if let Some(text) = self.probing.get(key) {
-            return Some(VerifyRow::new(id, VerifyTone::Probing, text.clone()).into_any_element());
+            // While the probe runs, a shimmering placeholder under its line.
+            let theme = gpui_kit::component::ActiveTheme::theme(&**cx);
+            let (base, band) = (theme.secondary, theme.foreground.opacity(0.08));
+            return Some(
+                gpui_kit::component::v_flex()
+                    .gap(px(6.0))
+                    .child(VerifyRow::new(
+                        id.clone(),
+                        VerifyTone::Probing,
+                        text.clone(),
+                    ))
+                    .child(bellona_components::motion::shimmer(
+                        SharedString::from(format!("{id}-shimmer")),
+                        relative(0.6),
+                        px(8.0),
+                        base,
+                        band,
+                        cx,
+                    ))
+                    .into_any_element(),
+            );
         }
         let v = self
             .failed
@@ -389,30 +410,29 @@ impl SetupView {
                             .flex_col()
                             .gap_1()
                             .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Connect your agents"),
-                            )
-                            .child(
-                                div().text_sm().text_color(theme.muted_foreground).child(
+                                bellona_components::hint_label(
+                                    "agents-heading",
+                                    div()
+                                        .text_lg()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child("Connect your agents"),
                                     "Bellona scanned your PATH, Homebrew, npm global, Cargo and ~/.local/bin, using the same PATH your agents will run with.",
+                                    cx,
                                 ),
                             ),
                     )
                     .child(
-                        Button::new("agents-rescan")
-                            .small()
+                        Button::new("agents-rescan").sm().quiet()
                             .ghost()
                             .loading(self.detecting)
                             .label(if self.detecting { "Scanning…" } else { "Re-scan" })
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.detect(cx))),
                     )
                     .child(
-                        Button::new("agents-manual")
-                            .small()
-                            .outline()
+                        Button::new("agents-manual").sm()
                             .label("Add manually…")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.open_manual(None, window, cx))),
                     ),
             )
@@ -438,10 +458,9 @@ impl SetupView {
                         .when(!selected.is_empty(), |el| {
                             let sel = selected.clone();
                             el.child(
-                                Button::new("agents-add-selected")
-                                    .xsmall()
-                                    .outline()
+                                Button::new("agents-add-selected").sm()
                                     .label(format!("Add selected ({})", sel.len()))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         for p in &sel {
                                             this.add_detected(p, cx);
@@ -453,10 +472,10 @@ impl SetupView {
                         .when(!to_add.is_empty(), |el| {
                             let all = to_add.clone();
                             el.child(
-                                Button::new("agents-add-all")
-                                    .xsmall()
+                                Button::new("agents-add-all").sm().strong()
                                     .primary()
                                     .label(format!("Add all found ({})", all.len()))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         for p in &all {
                                             this.add_detected(p, cx);
@@ -487,17 +506,17 @@ impl SetupView {
                                 .flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("agents-none-manual")
-                                        .small()
+                                    Button::new("agents-none-manual").sm().strong()
                                         .primary()
                                         .label("Add manually…")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| this.open_manual(None, window, cx))),
                                 )
                                 .child(
-                                    Button::new("agents-none-rescan")
-                                        .small()
+                                    Button::new("agents-none-rescan").sm().quiet()
                                         .ghost()
                                         .label("Re-scan")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| this.detect(cx))),
                                 ),
                         ),
@@ -509,9 +528,11 @@ impl SetupView {
                         .flex()
                         .gap_1()
                         .text_sm()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Not installed · {}", missing.len())))
-                        .child(div().text_color(theme.muted_foreground).child(
-                            "· install with the provider's own instructions, then Re-scan",
+                        .child(bellona_components::hint_label(
+                            "agents-missing-hint",
+                            div().font_weight(FontWeight::SEMIBOLD).child(format!("Not installed · {}", missing.len())),
+                            "install with the provider's own instructions, then Re-scan",
+                            cx,
                         )),
                 )
                 .child(div().grid().grid_cols(3).gap_2().children(missing.iter().map(|d| {

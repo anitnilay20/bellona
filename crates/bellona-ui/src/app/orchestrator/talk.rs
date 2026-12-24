@@ -16,8 +16,8 @@ use orchestrator_ui::orchestrator_core::talk;
 
 use super::*;
 
-/// How long the agent may take to answer.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(180);
+/// The Captain or a Mate may start work, make Mates or ask the user before it replies.
+pub(super) const CAPTAIN_TIMEOUT: Duration = Duration::from_secs(600);
 /// Lines kept from the file.
 const KEEP: usize = 200;
 
@@ -202,23 +202,35 @@ pub(super) fn carry_talk(prev: &Snapshot, next: &mut Snapshot) {
     next.talk.sort_by_key(|l| l.at);
 }
 
-/// Bellona's MCP server for an answer, read only (`--scope read-only` on the bridge,
-/// so it lists and runs only the Command Center's read tools): Claude Code gets it
-/// through `--mcp-config` with just those tools allowed, Codex through `-c`. Other
-/// agents answer from the briefing's text. Nothing when the project's socket isn't up.
-fn read_only_tools(argv: &mut Vec<String>, exe: &Path, socket: &Path) {
-    use orchestrator_ui::orchestrator_core::agent::READ_ONLY_TOOLS;
+/// Who a one-shot agent is: one of Bellona's own agents, with its role's tools.
+pub(super) type ToolScope = orchestrator_ui::orchestrator_core::agent::Caller;
+
+/// Bellona's MCP server for a one-shot agent, scoped on the bridge to its role (`--scope
+/// captain --project …`), so it lists and runs only that role's tools:
+/// Claude Code gets it through `--mcp-config` with just those tools allowed, Codex
+/// through `-c`. Other agents work from the prompt's text. Nothing when the project's
+/// socket isn't up.
+fn bellona_tools(argv: &mut Vec<String>, exe: &Path, socket: &Path, caller: &ToolScope) {
     if !socket.exists() || argv.len() < 2 {
         return;
     }
-    let bridge = [
+    let mut bridge = vec![
         "--mcp-bridge".to_string(),
         socket.display().to_string(),
         "--as".into(),
-        "Orchestrator".into(),
-        "--scope".into(),
-        "read-only".into(),
     ];
+    bridge.extend([
+        caller.role.name().to_string(),
+        "--scope".into(),
+        caller.role.as_str().into(),
+    ]);
+    if let Some(p) = &caller.project {
+        bridge.extend(["--project".into(), p.clone()]);
+    }
+    if let Some(c) = &caller.coordinator {
+        bridge.extend(["--coordinator".into(), c.clone()]);
+    }
+    let tools: &[&str] = caller.role.tools();
     let program = Path::new(&argv[0])
         .file_name()
         .and_then(|n| n.to_str())
@@ -230,15 +242,12 @@ fn read_only_tools(argv: &mut Vec<String>, exe: &Path, socket: &Path) {
             let config = serde_json::json!({ "mcpServers": { "bellona": {
                 "type": "stdio", "command": exe, "args": bridge,
             }}});
-            let allowed: Vec<String> = READ_ONLY_TOOLS
-                .iter()
-                .map(|t| format!("mcp__bellona__{t}"))
-                .collect();
+            let allowed: Vec<String> = tools.iter().map(|t| format!("mcp__bellona__{t}")).collect();
+            // Both take several values; with `=` each takes just this one, so the
+            // prompt after them stays the prompt and isn't read as another tool.
             argv.extend([
-                "--mcp-config".into(),
-                config.to_string(),
-                "--allowedTools".into(),
-                allowed.join(","),
+                format!("--mcp-config={config}"),
+                format!("--allowedTools={}", allowed.join(",")),
             ]);
         }
         "codex" => {
@@ -259,6 +268,128 @@ fn read_only_tools(argv: &mut Vec<String>, exe: &Path, socket: &Path) {
     argv.push(prompt);
 }
 
+/// What runs one of Bellona's one-shot agents (the Captain, a Mate, an answer): the
+/// agent and its settings, in the project's folder. Kept, it builds the command later
+/// (when a Bot ends) without the runtime.
+#[derive(Clone)]
+pub(super) struct AgentSpec {
+    options: chat_ui::chat_core::AgentOptions,
+    root: PathBuf,
+}
+
+impl AgentSpec {
+    /// The command that runs it once on `prompt`, held to `mode`, with Bellona's tools
+    /// for `scope`.
+    pub(super) fn command(
+        &self,
+        prompt: &str,
+        mode: bellona_core::ApprovalMode,
+        scope: &ToolScope,
+    ) -> Option<Command> {
+        let options = &self.options;
+        let program = options
+            .program
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "claude".into());
+        let bin = onboarding_core::path::which(&program)
+            .map(|p| p.display().to_string())
+            .unwrap_or(program);
+        let mut argv = bellona_core::agent_command(&bin, prompt, mode).ok()?;
+        if let Ok(exe) = std::env::current_exe() {
+            bellona_tools(
+                &mut argv,
+                &exe,
+                &crate::app::mcp::socket_path(&self.root),
+                scope,
+            );
+        }
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..])
+            .current_dir(&self.root)
+            .env("PATH", onboarding_core::path::agent_path())
+            .stdin(Stdio::null());
+        for (k, v) in &options.env {
+            cmd.env(k, v);
+        }
+        Some(cmd)
+    }
+}
+
+/// Runs `command` (a one-shot agent) on a thread of its own, then says what it answered
+/// in place of `answer`'s placeholder, after `heading` when there is one. Saved under
+/// `root`.
+pub(super) fn run_turn(
+    command: Command,
+    timeout: Duration,
+    answer: TalkLine,
+    heading: Option<String>,
+    root: Option<PathBuf>,
+    events: UnboundedSender<Vec<Event>>,
+) {
+    run_turn_then(command, timeout, answer, heading, root, events, || {});
+}
+
+/// [`run_turn`], then `done` once the answer is in.
+pub(super) fn run_turn_then(
+    command: Command,
+    timeout: Duration,
+    mut answer: TalkLine,
+    heading: Option<String>,
+    root: Option<PathBuf>,
+    events: UnboundedSender<Vec<Event>>,
+    done: impl FnOnce() + Send + 'static,
+) {
+    std::thread::spawn(move || {
+        let out = onboarding_core::process::run(
+            command,
+            timeout,
+            &onboarding_core::process::Cancel::new(),
+            |_| {},
+        );
+        match out {
+            Ok(o)
+                if matches!(
+                    o.end,
+                    onboarding_core::process::RunEnd::Exited { code: Some(0) }
+                ) =>
+            {
+                let said = clean_answer(&o.stdout);
+                if !said.is_empty() {
+                    answer.text = said;
+                }
+            }
+            Ok(o) => {
+                let why = match o.end {
+                    onboarding_core::process::RunEnd::TimedOut => "took too long".to_string(),
+                    _ => o
+                        .stderr
+                        .lines()
+                        .rev()
+                        .find(|l| !l.trim().is_empty())
+                        .unwrap_or("stopped")
+                        .to_string(),
+                };
+                answer
+                    .text
+                    .push_str(&format!("\n\n(The agent couldn't add more: {why}.)"));
+            }
+            Err(e) => answer
+                .text
+                .push_str(&format!("\n\n(The agent couldn't start: {e}.)")),
+        }
+        if let Some(h) = heading {
+            answer.text = format!("{h}\n\n{}", answer.text);
+        }
+        answer.pending = false;
+        if let Some(root) = root {
+            save_lines(&root, std::slice::from_ref(&answer));
+        }
+        let _ = events.send(vec![Event::Said(Box::new(answer))]);
+        done();
+    });
+}
+
 impl CoreRuntime {
     /// Says `lines` in the conversation and saves them with `project`'s.
     pub(super) fn say(&self, project: Option<&str>, lines: Vec<TalkLine>) {
@@ -270,14 +401,24 @@ impl CoreRuntime {
         self.send(lines.into_iter().map(|l| Event::Said(Box::new(l))));
     }
 
-    /// The command that runs an agent once, read-only, on `prompt`: the agent
-    /// `coordinator`'s workers run, else `project`'s default agent.
-    pub(super) fn answer_command(
+    /// The command that runs an agent once on `prompt`, held to `mode`, with Bellona's
+    /// tools for `scope`: the agent `coordinator`'s workers run, else `project`'s default
+    /// agent.
+    pub(super) fn agent_once(
         &self,
         project: &str,
         coordinator: Option<&str>,
         prompt: &str,
+        mode: bellona_core::ApprovalMode,
+        scope: &ToolScope,
     ) -> Option<Command> {
+        self.agent_spec(project, coordinator)?
+            .command(prompt, mode, scope)
+    }
+
+    /// Which agent runs once for `coordinator` (its workers' agent), else for `project`
+    /// (its default agent), and where.
+    pub(super) fn agent_spec(&self, project: &str, coordinator: Option<&str>) -> Option<AgentSpec> {
         let planned = coordinator
             .and_then(|c| self.plan_worker(project, c).ok())
             .map(|plan| plan.options);
@@ -290,32 +431,10 @@ impl CoreRuntime {
                 .and_then(|a| a.run.as_ref().ok())
                 .cloned()
         };
-        let options = planned.or_else(default)?;
-        let options = &options;
-        let program = options
-            .program
-            .as_ref()
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| "claude".into());
-        let bin = onboarding_core::path::which(&program)
-            .map(|p| p.display().to_string())
-            .unwrap_or(program);
-        let mut argv =
-            bellona_core::agent_command(&bin, prompt, bellona_core::ApprovalMode::ReadOnlyPlan)
-                .ok()?;
-        // It can look things up in the Command Center, and change nothing there.
-        if let Ok(exe) = std::env::current_exe() {
-            read_only_tools(&mut argv, &exe, &crate::app::mcp::socket_path(&p.root));
-        }
-        let mut cmd = Command::new(&argv[0]);
-        cmd.args(&argv[1..])
-            .current_dir(&p.root)
-            .env("PATH", onboarding_core::path::agent_path())
-            .stdin(Stdio::null());
-        for (k, v) in &options.env {
-            cmd.env(k, v);
-        }
-        Some(cmd)
+        Some(AgentSpec {
+            options: planned.or_else(default)?,
+            root: p.root.clone(),
+        })
     }
 
     /// Answers a question: at once from the snapshot, then from the project's agent.
@@ -339,7 +458,7 @@ impl CoreRuntime {
             None => self.pick_project(&text),
         };
         let at = now();
-        let (first, fallback, briefing) = {
+        let (first, fallback) = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             let own = coordinator.and_then(|c| s.coordinator(c));
             // What to say at once: a note while an agent answers; with no agent, what
@@ -354,15 +473,32 @@ impl CoreRuntime {
                     talk::status_reply(&s, project.as_deref(), &text),
                 ),
             };
-            let briefing = match own {
-                Some(c) => talk::coordinator_briefing(&s, c, &text),
-                None => talk::briefing(&s, project.as_deref(), &text),
-            };
-            (first, fallback, briefing)
+            (first, fallback)
         };
-        let command = project
-            .as_deref()
-            .and_then(|p| self.answer_command(p, coordinator, &briefing));
+        // A message to the orchestrator goes to the Captain, which decides what it means
+        // and acts with its tools; one in a Mate's chat goes to that Mate.
+        let command = match (project.as_deref(), coordinator) {
+            (Some(p), None) => {
+                self.keep_picks(p, &request.picks);
+                let prompt = self.captain_prompt(Some(p), &text, &request.picks);
+                let captain = orchestrator_ui::orchestrator_core::agent::Caller::orchestrator(
+                    Some(p.to_string()),
+                );
+                self.agent_once(
+                    p,
+                    None,
+                    &prompt,
+                    bellona_core::ApprovalMode::AskOnWriteShell,
+                    &captain,
+                )
+            }
+            // A message in a Mate's chat goes to that Mate, which acts with its tools.
+            (Some(p), Some(c)) => self
+                .mate_spec(p, c)
+                .and_then(|spec| spec.command(&self.mate_prompt(c, &text))),
+            (None, _) => None,
+        };
+        let timeout = CAPTAIN_TIMEOUT;
         let (reply, quest) = if command.is_some() { first } else { fallback };
         // The newest worker on the quest it's about, for "Open its chat".
         let worker = quest.as_deref().and_then(|q| {
@@ -387,51 +523,20 @@ impl CoreRuntime {
         let root = project
             .as_deref()
             .and_then(|p| self.index().projects.get(p).map(|p| p.root.clone()));
-        let events = self.events.clone();
-        std::thread::spawn(move || {
-            let out = onboarding_core::process::run(
-                command,
-                ANSWER_TIMEOUT,
-                &onboarding_core::process::Cancel::new(),
-                |_| {},
-            );
-            match out {
-                Ok(o)
-                    if matches!(
-                        o.end,
-                        onboarding_core::process::RunEnd::Exited { code: Some(0) }
-                    ) =>
-                {
-                    let said = clean_answer(&o.stdout);
-                    if !said.is_empty() {
-                        answer.text = said;
-                    }
-                }
-                Ok(o) => {
-                    let why = match o.end {
-                        onboarding_core::process::RunEnd::TimedOut => "took too long".to_string(),
-                        _ => o
-                            .stderr
-                            .lines()
-                            .rev()
-                            .find(|l| !l.trim().is_empty())
-                            .unwrap_or("stopped")
-                            .to_string(),
-                    };
-                    answer
-                        .text
-                        .push_str(&format!("\n\n(The agent couldn't add more: {why}.)"));
-                }
-                Err(e) => answer
-                    .text
-                    .push_str(&format!("\n\n(The agent couldn't start: {e}.)")),
-            }
-            answer.pending = false;
-            if let Some(root) = root {
-                save_lines(&root, std::slice::from_ref(&answer));
-            }
-            let _ = events.send(vec![Event::Said(Box::new(answer))]);
-        });
+        // Roll-ups wait while the user's message to the Captain is answered.
+        let busy: Box<dyn FnOnce() + Send> = match (project.as_deref(), coordinator) {
+            (Some(p), None) => Box::new(self.captain_busy(p)),
+            _ => Box::new(|| {}),
+        };
+        run_turn_then(
+            command,
+            timeout,
+            answer,
+            None,
+            root,
+            self.events.clone(),
+            busy,
+        );
         Ok(())
     }
 }
@@ -439,28 +544,51 @@ impl CoreRuntime {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn answers_get_bellonas_read_only_tools() {
+    fn one_shot_agents_get_their_roles_tools() {
         let dir = std::env::temp_dir().join(format!("bellona-ro-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let socket = dir.join("mcp.sock");
         let exe = Path::new("/Applications/Bellona.app/bellona-ui");
+        // The Captain: its role's tools, and who it is, on the bridge.
+        let captain =
+            orchestrator_ui::orchestrator_core::agent::Caller::orchestrator(Some("acme".into()));
         let mut none = vec!["claude".to_string(), "-p".into(), "hi".into()];
-        read_only_tools(&mut none, exe, &socket);
+        bellona_tools(&mut none, exe, &socket, &captain);
         assert_eq!(none.len(), 3, "no socket, no tools");
         std::fs::write(&socket, "").unwrap();
-        let mut claude = vec!["/bin/claude".to_string(), "-p".into(), "hi".into()];
-        read_only_tools(&mut claude, exe, &socket);
-        assert_eq!(claude.last().map(String::as_str), Some("hi"));
-        assert!(claude.contains(&"--mcp-config".to_string()));
-        let allowed = &claude[claude.iter().position(|a| a == "--allowedTools").unwrap() + 1];
-        assert!(allowed.contains("mcp__bellona__list_needs") && !allowed.contains("create"));
-        assert!(claude.iter().any(|a| a.contains("read-only")));
         let mut codex = vec!["codex".to_string(), "exec".into(), "hi".into()];
-        read_only_tools(&mut codex, exe, &socket);
-        assert!(codex.iter().any(|a| a.starts_with("mcp_servers.bellona.args=[") && a.contains("\"read-only\"")));
+        bellona_tools(&mut codex, exe, &socket, &captain);
+        assert!(
+            codex
+                .iter()
+                .any(|a| a.starts_with("mcp_servers.bellona.args=[") && a.contains("\"captain\""))
+        );
         let mut agy = vec!["agy".to_string(), "-p".into(), "hi".into()];
-        read_only_tools(&mut agy, exe, &socket);
+        bellona_tools(&mut agy, exe, &socket, &captain);
         assert_eq!(agy.len(), 3);
+        let mut claude = vec!["/bin/claude".to_string(), "-p".into(), "hi".into()];
+        bellona_tools(&mut claude, exe, &socket, &captain);
+        assert_eq!(claude.last().map(String::as_str), Some("hi"));
+        let allowed = claude
+            .iter()
+            .find_map(|a| a.strip_prefix("--allowedTools="))
+            .unwrap();
+        assert!(allowed.contains("mcp__bellona__start_task"));
+        assert!(allowed.contains("mcp__bellona__create_mate"));
+        // One value each, so the prompt after them isn't taken as another tool.
+        assert!(
+            !claude
+                .iter()
+                .any(|a| a == "--allowedTools" || a == "--mcp-config")
+        );
+        let config = claude
+            .iter()
+            .find_map(|a| a.strip_prefix("--mcp-config="))
+            .unwrap();
+        assert!(
+            config.contains(r#""--scope","captain","--project","acme""#),
+            "{config}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -506,7 +634,7 @@ mod tests {
                 ..Default::default()
             }),
         };
-        let (s, ix) = load(&[project], &[agent], Vec::new(), 50);
+        let (s, ix) = load(&[project], &[agent], 50);
         let shared = Arc::new(RwLock::new(s));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let rt = CoreRuntime::new(shared.clone(), ix, tx, None);
@@ -556,7 +684,7 @@ mod tests {
             ..Default::default()
         };
         // No agent: the answer from what Bellona knows is the whole answer.
-        let (s, ix) = load(&[project], &[], Vec::new(), 50);
+        let (s, ix) = load(&[project], &[], 50);
         let shared = Arc::new(RwLock::new(s));
         let rt = CoreRuntime::new(
             shared.clone(),

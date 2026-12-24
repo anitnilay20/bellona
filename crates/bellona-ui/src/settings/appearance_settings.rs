@@ -1,3 +1,4 @@
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
@@ -35,16 +36,14 @@ impl Render for AppearanceSettingsPage {
                 v_flex()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Appearance & Theme"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Select a built-in theme preset for instant live switching across all islands, chat, IDE, terminal, and browser."),
+                        bellona_components::hint_label(
+                            "hint-appearance-theme",
+                            "Appearance & Theme",
+                            "Select a built-in theme preset for instant live switching across all islands, chat, IDE, terminal, and browser.",
+                            cx,
+                        )
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(
@@ -69,7 +68,7 @@ enum FontRole {
     Code,
 }
 
-/// The Fonts section: the bundled Fira fonts or the system's, for the
+/// The Fonts section: the bundled fonts (Inter and JetBrains Mono, or Fira) or the system's, for the
 /// interface and for code. A font typed into settings.json shows as a third choice.
 fn render_fonts(theme: &gpui_kit::component::Theme, cx: &App) -> impl IntoElement {
     let settings = &cx.global::<SettingsStore>().settings;
@@ -82,16 +81,14 @@ fn render_fonts(theme: &gpui_kit::component::Theme, cx: &App) -> impl IntoElemen
             v_flex()
                 .gap(px(4.0))
                 .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Fonts"),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Bellona ships with Fira Sans for the interface and Fira Code for code, paths and logs."),
+                    bellona_components::hint_label(
+                        "hint-fonts",
+                        "Fonts",
+                        "Bellona ships with Inter for the interface and JetBrains Mono for code, paths and logs, plus Fira Sans and Fira Code.",
+                        cx,
+                    )
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD),
                 ),
         )
         .child(font_row(
@@ -123,6 +120,10 @@ fn font_row(
             vec![
                 (None, fonts::UI_FONT.to_string()),
                 (
+                    Some(fonts::ALT_UI_FONT.to_string()),
+                    fonts::ALT_UI_FONT.to_string(),
+                ),
+                (
                     Some(fonts::SYSTEM_UI_FONT.to_string()),
                     "System".to_string(),
                 ),
@@ -133,6 +134,10 @@ fn font_row(
             "Code",
             vec![
                 (None, fonts::CODE_FONT.to_string()),
+                (
+                    Some(fonts::ALT_CODE_FONT.to_string()),
+                    fonts::ALT_CODE_FONT.to_string(),
+                ),
                 (
                     Some(fonts::SYSTEM_CODE_FONT.to_string()),
                     format!("System ({})", fonts::SYSTEM_CODE_FONT),
@@ -205,6 +210,7 @@ fn font_row(
                                 .font_family(face)
                                 .cursor_pointer()
                                 .hover(|chip| chip.bg(theme.secondary))
+                                .press()
                                 .on_click(move |_, _, cx| {
                                     let value = value.clone();
                                     cx.update_global::<SettingsStore, _>(|store, _| {
@@ -251,6 +257,7 @@ fn render_theme_card(
         .p(px(14.0))
         .cursor_pointer()
         .hover(|s| s.bg(theme.secondary))
+        .press()
         .on_click(move |_, _, cx| {
             apply_theme_by_name(name, cx);
             cx.update_global::<SettingsStore, _>(|store, _| {

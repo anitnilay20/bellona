@@ -1,6 +1,7 @@
 //! The verification result row: probing, ok, warn, fail. Every row that isn't ok ends
 //! with the fix as a button, never only text.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -96,18 +97,20 @@ impl RenderOnce for VerifyRow {
             .when_some(self.fix, |el, (label, f)| {
                 el.child(
                     Button::new(SharedString::from(format!("{id}-fix")))
-                        .xsmall()
-                        .outline()
+                        .sm()
                         .label(label)
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })
             .when_some(self.retest, |el, f| {
                 el.child(
                     Button::new(SharedString::from(format!("{id}-retest")))
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .label("Re-test")
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })

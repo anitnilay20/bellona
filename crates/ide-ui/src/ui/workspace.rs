@@ -1,6 +1,8 @@
 //! The IDE: a file tree and project search in the sidebar, editor tabs in the middle, a
 //! docked terminal below, and a status bar. A whole window, or a panel in a host's view.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,9 +11,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, Enter, Escape, IndentInline};
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    ActiveTheme as _, IconName, Selectable as _, Sizable as _, TitleBar, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, IconName, Selectable as _, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -797,24 +797,28 @@ impl IdeWorkspace {
             .child(div().flex_1())
             .child(
                 Button::new("title-quick-open")
+                    .sm()
+                    .quiet()
                     .ghost()
-                    .small()
                     .icon(Lucide::Search)
                     .label(if cfg!(target_os = "macos") {
                         "Go to file  ⌘P"
                     } else {
                         "Go to file  Ctrl+P"
                     })
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_quick_open(&QuickOpen, window, cx)
                     })),
             )
             .child(
                 Button::new("title-settings")
+                    .icon_sm()
+                    .dim()
                     .ghost()
-                    .small()
                     .icon(Lucide::Settings)
                     .tooltip("Settings")
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx))),
             )
     }
@@ -828,11 +832,13 @@ impl IdeWorkspace {
                    cx: &mut Context<Self>| {
             let selected = self.sidebar == view;
             Button::new(id)
-                .small()
+                .icon_sm()
+                .dim()
                 .ghost()
                 .selected(selected)
                 .icon(icon)
                 .tooltip(label)
+                .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.sidebar = view;
                     if view == SidebarView::Search {
@@ -939,10 +945,12 @@ impl IdeWorkspace {
                                 div().size(px(8.)).rounded_full().bg(fg).into_any_element()
                             } else {
                                 Button::new(("close-ide-tab", ix))
+                                    .icon_sm()
+                                    .dim()
                                     .ghost()
-                                    .xsmall()
                                     .icon(IconName::Close)
                                     .tooltip("Close")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         cx.stop_propagation();
                                         this.close_tab_at(ix, window, cx);
@@ -954,6 +962,7 @@ impl IdeWorkspace {
                         MouseButton::Middle,
                         cx.listener(move |this, _, window, cx| this.close_tab_at(ix, window, cx)),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, window, cx| this.activate(ix, window, cx)))
             }))
     }
@@ -1073,6 +1082,7 @@ impl IdeWorkspace {
                 .child(div().size_3p5().child(Lucide::Bot))
                 .child(text)
                 .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                .press()
                 .on_click(cx.listener(|this, _, window, cx| {
                     // Back to asking, after "Allow all edits".
                     if this.approvals.read(cx).is_trusted() {
@@ -1192,6 +1202,7 @@ impl IdeWorkspace {
                     .when(attention, |el| {
                         el.child(div().text_color(theme.foreground).child("· Set up"))
                     })
+                    .press()
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(window, cx)))
             }))
             .children(self.render_agent_status(cx))

@@ -42,6 +42,8 @@ pub enum PostStatus {
     Conflict,
     NeedsYou,
     Paused,
+    /// An agent posted that the task is stuck.
+    Blocked,
     /// A coordinator's or the orchestrator's message: nothing to watch.
     Said,
 }
@@ -57,6 +59,7 @@ impl PostStatus {
             Self::Conflict => "conflict",
             Self::NeedsYou => "needs you",
             Self::Paused => "paused",
+            Self::Blocked => "blocked",
             Self::Said => "said",
         }
     }
@@ -168,7 +171,10 @@ impl StatusFilter {
 
     pub fn keeps(self, status: PostStatus) -> bool {
         match self {
-            Self::NeedsYou => matches!(status, PostStatus::NeedsYou | PostStatus::Conflict),
+            Self::NeedsYou => matches!(
+                status,
+                PostStatus::NeedsYou | PostStatus::Conflict | PostStatus::Blocked
+            ),
             Self::Running => matches!(
                 status,
                 PostStatus::Running | PostStatus::Idle | PostStatus::Paused | PostStatus::Said
@@ -579,7 +585,7 @@ fn worker_summary(
                 "You paused it.".into()
             },
         ),
-        PostStatus::Said => ("Said.", action.unwrap_or_default()),
+        PostStatus::Said | PostStatus::Blocked => ("Said.", action.unwrap_or_default()),
     }
 }
 
@@ -822,6 +828,84 @@ pub fn chat_posts(s: &Snapshot) -> Vec<Post> {
     out
 }
 
+/// The agents' own posts (see [`crate::record`]): one card per task, its latest version
+/// up front and every version in its thread, oldest first.
+pub fn feed_posts(s: &Snapshot) -> Vec<Post> {
+    use crate::record::{FeedPost, FeedStatus};
+    let author = |p: &FeedPost| {
+        p.author
+            .coordinator
+            .clone()
+            .unwrap_or_else(|| p.author.role.name().to_string())
+    };
+    crate::record::threads(&s.feed)
+        .into_iter()
+        .filter_map(|thread| {
+            let (first, last) = (*thread.first()?, *thread.last()?);
+            let coordinator = last.author.coordinator.clone();
+            let own = coordinator
+                .as_deref()
+                .and_then(|id| s.coordinators.iter().find(|c| c.id == id));
+            let (status, verb) = match last.status {
+                FeedStatus::Planning => (PostStatus::Running, "Planning."),
+                FeedStatus::Building => (PostStatus::Running, "Building."),
+                FeedStatus::Review => (PostStatus::Running, "In review."),
+                FeedStatus::PrOpen => (PostStatus::Running, "PR open."),
+                FeedStatus::Ci => (PostStatus::Running, "In CI."),
+                FeedStatus::Done => (PostStatus::Done, "Done."),
+                FeedStatus::Closed => (PostStatus::Done, "Closed."),
+                FeedStatus::Blocked => (PostStatus::Blocked, "Blocked."),
+                FeedStatus::NeedsYou => (PostStatus::NeedsYou, "Needs you."),
+            };
+            let n = thread.len();
+            Some(Post {
+                id: crate::record::post_id(&last.project, &first.id),
+                source: if coordinator.is_some() {
+                    Source::Coordinator
+                } else {
+                    Source::Orchestrator
+                },
+                status,
+                project: if last.project.is_empty() {
+                    own.map(|c| c.project.clone()).unwrap_or_default()
+                } else {
+                    last.project.clone()
+                },
+                coordinator: coordinator.clone(),
+                worker: None,
+                quest: s
+                    .quests
+                    .iter()
+                    .find(|q| crate::record::is_about(&last.task, &q.id))
+                    .map(|q| q.id.clone()),
+                agent: own.map(|c| c.agent.clone()),
+                started_at: first.at,
+                last_at: last.at,
+                verb: verb.into(),
+                sentence: depath(last.text.trim()),
+                place: if n == 1 {
+                    "feed · 1 update".into()
+                } else {
+                    format!("feed · {n} updates")
+                },
+                lines: Vec::new(),
+                messages: thread
+                    .iter()
+                    .map(|p| PostMessage {
+                        author: author(p),
+                        from_user: false,
+                        at: p.at,
+                        text: format!("[{}] {}", p.status.as_str(), p.text.trim()),
+                    })
+                    .collect(),
+                need: None,
+                options: Vec::new(),
+                recommended: 0,
+            })
+        })
+        .collect()
+}
+
 /// Every post, newest first: today's, and yesterday's that still matter (running, failed
 /// or waiting on the user). `lines` holds each worker's lines, oldest first, by
 /// (coordinator, worker).
@@ -831,6 +915,7 @@ pub fn posts(
     now: UnixSecs,
 ) -> Vec<Post> {
     let mut out = chat_posts(s);
+    out.extend(feed_posts(s));
     // An escalation about a worker dates from its worker's last update (the Inbox item's
     // own time is when Bellona last loaded it).
     for p in out.iter_mut().filter(|p| p.id.starts_with("n:")) {
@@ -865,6 +950,7 @@ pub fn posts(
                         | PostStatus::Failed
                         | PostStatus::NeedsYou
                         | PostStatus::Conflict
+                        | PostStatus::Blocked
                 ))
     });
     // One post per id (a talk line can't be two posts, but be safe).
@@ -875,184 +961,4 @@ pub fn posts(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::fixtures;
-
-    fn line(at: UnixSecs, kind: WorkerLineKind, text: &str) -> WorkerLine {
-        WorkerLine {
-            at,
-            kind,
-            text: text.into(),
-        }
-    }
-
-    fn talk(id: &str, at: UnixSecs, from: TalkFrom, text: &str) -> crate::model::TalkLine {
-        crate::model::TalkLine {
-            id: id.into(),
-            at,
-            from,
-            text: text.into(),
-            project: None,
-            quest: None,
-            worker: None,
-            pending: false,
-            asked: None,
-            coordinator: None,
-            tasks: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn paths_are_cut_to_their_last_two_parts() {
-        assert_eq!(
-            depath("Added a line to /private/tmp/claude/s8/acme-shop/README.md, done."),
-            "Added a line to acme-shop/README.md, done."
-        );
-        assert_eq!(depath("see (~/code/app/src/main.rs)"), "see (src/main.rs)");
-        assert_eq!(depath("a/b and /usr is fine"), "a/b and /usr is fine");
-        assert!(!sentence("Working in /private/tmp/x/y/z/wt").contains("/private"));
-    }
-
-    #[test]
-    fn a_gap_or_an_ending_starts_a_new_burst() {
-        let lines = vec![
-            line(100, WorkerLineKind::Started, "Worker started"),
-            line(160, WorkerLineKind::Output, "Reading the routes"),
-            line(
-                160 + BURST_GAP + 1,
-                WorkerLineKind::Output,
-                "Edited api/routes.rs",
-            ),
-            line(600, WorkerLineKind::Failed, "Error: tests failed"),
-            line(950, WorkerLineKind::Started, "Continuing with your message"),
-            line(990, WorkerLineKind::Output, "Fixed it"),
-        ];
-        assert_eq!(bursts(&lines), [0..2, 2..4, 4..6]);
-        // The user's message joins the run it starts.
-        let lines = vec![
-            line(100, WorkerLineKind::Failed, "Error: not logged in"),
-            line(200, WorkerLineKind::User, "Try again"),
-            line(201, WorkerLineKind::Started, "Continuing with your message"),
-            line(220, WorkerLineKind::Finished, "Done"),
-        ];
-        assert_eq!(bursts(&lines), [0..1, 1..4]);
-    }
-
-    #[test]
-    fn worker_bursts_lead_with_what_happened() {
-        let mut s = fixtures::snapshot(fixtures::Scenario::Normal);
-        s.needs.clear();
-        let (c, mut w) = s
-            .workers()
-            .next()
-            .map(|(c, w)| (c.clone(), w.clone()))
-            .unwrap();
-        w.status = WorkerStatus::Running;
-        let lines = vec![
-            line(100, WorkerLineKind::Started, "Worker started"),
-            line(110, WorkerLineKind::Output, "Running on sso-dev over SSH."),
-            line(
-                120,
-                WorkerLineKind::Output,
-                "Error: Not logged in. Run `codex login` or set CODEX_API_KEY.",
-            ),
-            line(
-                130,
-                WorkerLineKind::Failed,
-                "Codex stopped (exit code 1).\n\nwarning: untrusted\nError: Not logged in. Run `codex login`.",
-            ),
-            line(
-                2000,
-                WorkerLineKind::Started,
-                "Continuing with your message",
-            ),
-            line(
-                2010,
-                WorkerLineKind::Output,
-                "Edited /home/me/acme/api/routes.rs to add /health",
-            ),
-            line(2020, WorkerLineKind::ChecksPassed, "cargo test: 12 passed"),
-        ];
-        let posts = worker_posts(&s, &c, &w, &lines);
-        assert_eq!(posts.len(), 2);
-        let failed = &posts[0];
-        assert_eq!(failed.status, PostStatus::Failed);
-        assert_eq!(failed.verb, "Failed.");
-        assert!(
-            failed.sentence.starts_with("Error: Not logged in"),
-            "{}",
-            failed.sentence
-        );
-        assert_eq!(failed.place, "sso-dev");
-        let newest = &posts[1];
-        assert!(
-            newest
-                .sentence
-                .starts_with("Edited api/routes.rs to add /health; checks passing"),
-            "{}",
-            newest.sentence
-        );
-        assert_eq!(newest.lines[0].kind, WorkerLineKind::ChecksPassed);
-        assert!(newest.log().contains("/home/me/acme/api/routes.rs"));
-    }
-
-    #[test]
-    fn a_worker_that_never_got_going_could_not_start() {
-        let s = fixtures::snapshot(fixtures::Scenario::Normal);
-        let (c, w) = s
-            .workers()
-            .next()
-            .map(|(c, w)| (c.clone(), w.clone()))
-            .unwrap();
-        let lines = vec![
-            line(100, WorkerLineKind::Started, "Worker started"),
-            line(
-                101,
-                WorkerLineKind::Output,
-                "Copying the worktree to devbox over SSH…",
-            ),
-            line(
-                102,
-                WorkerLineKind::Failed,
-                "devbox has no clone of this project.",
-            ),
-        ];
-        let p = &worker_posts(&s, &c, &w, &lines)[0];
-        assert_eq!(p.verb, "Could not start.");
-    }
-
-    #[test]
-    fn filters_narrow_and_counts_stay_put() {
-        let mut s = fixtures::snapshot(fixtures::Scenario::Normal);
-        s.talk.clear();
-        s.talk
-            .push(talk("u1", 1, TalkFrom::User, "how is billing going?"));
-        s.talk.push(talk(
-            "o1",
-            2,
-            TalkFrom::Orchestrator,
-            "Billing is halfway. The refunds worker is on tests.",
-        ));
-        let posts = chat_posts(&s);
-        let reply = posts.iter().find(|p| p.id == "t:o1").unwrap();
-        assert_eq!(reply.source, Source::Orchestrator);
-        assert_eq!(reply.verb, "Replied to you.");
-        assert_eq!(reply.sentence, "Billing is halfway.");
-        assert_eq!(reply.messages.len(), 2);
-        assert!(reply.messages[0].from_user);
-        let (status, source) = counts(&posts);
-        assert_eq!(source.get(&Source::Orchestrator), Some(&1));
-        let only = PostFilter {
-            source: Some(Source::Orchestrator),
-            ..Default::default()
-        };
-        assert_eq!(posts.iter().filter(|p| only.keeps(p, |_| None)).count(), 1);
-        let search = PostFilter {
-            search: "REFUNDS".into(),
-            ..Default::default()
-        };
-        assert!(search.keeps(reply, |_| None));
-        assert_eq!(counts(&posts).0, status);
-    }
-}
+mod tests;

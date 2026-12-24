@@ -2,6 +2,8 @@
 //! or redrawn by an agent. Then Review & launch: a summary, the optional extras, and the
 //! only moment anything is written to the repo.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -258,6 +260,69 @@ impl SetupView {
         cx.notify();
     }
 
+    /// A ready-made set of names for the three levels, one click each. Captain · Mate ·
+    /// Bot comes first: the names Bellona uses for them itself.
+    fn name_sets(&self, d: &onboarding_core::ProjectDraft, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let current: Vec<&str> = UnitTier::ALL
+            .iter()
+            .map(|t| {
+                d.units
+                    .iter()
+                    .find(|u| u.tier == *t)
+                    .map_or("", |u| u.name.as_str())
+            })
+            .collect();
+        let chips = orchestrator_core::agent::NAME_SETS
+            .iter()
+            .enumerate()
+            .map(|(i, set)| {
+                let names = set.names;
+                let picked = current == names;
+                Button::new(("name-set", i))
+                    .sm()
+                    .when(picked, |b| b.strong())
+                    .label(names.join(" · "))
+                    .tooltip(set.theme)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.use_names(names, window, cx);
+                    }))
+            });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .child("Names")
+            .children(chips)
+            .child(note("· or type your own below", &theme))
+            .into_any_element()
+    }
+
+    /// Names the three levels from a set, in the draft and in their fields.
+    fn use_names(&mut self, names: [&'static str; 3], window: &mut Window, cx: &mut Context<Self>) {
+        let name_of = |tier: UnitTier| {
+            let i = UnitTier::ALL.iter().position(|t| *t == tier).unwrap_or(0);
+            names[i]
+        };
+        self.edit_draft(cx, |d| {
+            for u in d.units.iter_mut() {
+                u.name = name_of(u.tier).to_string();
+            }
+        });
+        let tiers: Vec<UnitTier> = self
+            .draft
+            .as_ref()
+            .map(|d| d.units.iter().map(|u| u.tier).collect())
+            .unwrap_or_default();
+        for (input, tier) in self.unit_inputs.clone().into_iter().zip(tiers) {
+            input.update(cx, |st, cx| st.set_value(name_of(tier), window, cx));
+        }
+        cx.notify();
+    }
+
     fn piece_for(&self, tier: UnitTier, fallback: u32) -> BoardPiece {
         let Some(u) = self
             .draft
@@ -287,6 +352,7 @@ impl SetupView {
         let Some(d) = self.draft.clone() else {
             return div().into_any_element();
         };
+        let names_row = self.name_sets(&d, cx);
         let agents = self.restyle_agents();
         let agent_name = self
             .restyle_agent
@@ -297,9 +363,9 @@ impl SetupView {
         let view = cx.entity().downgrade();
         let picker = match agent_name.clone() {
             Some(name) => Button::new("restyle-agent")
-                .xsmall()
-                .outline()
+                .sm()
                 .label(format!("{name} ▾"))
+                .cursor_pointer()
                 .dropdown_menu(move |mut menu, _, _| {
                     for (id, n) in &agents {
                         let id = id.clone();
@@ -317,128 +383,134 @@ impl SetupView {
                 .into_any_element(),
             None => note("no allowed agent can restyle", &theme).into_any_element(),
         };
-        let cards = d.units.iter().enumerate().map(|(i, u)| {
-            let tier = u.tier;
-            let (file, uploaded, restyled, use_original) = match &u.icon {
-                UnitIcon::Default => ("default piece".to_string(), false, false, false),
-                UnitIcon::Uploaded { path } => (tilde(path), true, false, false),
-                UnitIcon::Restyled {
-                    restyled,
-                    use_original,
-                    ..
-                } => (tilde(restyled), true, true, *use_original),
-            };
-            let activity = self.restyle.get(&tier).cloned();
-            let probing = activity.is_some();
-            let input = self.unit_inputs.get(i).cloned();
-            let piece = self.piece_for(
-                tier,
-                if tier == UnitTier::Coordinator {
-                    identity::domain_color(0)
-                } else {
-                    identity::color(0)
-                },
-            );
-            div()
-                .p_3()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .rounded(px(R_CARD))
-                .bg(theme.muted)
-                .border_1()
-                .border_color(if restyled && !use_original {
-                    theme.foreground
-                } else {
-                    theme.border
-                })
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .size(px(56.))
-                                .flex_none()
-                                .rounded(px(12.))
-                                .bg(theme.background)
-                                .border_1()
-                                .when(!uploaded, |el| el.border_dashed())
-                                .border_color(theme.border)
-                                .p_1()
-                                .child(piece_image(
-                                    match tier {
-                                        UnitTier::Orchestrator => Piece::Orchestrator,
-                                        UnitTier::Coordinator => Piece::Coordinator,
-                                        UnitTier::Worker => Piece::Worker,
-                                    },
-                                    &piece,
-                                )),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(note(role(tier), &theme))
-                                .when_some(input, |el, input| el.child(Input::new(&input).small()))
-                                .child(
-                                    mono(file, &theme)
-                                        .text_color(theme.muted_foreground)
-                                        .truncate(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    Button::new(SharedString::from(format!("unit-upload-{i}")))
-                                        .xsmall()
-                                        .outline()
-                                        .label(if uploaded {
-                                            "Replace .svg"
-                                        } else {
-                                            "Upload .svg"
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.upload_icon(tier, window, cx)
-                                        })),
-                                )
-                                .when(
-                                    uploaded && !probing && !restyled && agent_name.is_some(),
-                                    |el| {
+        let cards =
+            d.units.iter().enumerate().map(|(i, u)| {
+                let tier = u.tier;
+                let (file, uploaded, restyled, use_original) = match &u.icon {
+                    UnitIcon::Default => ("default piece".to_string(), false, false, false),
+                    UnitIcon::Uploaded { path } => (tilde(path), true, false, false),
+                    UnitIcon::Restyled {
+                        restyled,
+                        use_original,
+                        ..
+                    } => (tilde(restyled), true, true, *use_original),
+                };
+                let activity = self.restyle.get(&tier).cloned();
+                let probing = activity.is_some();
+                let input = self.unit_inputs.get(i).cloned();
+                let piece = self.piece_for(
+                    tier,
+                    if tier == UnitTier::Coordinator {
+                        identity::domain_color(0)
+                    } else {
+                        identity::color(0)
+                    },
+                );
+                div()
+                    .p_3()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .rounded(px(R_CARD))
+                    .bg(theme.muted)
+                    .border_1()
+                    .border_color(if restyled && !use_original {
+                        theme.foreground
+                    } else {
+                        theme.border
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(56.))
+                                    .flex_none()
+                                    .rounded(px(12.))
+                                    .bg(theme.background)
+                                    .border_1()
+                                    .when(!uploaded, |el| el.border_dashed())
+                                    .border_color(theme.border)
+                                    .p_1()
+                                    .child(piece_image(
+                                        match tier {
+                                            UnitTier::Orchestrator => Piece::Orchestrator,
+                                            UnitTier::Coordinator => Piece::Coordinator,
+                                            UnitTier::Worker => Piece::Worker,
+                                        },
+                                        &piece,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(note(role(tier), &theme))
+                                    .when_some(input, |el, input| {
+                                        el.child(Input::new(&input).field_sm().small())
+                                    })
+                                    .child(
+                                        mono(file, &theme)
+                                            .text_color(theme.muted_foreground)
+                                            .truncate(),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(SharedString::from(format!("unit-upload-{i}")))
+                                            .sm()
+                                            .label(if uploaded {
+                                                "Replace .svg"
+                                            } else {
+                                                "Upload .svg"
+                                            })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.upload_icon(tier, window, cx)
+                                            })),
+                                    )
+                                    .when(
+                                        uploaded && !probing && !restyled && agent_name.is_some(),
+                                        |el| {
+                                            el.child(
+                                                Button::new(SharedString::from(format!(
+                                                    "unit-restyle-{i}"
+                                                )))
+                                                .sm()
+                                                .quiet()
+                                                .ghost()
+                                                .label("Restyle")
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.restyle(tier, cx)
+                                                })),
+                                            )
+                                        },
+                                    )
+                                    .when(restyled, |el| {
                                         el.child(
                                             Button::new(SharedString::from(format!(
-                                                "unit-restyle-{i}"
+                                                "unit-original-{i}"
                                             )))
-                                            .xsmall()
+                                            .sm()
+                                            .quiet()
                                             .ghost()
-                                            .label("Restyle")
+                                            .label(if use_original {
+                                                "Use restyled"
+                                            } else {
+                                                "Use original"
+                                            })
+                                            .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.restyle(tier, cx)
-                                            })),
-                                        )
-                                    },
-                                )
-                                .when(restyled, |el| {
-                                    el.child(
-                                        Button::new(SharedString::from(format!(
-                                            "unit-original-{i}"
-                                        )))
-                                        .xsmall()
-                                        .ghost()
-                                        .label(if use_original {
-                                            "Use restyled"
-                                        } else {
-                                            "Use original"
-                                        })
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
                                                 this.edit_draft(cx, |d| {
                                                     if let Some(UnitIcon::Restyled {
                                                         use_original,
@@ -452,51 +524,50 @@ impl SetupView {
                                                         *use_original = !*use_original;
                                                     }
                                                 })
-                                            }),
-                                        ),
-                                    )
-                                }),
-                        ),
-                )
-                .when(restyled && !use_original, |el| {
-                    el.child(div().text_xs().text_color(ok(&theme)).child("Restyled ✓"))
-                })
-                .when_some(activity, |el, a| {
-                    let view = cx.entity().downgrade();
-                    el.child(
-                        ActivityPanel::new(SharedString::from(format!("restyle-{i}")), a)
-                            .on_cancel(move |_, cx| {
-                                let _ = view.update(cx, |this, cx| {
-                                    if let Some(c) = this.restyle_cancel.get(&tier) {
-                                        c.cancel();
-                                    }
-                                    cx.notify();
-                                });
-                            }),
-                    )
-                })
-                .when_some(self.restyle_errors.get(&tier).cloned(), |el, e| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().text_xs().text_color(bad(&theme)).child(e))
-                            .child(
-                                Button::new(SharedString::from(format!("unit-retry-{i}")))
-                                    .xsmall()
-                                    .outline()
-                                    .label("Try again")
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.restyle(tier, cx)),
-                                    ),
+                                            })),
+                                        )
+                                    }),
                             ),
                     )
-                })
-                .when_some(self.unit_errors.get(&tier).cloned(), |el, e| {
-                    el.child(div().text_xs().text_color(bad(&theme)).child(e))
-                })
-        });
+                    .when(restyled && !use_original, |el| {
+                        el.child(div().text_xs().text_color(ok(&theme)).child("Restyled ✓"))
+                    })
+                    .when_some(activity, |el, a| {
+                        let view = cx.entity().downgrade();
+                        el.child(
+                            ActivityPanel::new(SharedString::from(format!("restyle-{i}")), a)
+                                .on_cancel(move |_, cx| {
+                                    let _ = view.update(cx, |this, cx| {
+                                        if let Some(c) = this.restyle_cancel.get(&tier) {
+                                            c.cancel();
+                                        }
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .when_some(self.restyle_errors.get(&tier).cloned(), |el, e| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().text_xs().text_color(bad(&theme)).child(e))
+                                .child(
+                                    Button::new(SharedString::from(format!("unit-retry-{i}")))
+                                        .sm()
+                                        .label("Try again")
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.restyle(tier, cx)
+                                        })),
+                                ),
+                        )
+                    })
+                    .when_some(self.unit_errors.get(&tier).cloned(), |el, e| {
+                        el.child(div().text_xs().text_color(bad(&theme)).child(e))
+                    })
+            });
         let restyled_n = d
             .units
             .iter()
@@ -538,6 +609,7 @@ impl SetupView {
                 "Name the three levels and give each a piece for the board. Drop an SVG, or let an agent redraw yours as a flat 2.5D piece in Bellona's style. Optional; skip to keep the defaults.",
                 &theme,
             ))
+            .child(names_row)
             .child(
                 div()
                     .flex()
@@ -550,10 +622,9 @@ impl SetupView {
                     .child(div().flex_1())
                     .when(!uploaded_tiers.is_empty() && agent_name.is_some(), |el| {
                         el.child(
-                            Button::new("restyle-all")
-                                .xsmall()
-                                .outline()
+                            Button::new("restyle-all").sm()
                                 .label("Restyle all")
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     for t in &uploaded_tiers {
                                         this.restyle(*t, cx);
@@ -652,9 +723,11 @@ impl SetupView {
                     )
                     .child(
                         Button::new(SharedString::from(format!("edit-{}", step.index())))
-                            .xsmall()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label("Edit")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.show(Screen::Project(step), window, cx)
                             })),
@@ -780,6 +853,7 @@ impl SetupView {
                     .child(
                         Checkbox::new(SharedString::from(format!("import-{i}")))
                             .checked(on)
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, v: &bool, _, cx| {
                                 let v = *v;
                                 this.edit_draft(cx, |d| {
@@ -859,8 +933,12 @@ impl SetupView {
                     .flex()
                     .gap_1()
                     .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Optional extras"))
-                    .child(div().text_color(theme.muted_foreground).child("· step 3, folded in here; each one can be done later from Settings")),
+                    .child(bellona_components::hint_label(
+                        "units-extras-hint",
+                        div().font_weight(FontWeight::SEMIBOLD).child("Optional extras"),
+                        "step 3, folded in here; each one can be done later from Settings",
+                        cx,
+                    )),
             )
             .child(
                 div()
@@ -926,6 +1004,7 @@ impl SetupView {
                     .child(
                         Switch::new("review-compression")
                             .checked(d.compression)
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, on: &bool, _, cx| {
                                 let on = *on;
                                 this.edit_draft(cx, |d| d.compression = on)
@@ -1018,5 +1097,16 @@ fn scratch_or_root(scratch: &Path, root: &Path) -> PathBuf {
         scratch.to_path_buf()
     } else {
         root.to_path_buf()
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use onboarding_core::UnitTier;
+
+    #[test]
+    fn new_projects_start_with_bellonas_own_names() {
+        let defaults = UnitTier::ALL.map(|t| t.default_name());
+        assert_eq!(defaults, orchestrator_core::agent::NAME_SETS[0].names);
     }
 }

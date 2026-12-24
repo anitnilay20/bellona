@@ -6,11 +6,12 @@
 //! The host says which agents and models there are ([`set_agent_choices`]); environments
 //! come from the snapshot.
 
+use bellona_components::DesignButton as _;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, Sizable as _,
+    ActiveTheme as _, Icon,
     button::{Button, ButtonVariants as _},
     h_flex,
     list::ListItem,
@@ -131,6 +132,52 @@ impl Choice {
 /// What a picker does with the row the user picked.
 type OnPick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
+/// What the Attach menu offers. A link source starts the message with a short label to
+/// paste the link after (the orchestrator reads the kind from the link itself); the
+/// others pick files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AttachSource {
+    /// Starts the message with this label.
+    Link(&'static str, &'static str),
+    /// Picks files, folders or images.
+    Files(&'static str, &'static str),
+}
+
+/// The Attach menu's items, in order (handoff §3: one menu replaces the source chips).
+const ATTACH_SOURCES: [AttachSource; 9] = [
+    AttachSource::Link("GitHub issue / PR", "GitHub issue or PR: "),
+    AttachSource::Link("Linear", "Linear issue: "),
+    AttachSource::Link("Jira", "Jira ticket: "),
+    AttachSource::Link("Slack thread", "Slack thread: "),
+    AttachSource::Link("Sentry error", "Sentry error: "),
+    AttachSource::Link("Email", "From an email: "),
+    AttachSource::Files("Screenshot", "Pick a screenshot, or paste one into the box"),
+    AttachSource::Files("Voice note", "Pick a recording to send with the task"),
+    AttachSource::Files("File", "Files, folders or images"),
+];
+
+impl AttachSource {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Link(label, _) | Self::Files(label, _) => label,
+        }
+    }
+
+    fn description(self) -> String {
+        match self {
+            Self::Link(..) => "Paste its link after the label".to_string(),
+            Self::Files(_, detail) => detail.to_string(),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::Link(..) => IconName::ExternalLink,
+            Self::Files(..) => IconName::Folder,
+        }
+    }
+}
+
 fn picker(
     id: &'static str,
     trigger: Button,
@@ -144,79 +191,85 @@ fn picker(
         .p(px(6.0))
         .anchor(Anchor::BottomLeft)
         .trigger(trigger)
-        .content(move |_, _, cx| {
-            let t = cx.theme().clone();
-            let popover = cx.entity().clone();
-            v_flex()
-                .min_w(px(width))
-                .max_h(px(340.0))
-                .overflow_y_scrollbar()
-                .gap(px(2.0))
-                .children(choices.iter().enumerate().map(|(ix, c)| {
-                    let checked = selected == Some(ix);
-                    let popover = popover.clone();
-                    let pick = pick.clone();
-                    ListItem::new((id, ix))
-                        .w_full()
-                        .px(px(8.0))
-                        .py(px(6.0))
-                        .rounded(px(8.0))
-                        .selected(checked)
-                        .cursor_pointer()
-                        .on_click(move |_, window, cx| {
-                            popover.update(cx, |p, cx| p.dismiss(window, cx));
-                            pick(ix, window, cx);
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .justify_between()
-                                .items_center()
-                                .gap(px(10.0))
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .when_some(c.icon, |row, icon| {
-                                            row.child(Icon::new(icon).size(px(13.0)).text_color(
-                                                if checked {
-                                                    t.foreground
-                                                } else {
-                                                    t.muted_foreground
-                                                },
-                                            ))
-                                        })
-                                        .child(
-                                            v_flex()
-                                                .gap(px(1.0))
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(t.foreground)
-                                                        .child(c.label.clone()),
+        .content(bellona_components::motion::menu_content(
+            "menu-in",
+            true,
+            move |_, _, cx| {
+                let t = cx.theme().clone();
+                let popover = cx.entity().clone();
+                v_flex()
+                    .min_w(px(width))
+                    .max_h(px(340.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0))
+                    .children(choices.iter().enumerate().map(|(ix, c)| {
+                        let checked = selected == Some(ix);
+                        let popover = popover.clone();
+                        let pick = pick.clone();
+                        ListItem::new((id, ix))
+                            .w_full()
+                            .px(px(10.0))
+                            .py(px(8.0))
+                            .rounded(px(10.0))
+                            .selected(checked)
+                            .cursor_pointer()
+                            .on_click(move |_, window, cx| {
+                                popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                pick(ix, window, cx);
+                            })
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .when_some(c.icon, |row, icon| {
+                                                row.child(
+                                                    Icon::new(icon).size(px(13.0)).text_color(
+                                                        if checked {
+                                                            t.foreground
+                                                        } else {
+                                                            t.muted_foreground
+                                                        },
+                                                    ),
                                                 )
-                                                .when_some(c.description.clone(), |col, d| {
-                                                    col.child(
+                                            })
+                                            .child(
+                                                v_flex()
+                                                    .gap(px(1.0))
+                                                    .child(
                                                         div()
-                                                            .text_xs()
-                                                            .text_color(t.muted_foreground)
-                                                            .child(d),
+                                                            .text_size(px(13.))
+                                                            .font_weight(FontWeight::MEDIUM)
+                                                            .text_color(t.foreground)
+                                                            .child(c.label.clone()),
                                                     )
-                                                }),
-                                        ),
-                                )
-                                .when(checked, |row| {
-                                    row.child(
-                                        Icon::new(IconName::Check)
-                                            .size_3()
-                                            .text_color(t.foreground),
+                                                    .when_some(c.description.clone(), |col, d| {
+                                                        col.child(
+                                                            div()
+                                                                .text_size(px(12.))
+                                                                .text_color(t.muted_foreground)
+                                                                .child(d),
+                                                        )
+                                                    }),
+                                            ),
                                     )
-                                }),
-                        )
-                }))
-                .into_any_element()
-        })
+                                    .when(checked, |row| {
+                                        row.child(
+                                            Icon::new(IconName::Check)
+                                                .size_3()
+                                                .text_color(t.foreground),
+                                        )
+                                    }),
+                            )
+                    }))
+                    .into_any_element()
+            },
+        ))
 }
 
 /// One row of the agent picker: a name, an optional second line, checked or not.
@@ -231,9 +284,9 @@ fn picker_row(
 ) -> ListItem {
     ListItem::new(id)
         .w_full()
-        .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(8.0))
+        .px(px(10.0))
+        .py(px(8.0))
+        .rounded(px(10.0))
         .selected(checked)
         .cursor_pointer()
         .child(
@@ -262,7 +315,7 @@ fn picker_row(
                                 .flex_1()
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(13.))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(t.foreground)
                                         .truncate()
@@ -271,7 +324,7 @@ fn picker_row(
                                 .when_some(detail.filter(|d| !d.is_empty()), |col, d| {
                                     col.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(12.))
                                             .text_color(t.muted_foreground)
                                             .truncate()
                                             .child(d),
@@ -299,207 +352,213 @@ fn agent_picker(
         .p(px(6.0))
         .anchor(Anchor::BottomLeft)
         .trigger(trigger)
-        .content(move |_, _, cx| {
-            let t = cx.theme().clone();
-            let popover = cx.entity().clone();
-            let Some(this) = weak.upgrade() else {
-                return div().into_any_element();
-            };
-            let (picks, preview) = {
-                let c = this.read(cx);
-                (c.picks.clone(), c.agent_preview.clone())
-            };
-            // In view: the one the user looked at, else the picked agent, else the
-            // coordinator's.
-            let shown = preview
-                .or_else(|| picks.agent.clone())
-                .filter(|id| id.is_empty() || agents.iter().any(|a| &a.id == id))
-                .unwrap_or_default();
-            let pick = {
-                let weak = weak.clone();
-                let popover = popover.clone();
-                Rc::new(
-                    move |agent: Option<String>,
-                          model: Option<String>,
-                          window: &mut Window,
-                          cx: &mut App| {
-                        popover.update(cx, |p, cx| p.dismiss(window, cx));
-                        let _ = weak.update(cx, |this, cx| {
-                            this.agent_preview = None;
-                            this.set_picks(cx, |p| {
-                                p.agent = agent;
-                                p.model = model;
-                            })
-                        });
-                    },
-                )
-            };
-            let look = {
-                let weak = weak.clone();
-                let popover = popover.clone();
-                Rc::new(move |id: String, cx: &mut App| {
-                    let _ = weak.update(cx, |this, _| this.agent_preview = Some(id));
-                    popover.update(cx, |_, cx| cx.notify());
-                })
-            };
+        .content(bellona_components::motion::menu_content(
+            "dock-agent-in",
+            true,
+            move |_, _, cx| {
+                let t = cx.theme().clone();
+                let popover = cx.entity().clone();
+                let Some(this) = weak.upgrade() else {
+                    return div().into_any_element();
+                };
+                let (picks, preview) = {
+                    let c = this.read(cx);
+                    (c.picks.clone(), c.agent_preview.clone())
+                };
+                // In view: the one the user looked at, else the picked agent, else the
+                // coordinator's.
+                let shown = preview
+                    .or_else(|| picks.agent.clone())
+                    .filter(|id| id.is_empty() || agents.iter().any(|a| &a.id == id))
+                    .unwrap_or_default();
+                let pick = {
+                    let weak = weak.clone();
+                    let popover = popover.clone();
+                    Rc::new(
+                        move |agent: Option<String>,
+                              model: Option<String>,
+                              window: &mut Window,
+                              cx: &mut App| {
+                            popover.update(cx, |p, cx| p.dismiss(window, cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                this.agent_preview = None;
+                                this.set_picks(cx, |p| {
+                                    p.agent = agent;
+                                    p.model = model;
+                                })
+                            });
+                        },
+                    )
+                };
+                let look = {
+                    let weak = weak.clone();
+                    let popover = popover.clone();
+                    Rc::new(move |id: String, cx: &mut App| {
+                        let _ = weak.update(cx, |this, _| this.agent_preview = Some(id));
+                        popover.update(cx, |_, cx| cx.notify());
+                    })
+                };
 
-            let heading = |text: String| {
-                div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(t.muted_foreground)
-                    .child(text)
-            };
-            let chevron = || {
-                Some(
-                    Icon::new(IconName::ChevronRight)
-                        .size_3()
-                        .text_color(t.muted_foreground)
-                        .into_any_element(),
-                )
-            };
-            let dot = |on: bool| {
-                on.then(|| {
+                let heading = |text: String| {
                     div()
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(t.primary)
-                        .into_any_element()
-                })
-            };
-
-            // Left: the coordinator's agent, then each agent.
-            let mut left = v_flex()
-                .w(px(184.0))
-                .max_h(px(340.0))
-                .overflow_y_scrollbar()
-                .border_r_1()
-                .border_color(t.border)
-                .pr(px(6.0))
-                .gap(px(2.0))
-                .child(heading("Provider".into()));
-            {
-                let look = look.clone();
-                let on = picks.agent.is_none();
-                left = left.child(
-                    picker_row(
-                        "dock-agent-default",
-                        "Default".into(),
-                        None,
-                        Some((IconName::Bot, on)),
-                        false,
-                        Some(
-                            h_flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .children(dot(on))
-                                .children(chevron())
-                                .into_any_element(),
-                        ),
-                        &t,
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted_foreground)
+                        .child(text)
+                };
+                let chevron = || {
+                    Some(
+                        Icon::new(IconName::ChevronRight)
+                            .size_3()
+                            .text_color(t.muted_foreground)
+                            .into_any_element(),
                     )
-                    .selected(shown.is_empty())
-                    .on_click(move |_, _, cx| look(String::new(), cx)),
-                );
-            }
-            for (ix, a) in agents.iter().enumerate() {
-                let look = look.clone();
-                let on = picks.agent.as_deref() == Some(a.id.as_str());
-                let id = a.id.clone();
-                left = left.child(
-                    picker_row(
-                        ("dock-agent-provider", ix),
-                        a.name.clone(),
-                        None,
-                        Some((IconName::Bot, on)),
-                        false,
-                        Some(
-                            h_flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .children(dot(on))
-                                .children(chevron())
-                                .into_any_element(),
-                        ),
-                        &t,
-                    )
-                    .selected(shown == a.id)
-                    .on_click(move |_, _, cx| look(id.clone(), cx)),
-                );
-            }
+                };
+                let dot = |on: bool| {
+                    on.then(|| {
+                        div()
+                            .size(px(6.0))
+                            .rounded_full()
+                            .bg(t.primary)
+                            .into_any_element()
+                    })
+                };
 
-            // Right: what the one in view offers.
-            let mut right = v_flex()
-                .min_w(px(236.0))
-                .max_h(px(340.0))
-                .overflow_y_scrollbar()
-                .gap(px(2.0));
-            match agents.iter().find(|a| a.id == shown) {
-                None => {
-                    let pick = pick.clone();
-                    right = right.child(heading("Default".into())).child(
+                // Left: the coordinator's agent, then each agent.
+                let mut left = v_flex()
+                    .w(px(184.0))
+                    .max_h(px(340.0))
+                    .overflow_y_scrollbar()
+                    .border_r_1()
+                    .border_color(t.border)
+                    .pr(px(6.0))
+                    .gap(px(2.0))
+                    .child(heading("Provider".into()));
+                {
+                    let look = look.clone();
+                    let on = picks.agent.is_none();
+                    left = left.child(
                         picker_row(
-                            "dock-agent-default-use",
-                            "Use the coordinator's agent".into(),
-                            Some("As the coordinator and routing say".into()),
+                            "dock-agent-default",
+                            "Default".into(),
                             None,
-                            picks.agent.is_none(),
-                            None,
+                            Some((IconName::Bot, on)),
+                            false,
+                            Some(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .children(dot(on))
+                                    .children(chevron())
+                                    .into_any_element(),
+                            ),
                             &t,
                         )
-                        .on_click(move |_, window, cx| pick(None, None, window, cx)),
+                        .selected(shown.is_empty())
+                        .on_click(move |_, _, cx| look(String::new(), cx)),
                     );
                 }
-                Some(a) if a.models.is_empty() => {
-                    let pick = pick.clone();
+                for (ix, a) in agents.iter().enumerate() {
+                    let look = look.clone();
+                    let on = picks.agent.as_deref() == Some(a.id.as_str());
                     let id = a.id.clone();
-                    right = right.child(heading(format!("{} · Models", a.name))).child(
+                    left = left.child(
                         picker_row(
-                            "dock-agent-no-model",
-                            format!("Use {}", a.name),
-                            Some("No model selection needed".into()),
+                            ("dock-agent-provider", ix),
+                            a.name.clone(),
                             None,
-                            picks.agent.as_deref() == Some(a.id.as_str()),
-                            None,
+                            Some((IconName::Bot, on)),
+                            false,
+                            Some(
+                                h_flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .children(dot(on))
+                                    .children(chevron())
+                                    .into_any_element(),
+                            ),
                             &t,
                         )
-                        .on_click(move |_, window, cx| pick(Some(id.clone()), None, window, cx)),
+                        .selected(shown == a.id)
+                        .on_click(move |_, _, cx| look(id.clone(), cx)),
                     );
                 }
-                Some(a) => {
-                    right = right.child(heading(format!("{} · Models", a.name)));
-                    for (ix, m) in a.models.iter().enumerate() {
+
+                // Right: what the one in view offers.
+                let mut right = v_flex()
+                    .min_w(px(236.0))
+                    .max_h(px(340.0))
+                    .overflow_y_scrollbar()
+                    .gap(px(2.0));
+                match agents.iter().find(|a| a.id == shown) {
+                    None => {
+                        let pick = pick.clone();
+                        right = right.child(heading("Default".into())).child(
+                            picker_row(
+                                "dock-agent-default-use",
+                                "Use the coordinator's agent".into(),
+                                Some("As the coordinator and routing say".into()),
+                                None,
+                                picks.agent.is_none(),
+                                None,
+                                &t,
+                            )
+                            .on_click(move |_, window, cx| pick(None, None, window, cx)),
+                        );
+                    }
+                    Some(a) if a.models.is_empty() => {
                         let pick = pick.clone();
                         let id = a.id.clone();
-                        let model = (m.value != "default").then(|| m.value.clone());
-                        let checked =
-                            picks.agent.as_deref() == Some(a.id.as_str()) && picks.model == model;
-                        right = right.child(
+                        right = right.child(heading(format!("{} · Models", a.name))).child(
                             picker_row(
-                                ("dock-agent-model", ix),
-                                m.name.clone(),
-                                Some(m.description.clone()),
+                                "dock-agent-no-model",
+                                format!("Use {}", a.name),
+                                Some("No model selection needed".into()),
                                 None,
-                                checked,
+                                picks.agent.as_deref() == Some(a.id.as_str()),
                                 None,
                                 &t,
                             )
                             .on_click(move |_, window, cx| {
-                                pick(Some(id.clone()), model.clone(), window, cx)
+                                pick(Some(id.clone()), None, window, cx)
                             }),
                         );
                     }
+                    Some(a) => {
+                        right = right.child(heading(format!("{} · Models", a.name)));
+                        for (ix, m) in a.models.iter().enumerate() {
+                            let pick = pick.clone();
+                            let id = a.id.clone();
+                            let model = (m.value != "default").then(|| m.value.clone());
+                            let checked = picks.agent.as_deref() == Some(a.id.as_str())
+                                && picks.model == model;
+                            right = right.child(
+                                picker_row(
+                                    ("dock-agent-model", ix),
+                                    m.name.clone(),
+                                    Some(m.description.clone()),
+                                    None,
+                                    checked,
+                                    None,
+                                    &t,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    pick(Some(id.clone()), model.clone(), window, cx)
+                                }),
+                            );
+                        }
+                    }
                 }
-            }
-            h_flex()
-                .items_start()
-                .gap(px(6.0))
-                .child(left)
-                .child(right)
-                .into_any_element()
-        })
+                h_flex()
+                    .items_start()
+                    .gap(px(6.0))
+                    .child(left)
+                    .child(right)
+                    .into_any_element()
+            },
+        ))
 }
 
 fn capitalize(s: &str) -> String {
@@ -510,6 +569,82 @@ fn capitalize(s: &str) -> String {
 }
 
 impl CommandCenter {
+    /// The input's one Attach menu (a + button): link sources (GitHub issue / PR, Linear,
+    /// Jira, Slack thread, Sentry error, Email) start the message with a label to paste
+    /// the link after; Screenshot, Voice note and File pick files to send with the task.
+    /// No provider logos, so every item reads the same.
+    pub(super) fn attach_menu(&self, id: &'static str, cx: &mut Context<Self>) -> Popover {
+        let weak = cx.entity().downgrade();
+        let choices = ATTACH_SOURCES
+            .iter()
+            .map(|s| {
+                Choice::new(s.label())
+                    .description(s.description())
+                    .icon(s.icon())
+            })
+            .collect();
+        let pick: OnPick = Rc::new(move |ix, window, cx| {
+            let source = ATTACH_SOURCES[ix];
+            let _ = weak.update(cx, |this, cx| this.attach_source(source, window, cx));
+        });
+        picker(
+            id,
+            Button::new(SharedString::from(format!("{id}-trigger")))
+                .icon_sm()
+                .dim()
+                .ghost()
+                .icon(IconName::Plus)
+                .tooltip("Attach a link, screenshot, voice note or file (or paste and drop them)")
+                .cursor_pointer(),
+            240.0,
+            choices,
+            None,
+            pick,
+        )
+    }
+
+    /// An Attach menu item: a link label at the start of the message, or the file picker.
+    fn attach_source(&mut self, source: AttachSource, window: &mut Window, cx: &mut Context<Self>) {
+        match source {
+            AttachSource::Link(_, label) => {
+                let text = self.dock.read(cx).value().to_string();
+                let text = if text.trim().is_empty() {
+                    label.to_string()
+                } else if text.starts_with(label) {
+                    text
+                } else {
+                    format!("{label}{text}")
+                };
+                self.dock.update(cx, |input, cx| {
+                    input.set_value(text, window, cx);
+                    input.focus(window, cx);
+                });
+                cx.notify();
+            }
+            AttachSource::Files(..) => {
+                let picked = cx.prompt_for_paths(PathPromptOptions {
+                    files: true,
+                    directories: true,
+                    multiple: true,
+                    prompt: Some("Attach".into()),
+                });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = picked.await {
+                        let _ = this.update(cx, |this, cx| {
+                            for p in paths {
+                                if !this.dock_files.contains(&p) {
+                                    this.dock_files.push(p);
+                                }
+                            }
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
+            }
+        }
+    }
+
     /// Changes the next task's picks.
     fn set_picks(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut TaskPicks)) {
         f(&mut self.picks);
@@ -534,8 +669,9 @@ impl CommandCenter {
             picker(
                 "dock-mode",
                 Button::new("dock-mode-button")
+                    .sm()
+                    .quiet()
                     .ghost()
-                    .xsmall()
                     .label(mode_label(picks.mode))
                     .text_color(mode_color)
                     .dropdown_caret(true)
@@ -590,8 +726,9 @@ impl CommandCenter {
             .unwrap_or_else(|| vec!["low".into(), "medium".into(), "high".into()]);
         let agent = agent_picker(
             Button::new("dock-agent-button")
+                .sm()
+                .quiet()
                 .ghost()
-                .xsmall()
                 .icon(IconName::Bot)
                 .label(label)
                 .dropdown_caret(true)
@@ -610,8 +747,9 @@ impl CommandCenter {
             picker(
                 "dock-effort",
                 Button::new("dock-effort-button")
+                    .sm()
+                    .quiet()
                     .ghost()
-                    .xsmall()
                     .icon(IconName::Gauge)
                     .label(
                         picks
@@ -647,7 +785,8 @@ impl CommandCenter {
             .child(effort)
     }
 
-    /// Where the next task runs, under the input: here, or an environment from settings.
+    /// Where the next task runs, with the dock's other picks: here, or an environment from
+    /// settings.
     pub(super) fn environment_picker(&self, s: &Snapshot, cx: &mut Context<Self>) -> Popover {
         let weak = cx.entity().downgrade();
         let current = self.picks.environment.clone();
@@ -698,8 +837,9 @@ impl CommandCenter {
         picker(
             "dock-environment",
             Button::new("dock-environment-button")
+                .sm()
+                .quiet()
                 .ghost()
-                .xsmall()
                 .icon(icon)
                 .label(label)
                 .dropdown_caret(true)

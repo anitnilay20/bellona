@@ -3,7 +3,7 @@ mod ui;
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::{App as GpuiApp, IntoElement, SharedString, Window};
+use gpui_kit::{AnyView, App as GpuiApp, IntoElement, SharedString, Window};
 
 use crate::assets::BellonaIcon;
 use crate::router::{Route, SettingRoutes};
@@ -29,6 +29,8 @@ pub struct NavRail {
     pub items: Vec<RailItem>,
     pub active: Route,
     pub app_icon: Option<SharedString>,
+    /// The live logo at the top; the static app icon stands in without one.
+    pub logo: Option<AnyView>,
     pub on_select: Option<RouteSelectCallback>,
     /// An amber count on a route's button (the Command Center's waiting items).
     pub badge: Option<(Route, usize)>,
@@ -72,6 +74,7 @@ impl NavRail {
             ],
             active: Route::Chats,
             app_icon: None,
+            logo: None,
             on_select: None,
             badge: None,
         }
@@ -85,6 +88,12 @@ impl NavRail {
     /// Shows `count` on `route`'s button while it's above 0.
     pub fn badge(mut self, route: Route, count: usize) -> Self {
         self.badge = (count > 0).then_some((route, count));
+        self
+    }
+
+    /// The live logo (`bellona_components::BellonaLogo`).
+    pub fn logo(mut self, logo: AnyView) -> Self {
+        self.logo = Some(logo);
         self
     }
 

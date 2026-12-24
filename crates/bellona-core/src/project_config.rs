@@ -60,11 +60,19 @@ pub struct RoleNames {
 }
 
 impl Default for RoleNames {
+    /// Captain, Mate, Bot.
     fn default() -> Self {
+        Self::preset(orchestrator_core::agent::NAME_SETS[0].names)
+    }
+}
+
+impl RoleNames {
+    pub fn preset(names: [&str; 3]) -> Self {
+        let [orchestrator, coordinator, worker] = names;
         Self {
-            orchestrator: "Orchestrator".into(),
-            coordinator: "Coordinator".into(),
-            worker: "Worker".into(),
+            orchestrator: orchestrator.into(),
+            coordinator: coordinator.into(),
+            worker: worker.into(),
         }
     }
 }

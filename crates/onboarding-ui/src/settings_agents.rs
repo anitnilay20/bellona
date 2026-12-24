@@ -1,11 +1,12 @@
 //! Settings › Agents (spec D1): the setup cards without the wizard. Re-test any agent,
 //! add one (opens setup), remove one with the destructive confirm.
 
+use bellona_components::DesignButton as _;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
     radio::Radio,
 };
@@ -340,19 +341,21 @@ impl AgentsSettings {
                             .flex_none()
                             .child(
                                 Button::new(SharedString::from(format!("retest-{id}")))
-                                    .xsmall()
-                                    .outline()
+                                    .sm()
                                     .label("Re-test")
                                     .loading(testing.is_some())
+                                    .cursor_pointer()
                                     .on_click(
                                         cx.listener(move |this, _, _, cx| this.retest(&id2, cx)),
                                     ),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("remove-{id}")))
-                                    .xsmall()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label("Remove")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.removing = Some(Removing {
                                             id: id3.clone(),
@@ -377,9 +380,11 @@ impl AgentsSettings {
                         .when_some(cmd, |el, cmd| {
                             el.child(
                                 Button::new(SharedString::from(format!("term-{id}")))
-                                    .xsmall()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label("Open Terminal")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.emit(SetupEvent::OpenTerminal {
                                             cwd: None,
@@ -428,6 +433,7 @@ impl AgentsSettings {
                         Radio::new("remove-replace")
                             .checked(!keep)
                             .label(format!("Make {name} the default where this agent was, and drop its routing rules"))
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(r) = this.removing.as_mut() {
                                     r.keep_rules = false;
@@ -440,6 +446,7 @@ impl AgentsSettings {
                     Radio::new("remove-keep")
                         .checked(keep || replacement.is_none())
                         .label("Keep the rules pointing at it; the Orchestrator skips them until an agent with this name is added again")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(r) = this.removing.as_mut() {
                                 r.keep_rules = true;
@@ -495,24 +502,24 @@ impl Render for AgentsSettings {
                     .flex()
                     .items_start()
                     .gap_3()
-                    .child(crate::style::heading(
+                    .child(crate::style::heading_hint(
+                        "agents-settings-heading",
                         "Connected agents",
                         "The same cards as setup, without the wizard. Re-test any time; Bellona also re-tests on launch and when a project selects an agent.",
-                        &theme,
+                        cx,
                     ).flex_1())
                     .child(
-                        Button::new("retest-all")
-                            .small()
-                            .outline()
+                        Button::new("retest-all").sm()
                             .label(if any_testing { "Re-testing…" } else { "Re-test all" })
                             .loading(any_testing)
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.retest_all(cx))),
                     )
                     .child(
-                        Button::new("add-agent")
-                            .small()
+                        Button::new("add-agent").sm().strong()
                             .primary()
                             .label("Add agent")
+                            .cursor_pointer()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::AddAgent { manual: false }))),
                     ),
             )
@@ -571,10 +578,10 @@ impl Render for AgentsSettings {
                         &theme,
                     ))
                     .child(
-                        Button::new("open-envs")
-                            .xsmall()
+                        Button::new("open-envs").sm().quiet()
                             .ghost()
                             .label("Environments")
+                            .cursor_pointer()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SetupEvent::OpenEnvironments))),
                     ),
             )

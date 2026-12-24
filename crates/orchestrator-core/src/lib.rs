@@ -5,6 +5,7 @@
 #[cfg(test)]
 mod acceptance;
 pub mod agent;
+pub mod board_move;
 pub mod coordinators;
 pub mod derive;
 pub mod explain;
@@ -17,6 +18,7 @@ pub mod notify;
 pub mod palette;
 pub mod posts;
 pub mod recap;
+pub mod record;
 pub mod rules;
 pub mod runtime;
 pub mod screens;

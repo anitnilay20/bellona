@@ -1,6 +1,7 @@
 //! One terminal: a shell session drawn by [`TerminalElement`], with keyboard and text
 //! input, mouse selection and reporting, smooth scrollback, find and the clipboard.
 
+use bellona_components::DesignButton as _;
 use std::{
     collections::VecDeque,
     ops::Range,
@@ -409,28 +410,32 @@ impl TerminalView {
                         .justify_end()
                         .child(
                             Button::new("approval-deny")
+                                .sm()
+                                .quiet()
                                 .ghost()
-                                .small()
                                 .label("Deny")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.answer_approval(Decision::Deny, window, cx)
                                 })),
                         )
                         .child(
                             Button::new("approval-always")
-                                .outline()
-                                .small()
+                                .sm()
                                 .label("Allow all in this tab")
                                 .tooltip("Allow everything agents ask in this tab without asking")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.answer_approval(Decision::AllowAlways, window, cx)
                                 })),
                         )
                         .child(
                             Button::new("approval-allow")
+                                .sm()
+                                .strong()
                                 .primary()
-                                .small()
                                 .label("Allow")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.answer_approval(Decision::Allow, window, cx)
                                 })),
@@ -1006,10 +1011,12 @@ impl TerminalView {
                 })
                 .child(
                     Button::new("find-up")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::ChevronUp)
                         .tooltip("Older match (Enter)")
+                        .cursor_pointer()
                         .on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.run_search(Some(Direction::Left), cx)
@@ -1018,20 +1025,24 @@ impl TerminalView {
                 )
                 .child(
                     Button::new("find-down")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::ChevronDown)
                         .tooltip("Newer match (Shift-Enter)")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run_search(Some(Direction::Right), cx)
                         })),
                 )
                 .child(
                     Button::new("find-close")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::Close)
                         .tooltip("Close")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, w, cx| this.close_find(&CloseFind, w, cx))),
                 ),
         )

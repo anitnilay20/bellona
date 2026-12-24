@@ -5,6 +5,7 @@
 //! Rendering of each strip of chrome lives in `ui::chrome`, the settings page in
 //! `ui::settings_page` and the passkey prompts in `ui::passkey_prompt`.
 
+use bellona_components::DesignButton as _;
 use browser_core::{Session, closed_tabs::ClosedTab, downloads, omnibox, settings::ThemeChoice};
 use futures::StreamExt as _;
 use gpui_kit::component::{
@@ -502,6 +503,24 @@ impl BrowserWindow {
 
     pub fn is_visible(&self) -> bool {
         self.visible
+    }
+
+    /// Gives the keyboard back to the app after a click at `position` (window
+    /// coordinates) that is not on a page shown in this panel.
+    ///
+    /// A page takes the keyboard when it is clicked, and GPUI focus usually brings it
+    /// back. When it does not (the page was hidden or dropped while it held the keyboard),
+    /// every app field shows its caret but typing goes to the page, which beeps.
+    pub fn release_keyboard_unless_on_page(&self, position: Point<Pixels>, cx: &App) {
+        let pages: Vec<_> = self.tabs.iter().filter_map(|t| t.webview()).collect();
+        let on_page = pages.iter().any(|w| {
+            let w = w.read(cx);
+            w.visible() && w.bounds().contains(&position)
+        });
+        if !on_page && let Some(page) = pages.first() {
+            // Makes the app's own view the first responder; a no-op when it already is.
+            let _ = page.read(cx).raw().focus_parent();
+        }
     }
 
     /// Opens an address or search terms, in the active tab or a new one.
@@ -1344,10 +1363,12 @@ impl BrowserWindow {
                 )
                 .child(
                     Button::new("agent-bar-hide")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::Close)
                         .tooltip("Hide (the tab keeps its badge)")
+                        .cursor_pointer()
                         .on_click(cx.listener(move |_, _, _, cx| {
                             crate::agent::hide_banner(tab, cx);
                             cx.notify();

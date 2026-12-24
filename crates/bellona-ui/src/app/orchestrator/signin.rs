@@ -456,8 +456,8 @@ pub(crate) fn stop(machine: &str, agent: &str) {
     }
 }
 
-/// Opens an `https` page in the user's browser. `BELLONA_NO_BROWSER` keeps it shut (tests).
-/// Where sign-in pages go: the app's browser panel, once the app asks for them.
+/// Where sign-in pages go once the app asks for them: `links::open`, which sends them to
+/// the system's browser (providers turn embedded browsers away).
 static PAGES: Mutex<Option<futures::channel::mpsc::UnboundedSender<String>>> = Mutex::new(None);
 
 /// The sign-in pages to open, as they come; the app opens them in its browser panel.
@@ -467,11 +467,12 @@ pub(crate) fn pages() -> futures::channel::mpsc::UnboundedReceiver<String> {
     rx
 }
 
+/// Opens an `https` page in the user's browser. `BELLONA_NO_BROWSER` keeps it shut (tests).
 fn open_in_browser(url: &str) {
     if !url.starts_with("https://") || std::env::var_os("BELLONA_NO_BROWSER").is_some() {
         return;
     }
-    // In Bellona's own browser when the app is running; else the system's.
+    // Through the app when it is running; else straight to the system's browser.
     let sent = PAGES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

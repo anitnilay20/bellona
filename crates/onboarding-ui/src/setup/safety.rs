@@ -1,6 +1,9 @@
 //! Safety & budget: protections (each saying which agents it covers), autonomy, the
 //! daily cap and parallel Workers, and optional per-Domain overrides.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -91,6 +94,7 @@ impl SetupView {
                         el.bg(theme.popover).font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!on, |el| el.text_color(theme.muted_foreground))
+                    .pressable()
                     .on_click(cx.listener(move |this, _, _, cx| f(this, value, cx)))
                     .child(label)
             }))
@@ -190,6 +194,7 @@ impl SetupView {
                                     .cursor_pointer()
                                     .text_color(theme.muted_foreground)
                                     .hover(|s| s.text_color(theme.foreground))
+                                    .press()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let p = p2.clone();
                                         this.edit_draft(cx, |d| d.safety.protected_paths.retain(|x| *x != p))
@@ -197,7 +202,7 @@ impl SetupView {
                                     .child("×"),
                             )
                     }))
-                    .child(div().w(px(260.)).child(Input::new(&self.protected_input).xsmall())),
+                    .child(div().w(px(260.)).child(Input::new(&self.protected_input).field_sm().small())),
             );
         let review = reviewer.clone().map(|r| {
             let on = true;
@@ -264,6 +269,7 @@ impl SetupView {
                             .cursor_pointer()
                             .text_color(if dom.autonomy_override.is_some() { theme.foreground } else { theme.muted_foreground })
                             .hover(|s| s.underline())
+                            .press()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edit_draft(cx, |d| {
                                     if let Some(dom) = d.domains.get_mut(i) {
@@ -280,6 +286,7 @@ impl SetupView {
                             .cursor_pointer()
                             .text_color(theme.muted_foreground)
                             .hover(|s| s.underline())
+                            .press()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edit_draft(cx, |d| {
                                     if let Some(dom) = d.domains.get_mut(i) {
@@ -296,6 +303,7 @@ impl SetupView {
                             .cursor_pointer()
                             .text_color(theme.muted_foreground)
                             .hover(|s| s.underline())
+                            .press()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.edit_draft(cx, |d| {
                                     if let Some(dom) = d.domains.get_mut(i) {
@@ -310,6 +318,7 @@ impl SetupView {
                             Switch::new(SharedString::from(format!("ov-merge-{i}")))
                                 .checked(merge)
                                 .xsmall()
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, on: &bool, _, cx| {
                                     let on = *on;
                                     this.edit_draft(cx, |d| {
@@ -323,18 +332,23 @@ impl SetupView {
             }))
             .child(note("Click a cell to change it. Suggested: data and infra start read-only; money and auth ask before writing.", &theme));
         let body = scroll_body("safety-body")
-            .child(crate::style::heading(
+            .child(crate::style::heading_hint(
+                "safety-heading",
                 "Safety & budget",
                 "What agents may touch, how much they may decide on their own, and how much they may spend today.",
-                &theme,
+                cx,
             ))
             .child(
                 div()
                     .flex()
                     .gap_1()
                     .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Protections"))
-                    .child(div().text_color(theme.muted_foreground).child("· each one says which agents it applies to")),
+                    .child(bellona_components::hint_label(
+                        "safety-protections-hint",
+                        div().font_weight(FontWeight::SEMIBOLD).child("Protections"),
+                        "each one says which agents it applies to",
+                        cx,
+                    )),
             )
             .child(div().grid().grid_cols(2).gap_3().child(sandbox).child(worktree))
             .child(protected)
@@ -344,8 +358,12 @@ impl SetupView {
                     .flex()
                     .gap_1()
                     .text_sm()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Autonomy"))
-                    .child(div().text_color(theme.muted_foreground).child("· what agents may decide without asking")),
+                    .child(bellona_components::hint_label(
+                        "safety-autonomy-hint",
+                        div().font_weight(FontWeight::SEMIBOLD).child("Autonomy"),
+                        "what agents may decide without asking",
+                        cx,
+                    )),
             )
             .child(self.choice_row(
                 "autonomy",
@@ -409,10 +427,10 @@ impl SetupView {
                     .child(div().text_color(theme.muted_foreground).child("· optional"))
                     .child(div().flex_1())
                     .child(
-                        Button::new("ov-toggle")
-                            .xsmall()
+                        Button::new("ov-toggle").sm().quiet()
                             .ghost()
                             .label(if self.show_overrides { "Hide" } else { "Show" })
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_overrides = !this.show_overrides;
                                 cx.notify();

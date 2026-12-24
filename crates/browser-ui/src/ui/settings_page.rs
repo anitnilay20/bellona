@@ -3,13 +3,14 @@
 //! Every field reads and writes [`AppState`]'s settings, which saves them and notifies
 //! open windows, so changes apply immediately.
 
+use bellona_components::DesignButton as _;
 use browser_core::{
     Settings,
     passkeys::PasskeySummary,
     settings::{PasskeyProvider, SearchEngine, StartupBehavior, ThemeChoice},
 };
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, WindowExt as _,
+    ActiveTheme as _, Disableable as _, IconName, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
@@ -321,10 +322,10 @@ fn privacy_page() -> SettingPage {
                         )
                         .child(
                             Button::new("clear-history")
-                                .outline()
-                                .small()
+                                .sm()
                                 .label("Clear history")
                                 .disabled(count == 0)
+                                .cursor_pointer()
                                 .on_click(|_, window, cx| {
                                     cx.global_mut::<AppState>().library.clear_history();
                                     window.push_notification(
@@ -373,10 +374,12 @@ fn privacy_page() -> SettingPage {
                                 )
                                 .child(
                                     Button::new(("remove-bookmark", ix))
+                                        .icon_sm()
+                                        .dim()
                                         .ghost()
-                                        .xsmall()
                                         .icon(IconName::Delete)
                                         .tooltip("Remove bookmark")
+                                        .cursor_pointer()
                                         .on_click(move |_, _, cx| {
                                             cx.global_mut::<AppState>()
                                                 .library
@@ -489,11 +492,11 @@ fn render_saved_passkeys(cx: &mut App) -> Div {
                     .child(muted(detail, cx)),
             )
             .child(
-                Button::new(("delete-passkey", ix))
+                Button::new(("delete-passkey", ix)).icon_sm().dim()
                     .ghost()
-                    .xsmall()
                     .icon(IconName::Delete)
                     .tooltip("Delete passkey")
+                    .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         let result = cx.global_mut::<AppState>().passkeys.delete(&id);
                         let note = match result {
@@ -598,11 +601,11 @@ fn agents_page() -> SettingPage {
                             h_flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("copy-claude-command")
-                                        .small()
+                                    Button::new("copy-claude-command").sm()
                                         .icon(IconName::Copy)
                                         .label("Copy command")
                                         .disabled(command.is_none() || !running)
+                                        .cursor_pointer()
                                         .on_click(move |_, window, cx| {
                                             if let Some(command) = &command {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(command.clone()));
@@ -614,11 +617,11 @@ fn agents_page() -> SettingPage {
                                         }),
                                 )
                                 .child(
-                                    Button::new("copy-json-config")
-                                        .small()
+                                    Button::new("copy-json-config").sm()
                                         .icon(IconName::Copy)
                                         .label("Copy JSON config")
                                         .disabled(config.is_none() || !running)
+                                        .cursor_pointer()
                                         .on_click(move |_, window, cx| {
                                             if let Some(config) = &config {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(config.clone()));
@@ -630,11 +633,11 @@ fn agents_page() -> SettingPage {
                                         }),
                                 )
                                 .child(
-                                    Button::new("reset-agent-token")
-                                        .small()
+                                    Button::new("reset-agent-token").sm().quiet()
                                         .ghost()
                                         .label("Reset token")
                                         .disabled(token.is_none())
+                                        .cursor_pointer()
                                         .on_click(|_, window, cx| {
                                             crate::agent::reset_token(cx);
                                             window.push_notification(
@@ -731,10 +734,11 @@ fn content_blocking_group() -> SettingGroup {
                         .child(div().flex_1().min_w_0().child(muted(status, cx)))
                         .child(
                             Button::new("update-filter-lists")
-                                .small()
+                                .sm()
                                 .label("Update now")
                                 .loading(busy)
                                 .disabled(busy || !settings(cx).blocker_config().enabled())
+                                .cursor_pointer()
                                 .on_click(|_, _, cx| crate::blocker::refresh(cx, true)),
                         ),
                 )
@@ -760,10 +764,12 @@ fn content_blocking_group() -> SettingGroup {
                         .child(div().flex_1().child(site.clone()))
                         .child(
                             Button::new(("remove-allowed-site", ix))
+                                .icon_sm()
+                                .dim()
                                 .ghost()
-                                .xsmall()
                                 .icon(IconName::Delete)
                                 .tooltip("Block ads on this site again")
+                                .cursor_pointer()
                                 .on_click(move |_, _, cx| {
                                     AppState::update_settings(cx, |s| {
                                         s.adblock_allowlist.retain(|d| *d != site)

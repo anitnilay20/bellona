@@ -2,7 +2,9 @@
 //! Cancel is the default; Enter never triggers the destructive button (the view maps
 //! Enter and Esc to Cancel while it's open).
 
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, button::Button};
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
+use gpui_kit::component::{ActiveTheme as _, button::Button};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -133,8 +135,7 @@ impl RenderOnce for ConfirmDialog {
                             .when_some(self.on_cancel, |el, f| {
                                 el.child(
                                     Button::new(SharedString::from(format!("{id}-cancel")))
-                                        .small()
-                                        .outline()
+                                        .sm()
                                         .child(
                                             div()
                                                 .flex()
@@ -143,6 +144,7 @@ impl RenderOnce for ConfirmDialog {
                                                 .child("Cancel")
                                                 .child(kbd("esc", &theme)),
                                         )
+                                        .cursor_pointer()
                                         .on_click(move |_, w, cx| f(w, cx)),
                                 )
                             })
@@ -161,6 +163,7 @@ impl RenderOnce for ConfirmDialog {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .hover(|s| s.opacity(0.85))
+                                        .press()
                                         .on_click(move |_, w, cx| f(w, cx))
                                         .child(self.danger_label),
                                 )

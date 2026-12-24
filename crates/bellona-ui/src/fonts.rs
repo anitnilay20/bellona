@@ -1,6 +1,7 @@
-//! Bellona's own fonts: Fira Sans for the interface and Fira Code for code,
-//! paths and logs, bundled with the app (both SIL Open Font License 1.1; the
-//! licenses sit beside the files in `assets/fonts`).
+//! Bellona's own fonts: Inter for the interface and JetBrains Mono for code,
+//! paths and logs, bundled with the app. Fira Sans and Fira Code ship too and
+//! can be picked in Appearance. All four are under the SIL Open Font License
+//! 1.1; the licenses sit beside the files in `assets/fonts`.
 //!
 //! A font named in settings is used only when the machine has it: GPUI
 //! panics on the first line it lays out in a family it cannot find, so a
@@ -13,9 +14,13 @@ use gpui_kit::{App, SharedString, font};
 use crate::settings::SettingsStore;
 
 /// The interface font Bellona ships with.
-pub const UI_FONT: &str = "Fira Sans";
+pub const UI_FONT: &str = "Inter";
 /// The code font Bellona ships with.
-pub const CODE_FONT: &str = "Fira Code";
+pub const CODE_FONT: &str = "JetBrains Mono";
+/// The other bundled interface font, selectable in Appearance.
+pub const ALT_UI_FONT: &str = "Fira Sans";
+/// The other bundled code font, selectable in Appearance.
+pub const ALT_CODE_FONT: &str = "Fira Code";
 /// The platform's own interface font.
 pub const SYSTEM_UI_FONT: &str = ".SystemUIFont";
 /// The platform's own code font.
@@ -34,6 +39,14 @@ const MISSING: &str = "bellona-font-that-is-not-installed";
 /// Adds the bundled fonts to the text system. Call once, before any text is laid out.
 pub fn register(cx: &mut App) {
     let fonts: Vec<Cow<'static, [u8]>> = vec![
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/FiraSans-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/FiraSans-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/FiraSans-SemiBold.ttf")),
@@ -87,6 +100,10 @@ mod tests {
     #[test]
     fn the_bundled_fonts_are_real_font_files() {
         for bytes in [
+            &include_bytes!("../assets/fonts/Inter-Regular.ttf")[..],
+            &include_bytes!("../assets/fonts/Inter-SemiBold.ttf")[..],
+            &include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")[..],
+            &include_bytes!("../assets/fonts/JetBrainsMono-SemiBold.ttf")[..],
             &include_bytes!("../assets/fonts/FiraSans-Regular.ttf")[..],
             &include_bytes!("../assets/fonts/FiraSans-Bold.ttf")[..],
             &include_bytes!("../assets/fonts/FiraCode-Regular.ttf")[..],

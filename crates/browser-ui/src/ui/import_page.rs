@@ -3,6 +3,7 @@
 //! Parsing runs on a background thread; merging into the library and writing cookies
 //! happen back on the main thread. Results are reported as notifications.
 
+use bellona_components::DesignButton as _;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -10,7 +11,7 @@ use std::{
 
 use browser_core::import::{ImportData, ImportError, ImportSelection, safari};
 use gpui_kit::component::{
-    Disableable as _, IconName, Sizable as _, WindowExt as _,
+    Disableable as _, IconName, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     notification::Notification,
@@ -43,10 +44,10 @@ pub fn import_page() -> SettingPage {
                 .item(SettingItem::render(|_, _, cx| {
                     let busy = IMPORTING.load(Ordering::Relaxed);
                     let button = |id: &'static str, label: &'static str, selection: ImportSelection| {
-                        Button::new(id)
+                        Button::new(id).sm()
                             .label(label)
-                            .small()
                             .disabled(busy)
+                            .cursor_pointer()
                             .on_click(move |_, window, cx| start(Source::Installed(selection), window, cx))
                     };
                     v_flex()
@@ -58,12 +59,12 @@ pub fn import_page() -> SettingPage {
                                 .gap_2()
                                 .flex_wrap()
                                 .child(
-                                    Button::new("import-all")
+                                    Button::new("import-all").sm().strong()
                                         .primary()
-                                        .small()
                                         .label(if busy { "Importing…" } else { "Import everything" })
                                         .loading(busy)
                                         .disabled(busy)
+                                        .cursor_pointer()
                                         .on_click(|_, window, cx| start(Source::Installed(ImportSelection::ALL), window, cx)),
                                 )
                                 .child(button("import-bookmarks", "Bookmarks", ImportSelection { bookmarks: true, history: false, cookies: false }))
@@ -92,11 +93,11 @@ pub fn import_page() -> SettingPage {
                         ))
                         .child(
                             h_flex().child(
-                                Button::new("import-export-file")
-                                    .small()
+                                Button::new("import-export-file").sm()
                                     .icon(IconName::FolderOpen)
                                     .label("Choose export file…")
                                     .disabled(IMPORTING.load(Ordering::Relaxed))
+                                    .cursor_pointer()
                                     .on_click(|_, window, cx| choose_export_file(window, cx)),
                             ),
                         )
@@ -119,11 +120,10 @@ fn access_status(cx: &App) -> impl IntoElement {
         ))
         .child(
             h_flex().child(
-                Button::new("open-fda")
-                    .small()
-                    .outline()
+                Button::new("open-fda").sm()
                     .icon(IconName::Settings)
                     .label("Open Full Disk Access settings")
+                    .cursor_pointer()
                     .on_click(|_, _, cx| cx.open_url(FULL_DISK_ACCESS_URL)),
             ),
         )

@@ -9,17 +9,28 @@
 //! `t` open the task, `p` pause or resume, `Esc` closes the panel, then clears the search,
 //! then the filters.
 
+mod filter;
+mod list;
+mod panel;
+
+// Shared by the list, the panel and the filter menu.
+use bellona_components::{DesignButton as _, DesignInput as _};
+use filter::agent_pill;
+use list::{project_name, worker_label};
+
+use bellona_components::Pressable;
+use bellona_components::motion;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Icon, Selectable as _, Sizable as _, Theme,
+    Disableable as _, Icon, Selectable as _, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    list::ListItem,
-    popover::Popover,
+    popover::{Popover, PopoverState},
     v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -33,7 +44,10 @@ use orchestrator_core::{
 };
 
 use super::{CommandCenter, Screen};
-use crate::components::{CoordinatorAvatar, agent_color, color, identity, pill};
+use crate::components::{CoordinatorAvatar, agent_color, color, identity, pill, tip};
+
+/// The chat panel's slide in and out.
+const PANEL_SLIDE: Duration = Duration::from_millis(280);
 
 /// How many of each worker's latest lines the feed reads.
 const LIVE_LINES: usize = 150;
@@ -69,6 +83,12 @@ pub(super) struct LiveState {
     /// The feed's width last frame: too narrow for the list beside an open item, the item
     /// shows alone.
     width: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The posts the feed showed first: any other one arrived live and gets the
+    /// fading outline.
+    initial: std::cell::RefCell<Option<HashSet<String>>>,
+    /// The post whose panel showed last frame, and the one sliding out since when.
+    shown_open: Option<String>,
+    closing: Option<(String, std::time::Instant)>,
 }
 
 impl LiveState {
@@ -113,6 +133,9 @@ impl LiveState {
                 handle: cx.focus_handle(),
                 focus_next: false,
                 width: std::rc::Rc::new(std::cell::Cell::new(f32::MAX)),
+                initial: Default::default(),
+                shown_open: None,
+                closing: None,
             },
             subs,
         )
@@ -122,7 +145,7 @@ impl LiveState {
 /// A post's status as a pill tone.
 fn tone(status: PostStatus) -> Token {
     match status {
-        PostStatus::NeedsYou | PostStatus::Paused => Token::Warn,
+        PostStatus::NeedsYou | PostStatus::Paused | PostStatus::Blocked => Token::Warn,
         PostStatus::Failed | PostStatus::Conflict => Token::Bad,
         PostStatus::Done => Token::Ok,
         _ => Token::MutedForeground,
@@ -134,6 +157,25 @@ impl CommandCenter {
     pub fn open_live(&mut self, cx: &mut Context<Self>) {
         self.live.focus_next = true;
         self.open_page(Screen::Live, cx);
+    }
+
+    /// Opens the live feed on the feed thread `id` (a post card on the board).
+    pub(super) fn open_live_post(
+        &mut self,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_live(cx);
+        let post = Self::store(cx).and_then(|store| {
+            posts::feed_posts(&store.read())
+                .into_iter()
+                .find(|p| p.id == id)
+        });
+        if let Some(post) = post {
+            self.live.open = None;
+            self.live_open(&post, window, cx);
+        }
     }
 
     /// The sidebar's coordinator row while the feed shows: filters to it (again: clears).
@@ -456,19 +498,16 @@ impl CommandCenter {
             .cloned();
         let paused = self.live.frozen.is_some();
         let narrow = open.is_some();
-        let running = s
-            .workers()
-            .filter(|(c, w)| {
-                orchestrator_core::derive::effective_status(s, c, w)
-                    == orchestrator_core::model::WorkerStatus::Running
-            })
-            .count();
         let list = v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(self.live_stories(&base, running, paused, theme, cx))
-            .child(self.live_filters(s, &base, &shown, theme, cx))
+            // Posts only: the agents and every filter are in the top bar's Filter menu;
+            // what is set shows here as removable chips.
+            .children(
+                self.live_chips(s, theme, cx)
+                    .map(|row| bellona_components::motion::appear(row, "live-chips-row", cx)),
+            )
             .child(
                 div()
                     .relative()
@@ -484,13 +523,15 @@ impl CommandCenter {
                                 .justify_center()
                                 .child(
                                     Button::new("live-new")
+                                        .sm()
+                                        .strong()
                                         .primary()
-                                        .xsmall()
                                         .icon(IconName::ArrowUp)
                                         .label(format!(
                                             "{pending} new {}",
                                             if pending == 1 { "update" } else { "updates" }
                                         ))
+                                        .cursor_pointer()
                                         .on_click(
                                             cx.listener(|this, _, _, cx| this.live_show_new(cx)),
                                         ),
@@ -502,6 +543,36 @@ impl CommandCenter {
         // alone (its close button brings the list back), as when a browser is open beside.
         let alone = open.is_some() && self.live.width.get() < PANEL + LIST_MIN;
         let width = self.live.width.clone();
+        // Closing plays the opening in reverse: the panel slides 28 px right and fades,
+        // 280 ms, then leaves.
+        match &open {
+            Some(post) => {
+                self.live.shown_open = Some(post.id.clone());
+                self.live.closing = None;
+            }
+            None => {
+                if let Some(prev) = self.live.shown_open.take()
+                    && motion::allowed(cx)
+                {
+                    self.live.closing = Some((prev, std::time::Instant::now()));
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(PANEL_SLIDE).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.live.closing = None;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
+        let closing = self
+            .live
+            .closing
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < PANEL_SLIDE)
+            .and_then(|(id, _)| base.iter().find(|p| p.id == *id))
+            .cloned();
         h_flex()
             .id("live")
             .key_context("LiveFeed")
@@ -526,934 +597,74 @@ impl CommandCenter {
             )
             .when(!alone, |el| el.child(list))
             .when_some(open, |el, post| {
-                el.child(self.live_panel(s, &post, now, alone, theme, cx))
+                // The chat panel fades in and slides 28 px from the right, 280 ms, e-out.
+                let id = SharedString::from(format!("live-panel-in-{}", post.id));
+                el.child(motion::move_in(
+                    self.live_panel(s, &post, now, alone, theme, cx),
+                    id,
+                    (28.0, 0.0),
+                    PANEL_SLIDE,
+                    Duration::ZERO,
+                    motion::e_out,
+                    cx,
+                ))
+            })
+            .when_some(closing, |el, post| {
+                let id = SharedString::from(format!("live-panel-out-{}", post.id));
+                el.child(
+                    self.live_panel(s, &post, now, false, theme, cx)
+                        .with_animation(id, Animation::new(PANEL_SLIDE), |el, d| {
+                            let e = motion::e_out(d);
+                            el.relative().left(px(28.0 * e)).opacity(1.0 - e)
+                        }),
+                )
             })
             .into_any_element()
     }
 
-    /// The stories strip: everyone, the orchestrator, each coordinator that spoke and each
-    /// worker that posted today (newest first), then the live status and Pause.
-    fn live_stories(
+    /// The Live feed's part of the top bar, in order: the Live/Paused toggle (a mint dot
+    /// while live, grey while paused; the tooltip carries the running count), Search
+    /// (`/`), and Filter.
+    pub(super) fn live_top_controls(
         &self,
-        base: &[Post],
-        running: usize,
-        paused: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let f = &self.live.filter;
-        let everyone = f.worker.is_none() && f.coordinator.is_none() && !f.orchestrator;
-        let mut stories: Vec<AnyElement> = vec![
-            story(
-                "live-story-all",
-                avatar_text("all", theme),
-                "everyone",
-                None,
-                everyone,
-                theme,
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                let f = &mut this.live.filter;
-                f.worker = None;
-                f.coordinator = None;
-                f.orchestrator = false;
-                cx.notify();
-            }))
-            .into_any_element(),
-        ];
-        if base.iter().any(|p| p.source == Source::Orchestrator) {
-            stories.push(
-                story(
-                    "live-story-orch",
-                    glyph(IconName::Sparkles, theme.foreground, theme),
-                    "orchestrator",
-                    None,
-                    f.orchestrator,
-                    theme,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    let f = &mut this.live.filter;
-                    f.orchestrator = !f.orchestrator;
-                    f.worker = None;
-                    f.coordinator = None;
-                    cx.notify();
-                }))
-                .into_any_element(),
-            );
-        }
-        let mut coords: Vec<String> = Vec::new();
-        for p in base.iter().filter(|p| p.source == Source::Coordinator) {
-            if let Some(c) = &p.coordinator
-                && !coords.contains(c)
-            {
-                coords.push(c.clone());
-            }
-        }
-        for (ix, c) in coords.into_iter().enumerate() {
-            let selected = f.coordinator.as_deref() == Some(c.as_str()) && f.worker.is_none();
-            let id = c.clone();
-            stories.push(
-                story(
-                    SharedString::from(format!("live-story-c{ix}")),
-                    glyph(IconName::ShieldCheck, identity(&c, theme), theme),
-                    &c,
-                    None,
-                    selected,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.live.filter.orchestrator = false;
-                    this.live_toggle_coordinator(id.clone(), cx)
-                }))
-                .into_any_element(),
-            );
-        }
-        let mut workers: Vec<(String, String, PostStatus)> = Vec::new();
-        for p in base.iter().filter(|p| p.source == Source::Worker) {
-            if let (Some(c), Some(w)) = (&p.coordinator, &p.worker)
-                && !workers.iter().any(|(wc, ww, _)| wc == c && ww == w)
-            {
-                workers.push((c.clone(), w.clone(), p.status));
-            }
-        }
-        for (ix, (c, w, status)) in workers.into_iter().enumerate() {
-            let label = w.strip_prefix(&format!("{c}-")).unwrap_or(&w).to_string();
-            let selected = f.worker.as_ref() == Some(&(c.clone(), w.clone()));
-            let ring = match status {
-                PostStatus::Failed | PostStatus::Conflict => color(Token::Bad, theme),
-                PostStatus::NeedsYou | PostStatus::Paused => color(Token::Warn, theme),
-                PostStatus::Done => color(Token::Ok, theme),
-                _ => theme.sidebar_foreground,
-            };
-            let key = (c.clone(), w.clone());
-            stories.push(
-                story(
-                    SharedString::from(format!("live-story-w{ix}")),
-                    CoordinatorAvatar::new(c.clone(), px(34.)).into_any_element(),
-                    &label,
-                    Some(ring),
-                    selected,
-                    theme,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let f = &mut this.live.filter;
-                    f.worker = (f.worker.as_ref() != Some(&key)).then(|| key.clone());
-                    f.coordinator = None;
-                    f.orchestrator = false;
-                    cx.notify();
-                }))
-                .into_any_element(),
-            );
-        }
-        h_flex()
-            .px(px(16.))
-            .py(px(12.))
-            .gap_3()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
+    ) -> Vec<AnyElement> {
+        let paused = self.live.frozen.is_some();
+        let running = Self::store(cx).map_or(0, |s| super::chrome::running_workers(&s.read()));
+        let toggle = Button::new("live-pause")
+            .sm()
+            .quiet()
+            .ghost()
             .child(
                 h_flex()
-                    .id("live-stories")
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(10.))
-                    .overflow_x_scroll()
-                    .children(stories),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
                     .gap_1p5()
                     .items_center()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(div().size(px(6.)).rounded_full().bg(if paused {
-                        color(Token::Warn, theme)
+                    .child(div().size(px(7.)).rounded_full().bg(if paused {
+                        theme.muted_foreground
                     } else {
                         color(Token::Ok, theme)
                     }))
-                    .child(if paused {
-                        "Paused · updates queue up".to_string()
-                    } else {
-                        format!(
-                            "Live · {running} running · {} {}",
-                            base.len(),
-                            if base.len() == 1 { "update" } else { "updates" }
-                        )
-                    }),
+                    .child(if paused { "Paused" } else { "Live" }),
             )
-            .child(
-                Button::new("live-pause")
-                    .xsmall()
-                    .ghost()
-                    .icon(if paused {
-                        IconName::Play
-                    } else {
-                        IconName::Pause
-                    })
-                    .label(if paused { "Resume feed" } else { "Pause feed" })
-                    .tooltip("Freeze the list (p)")
-                    .on_click(cx.listener(|this, _, _, cx| this.live_toggle_pause(cx))),
-            )
-    }
-
-    /// The filter row: source and status chips (counted over everything), coordinator,
-    /// task and agent menus, search, and how many workers show.
-    fn live_filters(
-        &self,
-        s: &Snapshot,
-        base: &[Post],
-        shown: &[Post],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (status_counts, source_counts) = posts::counts(base);
-        let f = self.live.filter.clone();
-        let chip = |id: SharedString, label: &str, count: Option<usize>, on: bool| {
-            Button::new(id)
-                .xsmall()
-                .outline()
-                .selected(on)
-                .label(match count {
-                    Some(n) => format!("{label}  {n}"),
-                    None => label.to_string(),
-                })
-        };
-        let sources = [
-            (None, "Everything"),
-            (Some(Source::Orchestrator), "Orchestrator"),
-            (Some(Source::Coordinator), "Coordinators"),
-            (Some(Source::Worker), "Workers"),
-        ];
-        let mut row = h_flex()
-            .px(px(16.))
-            .py(px(10.))
-            .gap_1p5()
-            .flex_wrap()
-            .items_center();
-        for (ix, (source, label)) in sources.into_iter().enumerate() {
-            let count = source.map(|s| source_counts.get(&s).copied().unwrap_or(0));
-            row = row.child(
-                chip(
-                    SharedString::from(format!("live-src-{ix}")),
-                    label,
-                    count,
-                    f.source == source,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.live.filter.source = source;
-                    cx.notify();
-                })),
-            );
-        }
-        row = row.child(divider(theme)).child(
-            chip(
-                "live-st-all".into(),
-                "All",
-                Some(base.len()),
-                f.status.is_none(),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.live.filter.status = None;
-                cx.notify();
-            })),
-        );
-        for (ix, st) in StatusFilter::ALL.into_iter().enumerate() {
-            row = row.child(
-                chip(
-                    SharedString::from(format!("live-st-{ix}")),
-                    st.label(),
-                    Some(status_counts.get(&st).copied().unwrap_or(0)),
-                    f.status == Some(st),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let f = &mut this.live.filter;
-                    f.status = (f.status != Some(st)).then_some(st);
-                    cx.notify();
-                })),
-            );
-        }
-        row = row.child(divider(theme));
-        // The menus list what the posts have.
-        let mut coordinators: Vec<(String, String)> = Vec::new();
-        let mut quests: Vec<(String, String)> = Vec::new();
-        let mut agents: Vec<(String, String)> = Vec::new();
-        for p in base {
-            if let Some(c) = &p.coordinator
-                && !coordinators.iter().any(|(id, _)| id == c)
-            {
-                coordinators.push((c.clone(), c.clone()));
-            }
-            if let Some(q) = &p.quest
-                && !quests.iter().any(|(id, _)| id == q)
-                && let Some(quest) = s.quest(q)
-            {
-                quests.push((q.clone(), quest.title.clone()));
-            }
-            if let Some(a) = &p.agent
-                && !agents.iter().any(|(id, _)| id == a)
-            {
-                agents.push((a.clone(), text::agent_name(a).to_string()));
-            }
-        }
-        let workers = |posts: &[Post]| {
-            posts
-                .iter()
-                .filter_map(|p| p.worker.as_ref().zip(p.coordinator.as_ref()))
-                .collect::<HashSet<_>>()
-                .len()
-        };
-        row.child(self.live_menu(
-            "coordinator",
-            "Coordinator",
-            f.coordinator.clone(),
-            coordinators,
-            |f, v| {
-                f.coordinator = v;
-                f.worker = None;
-            },
-            cx,
-        ))
-        .child(self.live_menu(
-            "task",
-            "Task",
-            f.quest.clone(),
-            quests,
-            |f, v| f.quest = v,
-            cx,
-        ))
-        .child(self.live_menu(
-            "agent",
-            "Agent",
-            f.agent.clone(),
-            agents,
-            |f, v| f.agent = v,
-            cx,
-        ))
-        .child(
-            div()
-                .w(px(220.))
-                .child(Input::new(&self.live.search).xsmall().cleanable(true)),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{} of {} workers", workers(shown), workers(base))),
-        )
-    }
-
-    /// The posts, under day separators, in a centred column; or why there are none.
-    #[allow(clippy::too_many_arguments)]
-    fn live_list(
-        &self,
-        s: &Snapshot,
-        base: &[Post],
-        shown: &[Post],
-        now: UnixSecs,
-        narrow: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let today = text::local_day(now);
-        let mut column = v_flex()
-            .w_full()
-            .max_w(px(if narrow { NARROW } else { COLUMN }))
-            .gap(px(10.))
-            .py_3();
-        if base.is_empty() {
-            column = column.child(empty(
-                "Nothing has happened yet",
-                "Updates appear here the moment a worker starts. Give the orchestrator a task from the Command Center.",
-                None,
-                theme,
-            ));
-        } else if shown.is_empty() {
-            column = column.child(empty(
-                "Nothing matches these filters",
-                "",
-                Some(
-                    Button::new("live-clear")
-                        .small()
-                        .outline()
-                        .label("Clear filters")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.live.filter = PostFilter::default();
-                            this.live
-                                .search
-                                .update(cx, |i, cx| i.set_value("", window, cx));
-                            cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-                theme,
-            ));
-        }
-        let mut day = None;
-        for (ix, p) in shown.iter().enumerate() {
-            let d = text::local_day(p.last_at);
-            if day != Some(d) {
-                day = Some(d);
-                column = column.child(separator(
-                    if d == today { "Today" } else { "Yesterday" },
-                    theme,
-                ));
-            }
-            column = column.child(self.live_card(s, ix, p, now, theme, cx));
-        }
-        if !base.is_empty() {
-            column = column.child(
-                div()
-                    .id("live-recap")
-                    .pt_2()
-                    .text_xs()
-                    .text_center()
-                    .text_color(theme.muted_foreground)
-                    .cursor_pointer()
-                    .hover(|s| s.underline())
-                    .child("Older history lives in each chat and the Daily recap")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_page(Screen::Recap, cx))),
-            );
-        }
-        div()
-            .id("live-list")
-            .size_full()
-            .overflow_y_scroll()
-            .bg(theme.background)
-            .child(h_flex().w_full().justify_center().px_4().child(column))
-    }
-
-    /// One post: who and in what state, the summary, then the task, agent and where, with
-    /// how many updates; a click opens its chat.
-    fn live_card(
-        &self,
-        s: &Snapshot,
-        ix: usize,
-        p: &Post,
-        now: UnixSecs,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let open = self.live.open.as_deref() == Some(p.id.as_str());
-        let focused = self.live.focused.as_deref() == Some(p.id.as_str());
-        let (glyph_el, who): (AnyElement, Vec<(String, bool)>) = match p.source {
-            Source::Worker => (
-                CoordinatorAvatar::new(p.coordinator.clone().unwrap_or_default(), px(22.))
-                    .into_any_element(),
-                vec![
-                    (p.coordinator.clone().unwrap_or_default(), false),
-                    (p.worker.clone().unwrap_or_default(), true),
-                ],
-            ),
-            Source::Coordinator => {
-                let c = p.coordinator.clone().unwrap_or_default();
-                (
-                    glyph(IconName::ShieldCheck, identity(&c, theme), theme),
-                    vec![(project_name(s, &p.project), false), (c, false)],
-                )
-            }
-            Source::Orchestrator => (
-                glyph(IconName::Sparkles, theme.foreground, theme),
-                vec![("orchestrator".into(), false)],
-            ),
-        };
-        let mut header = h_flex().gap_2().items_center().min_w_0().child(glyph_el);
-        for (i, (name, mono)) in who.into_iter().enumerate() {
-            if i > 0 {
-                header = header.child(div().text_color(theme.muted_foreground).child("›"));
-            }
-            header = header.child(
-                div()
-                    .text_sm()
-                    .truncate()
-                    .when(mono, |el| el.font_family(theme.mono_font_family.clone()))
-                    .when(!mono, |el| el.font_weight(FontWeight::MEDIUM))
-                    .child(name),
-            );
-        }
-        header = header
-            .when(p.status != PostStatus::Said, |el| {
-                el.child(pill(p.status.label(), tone(p.status), theme))
-            })
-            .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(screens::ago(p.last_at, now)),
-            );
-        let quest = p
-            .quest
-            .as_ref()
-            .and_then(|q| s.quest(q))
-            .map(|q| (q.id.clone(), q.title.clone()));
-        let count = p.count();
-        let unit = match (p.source == Source::Worker, count == 1) {
-            (true, true) => "update",
-            (true, false) => "updates",
-            (false, true) => "message",
-            (false, false) => "messages",
-        };
-        let took = p.last_at - p.started_at;
-        let meta = h_flex()
-            .gap_1p5()
-            .items_center()
-            .flex_wrap()
-            .text_xs()
-            .when_some(quest, |el, (id, title)| {
-                el.child(
-                    div()
-                        .id(SharedString::from(format!("live-task-{ix}")))
-                        .max_w(px(260.))
-                        .truncate()
-                        .px_1p5()
-                        .py(px(1.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(theme.border)
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme.muted))
-                        .child(title)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.open_quest(id.clone(), cx)
-                        })),
-                )
-            })
-            .when_some(p.agent.clone(), |el, a| el.child(agent_pill(&a, theme)))
-            .child(
-                div()
-                    .text_color(theme.muted_foreground)
-                    .child(p.place.clone()),
-            )
-            .child(div().flex_1())
-            .child(div().text_color(theme.muted_foreground).child(format!(
-                "{count} {unit}{}{}",
-                if took >= 60 {
-                    format!(" · {}", text::minutes(took))
-                } else {
-                    String::new()
-                },
-                if open { "" } else { " · click to read" }
-            )));
-        let post = p.clone();
-        div()
-            .id(SharedString::from(format!("live-post-{}", p.id)))
-            .w_full()
-            .px(px(14.))
-            .py(px(10.))
-            .rounded(px(14.))
-            .border_1()
-            .border_color(if open {
-                theme.foreground
-            } else if focused {
-                theme.sidebar_foreground
+            .tooltip(if paused {
+                format!("{running} running · updates queue up · p resumes")
             } else {
-                theme.border
+                format!("{running} running · p pauses")
             })
-            .bg(theme.sidebar)
             .cursor_pointer()
-            .hover(|s| s.border_color(theme.sidebar_foreground))
-            .child(
-                v_flex()
-                    .gap(px(6.))
-                    .child(header)
-                    .child(div().text_sm().line_height(relative(1.5)).child(
-                        StyledText::new(format!("{} {}", p.verb, p.sentence)).with_highlights([(
-                            0..p.verb.len(),
-                            HighlightStyle {
-                                font_weight: Some(FontWeight::SEMIBOLD),
-                                ..Default::default()
-                            },
-                        )]),
-                    ))
-                    .child(meta),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| this.live_open(&post, window, cx)))
-    }
-
-    /// The chat panel: the agent, its context, its thread and a message box.
-    fn live_panel(
-        &self,
-        s: &Snapshot,
-        p: &Post,
-        now: UnixSecs,
-        alone: bool,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let (glyph_el, name, mono, sub, full, note) = match p.source {
-            Source::Worker => {
-                let c = p.coordinator.clone().unwrap_or_default();
-                let w = p.worker.clone().unwrap_or_default();
-                let lines = self.live.lines.get(&(c.clone(), w.clone()));
-                let took = lines
-                    .and_then(|l| Some(l.last()?.at - l.first()?.at))
-                    .unwrap_or(0);
-                (
-                    CoordinatorAvatar::new(c.clone(), px(26.)).into_any_element(),
-                    w,
-                    true,
-                    format!(
-                        "{c} › worker · {} updates · {}",
-                        lines.map_or(0, Vec::len),
-                        text::minutes(took)
-                    ),
-                    "Open worker",
-                    format!(
-                        "You are stepping in below the coordinator; {c} sees this too. Worker questions go to {c}, not to you."
-                    ),
-                )
-            }
-            Source::Coordinator => {
-                let c = p.coordinator.clone().unwrap_or_default();
-                (
-                    glyph(IconName::ShieldCheck, identity(&c, theme), theme),
-                    format!("{c} coordinator"),
-                    false,
-                    format!("{} › {c} · {}", project_name(s, &p.project), p.place),
-                    "Open full",
-                    format!(
-                        "{c} answers here and in its own chat; what it can't decide comes to your Inbox."
-                    ),
-                )
-            }
-            Source::Orchestrator => (
-                glyph(IconName::Sparkles, theme.foreground, theme),
-                "Orchestrator".into(),
-                false,
-                p.place.clone(),
-                "Open orchestrator chat",
-                "The orchestrator answers and routes; coordinators' workers do the work.".into(),
-            ),
-        };
-        let header = h_flex()
-            .px_3()
-            .py_2()
-            .gap_2()
-            .items_center()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(glyph_el)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .when(mono, |el| el.font_family(theme.mono_font_family.clone()))
-                                    .child(name),
-                            )
-                            .when(p.status != PostStatus::Said, |el| {
-                                el.child(pill(p.status.label(), tone(p.status), theme))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(sub),
-                    ),
-            )
-            .child({
-                let post = p.clone();
-                Button::new("live-full")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Maximize)
-                    .label(full)
-                    .on_click(cx.listener(move |this, _, _, cx| this.live_open_full(&post, cx)))
-            })
-            .child(
-                Button::new("live-close")
-                    .xsmall()
-                    .ghost()
-                    .icon(IconName::Close)
-                    .tooltip("Close (Esc)")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.live.open = None;
-                        cx.notify();
-                    })),
-            );
-        let quest = p.quest.as_ref().and_then(|q| s.quest(q));
-        let worktree = (p.source == Source::Worker)
-            .then(|| {
-                p.coordinator
-                    .as_ref()
-                    .and_then(|c| s.coordinator(c))
-                    .and_then(|c| {
-                        c.workers
-                            .iter()
-                            .find(|w| Some(&w.slug) == p.worker.as_ref())
-                    })
-                    .and_then(|w| w.worktree.clone())
-            })
-            .flatten();
-        let context = h_flex()
-            .px_3()
-            .py_1p5()
-            .gap_1p5()
-            .flex_wrap()
-            .items_center()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .border_b_1()
-            .border_color(theme.border)
-            .when_some(quest, |el, q| {
-                el.child(pill(q.title.clone(), Token::MutedForeground, theme))
-            })
-            .when_some(p.agent.clone(), |el, a| el.child(agent_pill(&a, theme)))
-            .when_some(worktree, |el, wt| {
-                el.child(
-                    div()
-                        .font_family(theme.mono_font_family.clone())
-                        .truncate()
-                        .max_w(px(220.))
-                        .child(posts::depath(&wt)),
-                )
-            })
-            .child(if p.source == Source::Worker {
-                format!("runs on {}", p.place)
-            } else {
-                p.place.split(" · ").next().unwrap_or_default().to_string()
-            });
-        let thread = self.live_thread(s, p, now, theme);
-        let answers = p
-            .need
-            .clone()
-            .filter(|_| !p.options.is_empty())
-            .map(|need| {
-                h_flex().px_3().pt_2().gap_1p5().flex_wrap().children(
-                    p.options.iter().enumerate().map(|(i, o)| {
-                        let need = need.clone();
-                        let b = Button::new(SharedString::from(format!("live-answer-{i}")))
-                            .xsmall()
-                            .label(o.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.live_answer(need.clone(), i, cx)
-                            }));
-                        if i == p.recommended {
-                            b.primary()
-                        } else {
-                            b.outline()
-                        }
-                    }),
-                )
-            });
-        // What the orchestrator offers to hand out (what discovery found): started here as
-        // from its chat.
-        let start =
-            p.id.strip_prefix("t:")
-                .and_then(|id| s.talk.iter().find(|l| l.id == id))
-                .map(|l| l.tasks.clone())
-                .filter(|t| !t.is_empty())
-                .map(|tasks| {
-                    let n = tasks.len();
-                    h_flex().px_3().pt_2().gap_1p5().child(
-                        Button::new("live-start-tasks")
-                            .xsmall()
-                            .primary()
-                            .label(if n == 1 {
-                                "Start it".to_string()
-                            } else {
-                                format!("Start these {n} tasks")
-                            })
-                            .tooltip("Give each task to the coordinator shown")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.start_tasks(tasks.clone(), cx)
-                            })),
-                    )
-                });
-        let agent = p
-            .agent
-            .as_deref()
-            .map(text::agent_name)
-            .unwrap_or("Orchestrator");
-        let composer = v_flex()
-            .p_3()
-            .gap_1p5()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                h_flex()
-                    .gap_1p5()
-                    .items_center()
-                    .child(div().flex_1().child(Input::new(&self.live.reply).small()))
-                    .child(pill(agent.to_string(), Token::MutedForeground, theme))
-                    .child(
-                        Button::new("live-send")
-                            .small()
-                            .primary()
-                            .label("Send")
-                            .tooltip("Send (Enter)")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.live_send(window, cx)),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(note),
-            );
-        v_flex()
-            .when(alone, |el| el.flex_1().min_w_0())
-            .when(!alone, |el| el.w(px(PANEL)).flex_none())
-            .h_full()
-            .border_l_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(header)
-            .child(context)
-            .child(
-                div()
-                    .id("live-thread")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(thread),
-            )
-            .children(answers)
-            .children(start)
-            .child(composer)
-    }
-
-    /// The thread in the panel: a worker's instruction, its updates as rows and its reply;
-    /// a chat's messages as bubbles.
-    fn live_thread(&self, s: &Snapshot, p: &Post, now: UnixSecs, theme: &Theme) -> Div {
-        let mut col = v_flex().p_3().gap_2();
-        if p.source != Source::Worker {
-            for m in &p.messages {
-                col = col.child(bubble(&m.author, m.at, &m.text, m.from_user, theme));
-            }
-            return col.child(separator(
-                &format!(
-                    "{} {} shown · older ones in the full chat",
-                    p.messages.len(),
-                    if p.messages.len() == 1 {
-                        "message"
-                    } else {
-                        "messages"
-                    }
-                ),
-                theme,
-            ));
-        }
-        let c = p.coordinator.clone().unwrap_or_default();
-        let w = p.worker.clone().unwrap_or_default();
-        let lines = self
-            .live
-            .lines
-            .get(&(c.clone(), w.clone()))
-            .cloned()
-            .unwrap_or_default();
-        let task = p
-            .quest
-            .as_ref()
-            .and_then(|q| s.quest(q))
-            .map(|q| q.title.clone())
-            .unwrap_or_else(|| "Its task".into());
-        let start = lines.first().map_or(p.started_at, |l| l.at);
-        col = col.child(bubble(
-            &format!("from {c} coordinator"),
-            start,
-            &task,
-            true,
-            theme,
-        ));
-        let reply = lines
-            .iter()
-            .rposition(|l| l.kind == WorkerLineKind::Finished)
-            .filter(|&i| !lines[i].text.trim().is_empty());
-        for (i, l) in lines.iter().enumerate() {
-            match l.kind {
-                WorkerLineKind::User | WorkerLineKind::Answer => {
-                    col = col.child(bubble("You", l.at, &l.text, true, theme));
-                }
-                _ if Some(i) == reply => {}
-                _ => col = col.child(tool_row(l, theme)),
-            }
-        }
-        if let Some(i) = reply {
-            col = col.child(bubble(&w, lines[i].at, &lines[i].text, false, theme));
-        }
-        let took = lines.last().map_or(now, |l| l.at) - start;
-        col.child(separator(
-            &format!("Worked for {}", text::minutes(took)),
-            theme,
-        ))
-    }
-
-    /// A dropdown chip: its name ▾, or the chosen value, with a list to pick from.
-    #[allow(clippy::too_many_arguments)]
-    fn live_menu(
-        &self,
-        key: &'static str,
-        all: &'static str,
-        current: Option<String>,
-        options: Vec<(String, String)>,
-        set: fn(&mut PostFilter, Option<String>),
-        cx: &mut Context<Self>,
-    ) -> Popover {
-        let label = current
-            .as_ref()
-            .and_then(|id| options.iter().find(|(o, _)| o == id))
-            .map_or(all.to_string(), |(_, name)| name.clone());
-        let this = cx.entity().downgrade();
-        Popover::new(SharedString::from(format!("live-{key}")))
-            .p(px(4.))
-            .anchor(Anchor::TopLeft)
-            .trigger(
-                Button::new(SharedString::from(format!("live-{key}-button")))
-                    .xsmall()
-                    .outline()
-                    .selected(current.is_some())
-                    .label(label)
-                    .dropdown_caret(true),
-            )
-            .content(move |_, _, cx| {
-                let popover = cx.entity();
-                let choices: Vec<(Option<String>, String)> =
-                    std::iter::once((None, format!("Any {}", all.to_lowercase())))
-                        .chain(
-                            options
-                                .iter()
-                                .map(|(id, name)| (Some(id.clone()), name.clone())),
-                        )
-                        .collect();
-                v_flex().min_w(px(200.)).max_w(px(480.)).children(
-                    choices.into_iter().enumerate().map(|(ix, (value, name))| {
-                        let this = this.clone();
-                        let popover = popover.clone();
-                        ListItem::new(SharedString::from(format!("live-{key}-{ix}")))
-                            .cursor_pointer()
-                            .px_2()
-                            .py_1()
-                            .selected(value == current)
-                            .on_click(move |_, window, cx| {
-                                popover.update(cx, |p, cx| p.dismiss(window, cx));
-                                let value = value.clone();
-                                let _ = this.update(cx, |this, cx| {
-                                    set(&mut this.live.filter, value);
-                                    cx.notify();
-                                });
-                            })
-                            .child(div().text_sm().truncate().child(name))
-                    }),
-                )
-            })
+            .on_click(cx.listener(|this, _, _, cx| this.live_toggle_pause(cx)));
+        let search = div().w(px(180.)).child(
+            Input::new(&self.live.search)
+                .field_sm()
+                .small()
+                .cleanable(true),
+        );
+        vec![
+            toggle.into_any_element(),
+            search.into_any_element(),
+            self.live_filter_button(theme, cx).into_any_element(),
+        ]
     }
 }
 
@@ -1461,102 +672,6 @@ fn now() -> UnixSecs {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as UnixSecs)
-}
-
-fn project_name(s: &Snapshot, id: &str) -> String {
-    s.projects
-        .iter()
-        .find(|p| p.id == id)
-        .map_or_else(|| id.to_string(), |p| p.name.clone())
-}
-
-/// An agent's pill: its identity dot and name.
-fn agent_pill(agent: &str, theme: &Theme) -> Div {
-    h_flex()
-        .gap_1()
-        .items_center()
-        .px_1p5()
-        .py(px(1.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(agent_color(agent, theme)),
-        )
-        .child(text::agent_name(agent).to_string())
-}
-
-/// A story: a ring (its status) around an avatar, and a short label.
-fn story(
-    id: impl Into<ElementId>,
-    avatar: AnyElement,
-    label: &str,
-    ring: Option<Hsla>,
-    selected: bool,
-    theme: &Theme,
-) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .flex_none()
-        .w(px(56.))
-        .gap_1()
-        .items_center()
-        .cursor_pointer()
-        .child(
-            div()
-                .size(px(48.))
-                .rounded_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_2()
-                .border_color(if selected {
-                    theme.foreground
-                } else {
-                    theme.foreground.opacity(0.)
-                })
-                .child(
-                    div()
-                        .size(px(42.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .border_2()
-                        .border_color(ring.unwrap_or(theme.border))
-                        .child(avatar),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .text_center()
-                .text_size(px(10.))
-                .truncate()
-                .text_color(if selected {
-                    theme.foreground
-                } else {
-                    theme.muted_foreground
-                })
-                .child(label.to_string()),
-        )
-}
-
-fn avatar_text(text: &str, theme: &Theme) -> AnyElement {
-    div()
-        .size(px(34.))
-        .rounded_full()
-        .bg(theme.muted)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_xs()
-        .text_color(theme.foreground)
-        .child(text.to_string())
-        .into_any_element()
 }
 
 fn glyph(icon: IconName, tint: Hsla, theme: &Theme) -> AnyElement {
@@ -1572,10 +687,6 @@ fn glyph(icon: IconName, tint: Hsla, theme: &Theme) -> AnyElement {
         .into_any_element()
 }
 
-fn divider(theme: &Theme) -> Div {
-    div().w(px(1.)).h(px(16.)).mx_1().bg(theme.border)
-}
-
 fn separator(label: &str, theme: &Theme) -> Div {
     h_flex()
         .w_full()
@@ -1589,100 +700,4 @@ fn separator(label: &str, theme: &Theme) -> Div {
                 .child(label.to_string()),
         )
         .child(div().flex_1().h(px(1.)).bg(theme.border))
-}
-
-fn empty(title: &str, body: &str, action: Option<AnyElement>, theme: &Theme) -> Div {
-    v_flex()
-        .pt(px(48.))
-        .gap_2()
-        .items_center()
-        .text_center()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title.to_string()),
-        )
-        .when(!body.is_empty(), |el| {
-            el.child(
-                div()
-                    .max_w(px(420.))
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(body.to_string()),
-            )
-        })
-        .children(action)
-}
-
-/// A message: who and when, then what they said; the user's (and instructions to the
-/// agent) on the right.
-fn bubble(author: &str, at: UnixSecs, body: &str, right: bool, theme: &Theme) -> Div {
-    v_flex()
-        .w_full()
-        .gap_0p5()
-        .when(right, |el| el.items_end())
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(format!("{author} · {}", text::clock(at))),
-        )
-        .child(
-            div()
-                .max_w(px(420.))
-                .px_2p5()
-                .py_1p5()
-                .rounded(px(10.))
-                .text_sm()
-                .bg(if right { theme.muted } else { theme.background })
-                .border_1()
-                .border_color(theme.border)
-                .child({
-                    // Markdown, so its links can be clicked: they open in Bellona's browser.
-                    use std::hash::{Hash, Hasher};
-                    let mut h = std::collections::hash_map::DefaultHasher::new();
-                    (author, body).hash(&mut h);
-                    gpui_kit::component::text::TextView::markdown(
-                        SharedString::from(format!("live-bubble-{at}-{:x}", h.finish())),
-                        // Each line its own, as written.
-                        posts::depath(body).replace('\n', "  \n"),
-                    )
-                    .selectable(true)
-                    .on_link_click(|url, _, _, cx| bellona_components::links::open(url, cx))
-                }),
-        )
-}
-
-/// One update in a worker's thread: when, and what it said; failures in red.
-fn tool_row(l: &WorkerLine, theme: &Theme) -> Div {
-    let bad = matches!(
-        l.kind,
-        WorkerLineKind::Failed | WorkerLineKind::ChecksFailed
-    );
-    h_flex()
-        .gap_2()
-        .items_start()
-        .child(
-            div()
-                .w(px(40.))
-                .flex_none()
-                .text_size(px(10.5))
-                .font_family(theme.mono_font_family.clone())
-                .text_color(theme.muted_foreground)
-                .child(text::clock(l.at)),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .line_clamp(4)
-                .text_color(if bad {
-                    color(Token::Bad, theme)
-                } else {
-                    theme.sidebar_foreground
-                })
-                .child(posts::depath(&text::plain(&l.text))),
-        )
 }

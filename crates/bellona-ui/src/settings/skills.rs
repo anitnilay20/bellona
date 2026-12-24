@@ -1,3 +1,5 @@
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use std::path::PathBuf;
 
 use bellona_core::skills::{
@@ -12,7 +14,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
@@ -337,16 +339,14 @@ impl Render for SkillsSettingsPage {
                 v_flex()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Skills"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Manage skills loaded from your active project (.bellona/skills), global Bellona library, and provider folders. Toggle skills on or off or import new ones from Git, local folders, or Markdown files."),
+                        bellona_components::hint_label(
+                            "hint-skills",
+                            "Skills",
+                            "Manage skills loaded from your active project (.bellona/skills), global Bellona library, and provider folders. Toggle skills on or off or import new ones from Git, local folders, or Markdown files.",
+                            cx,
+                        )
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(
@@ -372,8 +372,7 @@ impl Render for SkillsSettingsPage {
                                             .enumerate()
                                             .map(|(ix, (flt, label))| {
                                                 let active = self.filter == flt;
-                                                Button::new(("skill-filter", ix))
-                                                    .xsmall()
+                                                Button::new(("skill-filter", ix)).sm()
                                                     .when(active, |b| b.primary())
                                                     .when(!active, |b| b.outline())
                                                     .cursor_pointer()
@@ -385,8 +384,7 @@ impl Render for SkillsSettingsPage {
                                             })),
                                     )
                                     .child(
-                                        Button::new("skills-rescan")
-                                            .xsmall()
+                                        Button::new("skills-rescan").sm().quiet()
                                             .ghost()
                                             .cursor_pointer()
                                             .icon(IconName::RefreshCw)
@@ -479,6 +477,7 @@ impl Render for SkillsSettingsPage {
                                     .child(
                                         Switch::new(("skill-switch", ix))
                                             .checked(enabled)
+                                            .cursor_pointer()
                                             .on_click(move |_, _, cx| {
                                                 let name = name_for_toggle.clone();
                                                 cx.update_global::<SettingsStore, _>(|store, _| {
@@ -520,8 +519,7 @@ impl Render for SkillsSettingsPage {
                                             .enumerate()
                                             .map(|(ix, (tab, label))| {
                                                 let active = self.import_tab == tab;
-                                                Button::new(("skill-imp-tab", ix))
-                                                    .xsmall()
+                                                Button::new(("skill-imp-tab", ix)).sm()
                                                     .when(active, |b| b.primary())
                                                     .when(!active, |b| b.outline())
                                                     .cursor_pointer()
@@ -543,8 +541,7 @@ impl Render for SkillsSettingsPage {
                                 ))
                                 .child(
                                     h_flex().justify_end().child(
-                                        Button::new("skill-git-import")
-                                            .small()
+                                        Button::new("skill-git-import").sm().strong()
                                             .primary()
                                             .cursor_pointer()
                                             .label(if self.busy {
@@ -585,12 +582,11 @@ impl Render for SkillsSettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Instructions (SKILL.md body)"),
                                         )
-                                        .child(Textarea::new(&self.new_body_input)),
+                                        .child(Textarea::new(&self.new_body_input).field()),
                                 )
                                 .child(
                                     h_flex().justify_end().child(
-                                        Button::new("skill-create-btn")
-                                            .small()
+                                        Button::new("skill-create-btn").sm().strong()
                                             .primary()
                                             .cursor_pointer()
                                             .label("Create Skill")
@@ -652,78 +648,84 @@ impl SkillsSettingsPage {
         v_flex()
             .gap(px(4.0))
             .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Target Scope (Global, Project, or Provider-specific)"),
+                bellona_components::hint_label(
+                    "hint-skill-scope",
+                    "Target Scope (Global, Project, or Provider-specific)",
+                    "Imported skills are copied into the selected Target Scope and immediately appear in the chat `/` menu.",
+                    cx,
+                )
+                .text_xs()
+                .text_color(theme.muted_foreground),
             )
             .child(
                 Popover::new("skill-scope-popover")
                     .p(px(6.0))
                     .anchor(Anchor::TopLeft)
                     .trigger(
-                        Button::new("skill-scope-dropdown")
-                            .small()
-                            .outline()
+                        Button::new("skill-scope-dropdown").sm()
                             .cursor_pointer()
                             .icon(IconName::Folder)
                             .label(current_label)
                             .dropdown_caret(true),
                     )
-                    .content(move |_, _window, cx| {
-                        let t = cx.theme();
-                        let pop_state = cx.entity().clone();
-                        v_flex()
-                            .min_w(px(280.0))
-                            .max_h(px(300.0))
-                            .overflow_y_scrollbar()
-                            .gap(px(2.0))
-                            .children(options.iter().enumerate().map(|(ix, (label, scope))| {
-                                let checked = *scope == current;
-                                let scope_clone = scope.clone();
-                                let w = weak.clone();
-                                let st = pop_state.clone();
-                                ListItem::new(("skill-scope-opt", ix))
-                                    .w_full()
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(radius::CONTROL)
-                                    .selected(checked)
-                                    .cursor_pointer()
-                                    .on_click(move |_, window, cx| {
-                                        st.update(cx, |s, cx| s.dismiss(window, cx));
-                                        let _ = w.update(cx, |this, cx| {
-                                            this.target_scope = scope_clone.clone();
-                                            cx.notify();
-                                        });
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .w_full()
-                                            .justify_between()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(t.foreground)
-                                                    .child(label.clone()),
-                                            )
-                                            .when(checked, |row| {
-                                                row.child(
-                                                    Icon::new(IconName::Check)
-                                                        .size_3()
-                                                        .text_color(t.foreground),
+                    .content(bellona_components::motion::menu_content(
+                        "skill-scope-popover-in",
+                        false,
+                        move |_, _window, cx| {
+                            let t = cx.theme();
+                            let pop_state = cx.entity().clone();
+                            v_flex()
+                                .min_w(px(280.0))
+                                .max_h(px(300.0))
+                                .overflow_y_scrollbar()
+                                .gap(px(2.0))
+                                .children(options.iter().enumerate().map(|(ix, (label, scope))| {
+                                    let checked = *scope == current;
+                                    let scope_clone = scope.clone();
+                                    let w = weak.clone();
+                                    let st = pop_state.clone();
+                                    ListItem::new(("skill-scope-opt", ix))
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(radius::CONTROL)
+                                        .selected(checked)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            st.update(cx, |s, cx| s.dismiss(window, cx));
+                                            let _ = w.update(cx, |this, cx| {
+                                                this.target_scope = scope_clone.clone();
+                                                cx.notify();
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .w_full()
+                                                .justify_between()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(t.foreground)
+                                                        .child(label.clone()),
                                                 )
-                                            }),
-                                    )
-                            }))
-                            .into_any_element()
-                    }),
+                                                .when(checked, |row| {
+                                                    row.child(
+                                                        Icon::new(IconName::Check)
+                                                            .size_3()
+                                                            .text_color(t.foreground),
+                                                    )
+                                                }),
+                                        )
+                                }))
+                                .into_any_element()
+                        },
+                    )),
             )
     }
 
-    fn render_local_import(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_local_import(&self, _theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let cli_dirs = self.cli_dirs.clone();
 
@@ -734,9 +736,7 @@ impl SkillsSettingsPage {
                     .gap(px(8.0))
                     .flex_wrap()
                     .child(
-                        Button::new("skill-pick-folder")
-                            .small()
-                            .outline()
+                        Button::new("skill-pick-folder").sm()
                             .cursor_pointer()
                             .icon(IconName::Folder)
                             .label("Import Folder…")
@@ -745,9 +745,7 @@ impl SkillsSettingsPage {
                             })),
                     )
                     .child(
-                        Button::new("skill-pick-file")
-                            .small()
-                            .outline()
+                        Button::new("skill-pick-file").sm()
                             .cursor_pointer()
                             .icon(IconName::FileText)
                             .label("Import SKILL.md File…")
@@ -760,15 +758,13 @@ impl SkillsSettingsPage {
                             .p(px(6.0))
                             .anchor(Anchor::TopLeft)
                             .trigger(
-                                Button::new("skill-cli-dropdown")
-                                    .small()
-                                    .outline()
+                                Button::new("skill-cli-dropdown").sm()
                                     .cursor_pointer()
                                     .icon(IconName::Sparkles)
                                     .label("Import from CLI Skills…")
                                     .dropdown_caret(true),
                             )
-                            .content(move |_, _window, cx| {
+                            .content(bellona_components::motion::menu_content("skill-cli-popover-in", false, move |_, _window, cx| {
                                 let t = cx.theme();
                                 let pop_state = cx.entity().clone();
                                 if cli_dirs.is_empty() {
@@ -792,8 +788,8 @@ impl SkillsSettingsPage {
                                         let p = path.clone();
                                         ListItem::new(("skill-cli-opt", ix))
                                             .w_full()
-                                            .px(px(8.0))
-                                            .py(px(6.0))
+                                            .px(px(10.0))
+                                            .py(px(8.0))
                                             .rounded(radius::CONTROL)
                                             .cursor_pointer()
                                             .on_click(move |_, window, cx| {
@@ -804,20 +800,14 @@ impl SkillsSettingsPage {
                                             })
                                             .child(
                                                 div()
-                                                    .text_xs()
+                                                    .text_size(px(13.))
                                                     .text_color(t.foreground)
                                                     .child(*label),
                                             )
                                     }))
                                     .into_any_element()
-                            }),
+                            })),
                     ),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Imported skills are copied into the selected Target Scope and immediately appear in the chat `/` menu."),
             )
     }
 }
@@ -826,5 +816,5 @@ fn labeled(label: &'static str, state: &Entity<InputState>, label_color: Hsla) -
     v_flex()
         .gap(px(4.0))
         .child(div().text_xs().text_color(label_color).child(label))
-        .child(Input::new(state))
+        .child(Input::new(state).field())
 }

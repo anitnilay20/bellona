@@ -1,5 +1,5 @@
 //! Capability badges: what an agent can do here. Unsupported ones stay visible, struck
-//! through with a dashed border, and say why on hover.
+//! through, and say why on hover.
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -8,7 +8,6 @@ use onboarding_core::Capability;
 use onboarding_core::capabilities::CapabilitySet;
 
 use super::tip;
-use crate::style::R_BADGE;
 
 #[derive(IntoElement)]
 pub struct CapabilityBadges {
@@ -35,24 +34,21 @@ impl RenderOnce for CapabilityBadges {
                 let why = set.why(cap);
                 div()
                     .id(SharedString::from(format!("{}-{:?}", self.id, cap)))
-                    .h(px(18.))
-                    .px_1p5()
+                    // Inline chip: 20 px, radius 8, 11 px medium, no stroke.
+                    .h(px(20.))
+                    .px(px(7.))
                     .flex()
                     .items_center()
-                    .rounded(px(R_BADGE))
-                    .text_size(px(10.5))
+                    .rounded(px(8.))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
                     .whitespace_nowrap()
-                    .border_1()
                     .map(|el| {
                         if on {
                             el.bg(theme.popover)
-                                .border_color(theme.popover)
-                                .text_color(theme.foreground)
+                                .text_color(bellona_components::press::secondary_fg())
                         } else {
-                            el.border_dashed()
-                                .border_color(theme.border)
-                                .text_color(theme.muted_foreground)
-                                .line_through()
+                            el.text_color(theme.muted_foreground).line_through()
                         }
                     })
                     .child(set.badge(cap))

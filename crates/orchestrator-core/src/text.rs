@@ -6,6 +6,15 @@
 use crate::derive::{Emote, Token, effective_status};
 use crate::model::*;
 
+/// `s` cut to at most `max` characters, ending in "…" when cut.
+pub fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let cut: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// A waiting item's question on one line: its first line, with `…` when there's more
 /// (a multi-line shell command, say).
 pub fn question_title(question: &str) -> String {

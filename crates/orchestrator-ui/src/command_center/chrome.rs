@@ -1,6 +1,8 @@
 //! The calm Command Center's chrome: the health group in the title bar (in place of the
 //! status strip), and what the host's sidebar shows for each coordinator.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, Sizable as _, Theme,
@@ -16,13 +18,10 @@ use orchestrator_core::{
 };
 
 use super::{CommandCenter, Resume};
-use crate::components::{color, pill, tip};
+use crate::components::{color, pill, rolling_label, status_chip_with, tip, waiting_chip_with};
 use crate::settings::OrchestratorSettings;
 
-/// How long an overlay takes to fade in (spec §10).
-const FADE: std::time::Duration = std::time::Duration::from_millis(160);
-
-/// Fades `el` in over 160 ms each time an element with this `id` first shows: the
+/// Fades `el` in and lifts it 8 px over 440 ms each time an element with this `id` first shows: the
 /// decision card, the legend, the dock's reply and conversation. With motion off (the
 /// setting, or the system's reduced motion) it simply appears.
 pub(crate) fn fade_in<E>(el: E, id: impl Into<ElementId>, motion: bool) -> AnyElement
@@ -30,10 +29,17 @@ where
     E: IntoElement + Styled + 'static,
 {
     if motion {
+        // Fade in and rise 8 px, `t-arrive` on the soft spring (the decision card, and
+        // when the pager changes card).
         el.with_animation(
             id,
-            Animation::new(FADE).with_easing(ease_out_quint()),
-            |el, d| el.opacity(d),
+            Animation::new(bellona_components::motion::T_ARRIVE),
+            |el, d| {
+                let e = bellona_components::motion::e_spring(d);
+                el.relative()
+                    .top(px(8.0 * (1.0 - e)))
+                    .opacity(e.clamp(0.0, 1.0))
+            },
         )
         .into_any_element()
     } else {
@@ -176,9 +182,11 @@ impl CommandCenter {
                 )
                 .child(
                     Button::new("resume")
-                        .xsmall()
+                        .sm()
+                        .strong()
                         .primary()
                         .label("Resume")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, w, cx| this.resume(&Resume, w, cx))),
                 );
         }
@@ -197,20 +205,30 @@ impl CommandCenter {
             .child(count(working, "working"))
             .when(needs > 0, |el| {
                 el.child(
-                    pill(format!("{needs} waiting on you"), Token::Warn, theme)
-                        .id("health-needs")
-                        .cursor_pointer()
-                        .tooltip(tip("Open Needs you"))
-                        .on_click(cx.listener(|this, _, _, cx| this.open_inbox_page(cx))),
+                    // Counts roll when they change.
+                    waiting_chip_with(
+                        rolling_label("health-waiting", needs, "waiting on you", cx),
+                        theme,
+                    )
+                    .id("health-needs")
+                    .press()
+                    .hover(|s| s.opacity(0.85))
+                    .tooltip(tip("Open Needs you"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_inbox_page(cx))),
                 )
             })
             .when(failing > 0, |el| {
                 el.child(
-                    pill(format!("{failing} failing"), Token::Bad, theme)
-                        .id("health-failing")
-                        .cursor_pointer()
-                        .tooltip(tip("Show only what's failing on the board"))
-                        .on_click(cx.listener(|this, _, _, cx| this.show_failing(cx))),
+                    status_chip_with(
+                        rolling_label("health-failing", failing, "failing", cx),
+                        Token::Bad,
+                        theme,
+                    )
+                    .id("health-failing")
+                    .press()
+                    .hover(|s| s.opacity(0.85))
+                    .tooltip(tip("Show only what's failing on the board"))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_failing(cx))),
                 )
             })
             .child("·")
@@ -240,21 +258,21 @@ pub(super) fn running_workers(s: &Snapshot) -> usize {
         .count()
 }
 
-/// A small mark after a coordinator's name: `!` (amber) waits on you, `⚠` (red) failed.
+/// A small mark after a coordinator's name: a 7 px dot, yellow when it waits on you,
+/// rose when it failed (status in lists is a dot, spec §3.6).
 pub fn coordinator_mark(needs_you: bool, failing: bool, theme: &Theme) -> Option<Div> {
-    let (glyph, tone) = if needs_you {
-        ("!", Token::Warn)
+    let tone = if needs_you {
+        Token::Warn
     } else if failing {
-        ("⚠", Token::Bad)
+        Token::Bad
     } else {
         return None;
     };
     Some(
         div()
             .flex_none()
-            .text_size(px(10.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(color(tone, theme))
-            .child(glyph),
+            .size(px(7.))
+            .rounded_full()
+            .bg(color(tone, theme)),
     )
 }

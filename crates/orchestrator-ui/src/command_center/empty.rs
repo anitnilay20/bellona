@@ -6,9 +6,10 @@
 //! - Cross-project: the open access items as inline cards over the orchestrator input,
 //!   one choice each, and one Continue that sends them all with one receipt.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -71,20 +72,22 @@ impl CommandCenter {
                         .gap_2()
                         .child(
                             Button::new("empty-onboard")
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .icon(IconName::Plus)
                                 .label("Onboard a project")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::OpenProjectOnboarding)
                                 })),
                         )
                         .child(
                             Button::new("empty-link")
-                                .small()
-                                .outline()
+                                .sm()
                                 .icon(IconName::ExternalLink)
                                 .label("Link another orchestrator")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::LinkOrchestrator)
                                 })),
@@ -138,10 +141,12 @@ impl CommandCenter {
                         .gap_2()
                         .child(
                             Button::new("empty-scan")
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .icon(IconName::Search)
                                 .label("Scan the project")
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::ScanProject {
                                         project: scan.clone(),
@@ -150,10 +155,10 @@ impl CommandCenter {
                         )
                         .child(
                             Button::new("empty-add-coordinator")
-                                .small()
-                                .outline()
+                                .sm()
                                 .icon(IconName::Plus)
                                 .label("Add a coordinator")
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.new_coordinator(&id, window, cx)
                                 })),
@@ -200,10 +205,12 @@ impl CommandCenter {
                         .gap_1()
                         .children(EXAMPLE_PROMPTS.iter().enumerate().map(|(ix, prompt)| {
                             Button::new(("example-prompt", ix))
-                                .small()
+                                .sm()
+                                .quiet()
                                 .ghost()
                                 .icon(IconName::ArrowRight)
                                 .label(*prompt)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.fill_input(prompt, window, cx)
                                 }))
@@ -300,10 +307,11 @@ impl CommandCenter {
                                 option.clone()
                             };
                             Button::new(SharedString::from(format!("access-{}-{ix}", n.id)))
-                                .xsmall()
+                                .sm()
                                 .when(ix == chosen, |b| b.primary())
                                 .when(ix != chosen, |b| b.outline())
                                 .label(label)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.access_choices.insert(id.clone(), ix);
                                     cx.notify();
@@ -327,9 +335,11 @@ impl CommandCenter {
                     ))
                     .child(
                         Button::new("access-continue")
-                            .small()
+                            .sm()
+                            .strong()
                             .primary()
                             .label("Continue")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.send_access(cx))),
                     ),
             ),

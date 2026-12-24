@@ -2,6 +2,7 @@
 //! icons. The same links as the full sidebar, a dot per busy coordinator, and a button
 //! that opens the full sidebar again.
 
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Selectable as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -198,6 +199,7 @@ impl App {
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
+                    .press()
                     .on_click(move |_, _, cx| {
                         if let Some(cc) = &cc {
                             let id = id.clone();

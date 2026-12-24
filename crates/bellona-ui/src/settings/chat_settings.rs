@@ -2,12 +2,12 @@
 //! chat's own `settings.json`). Each agent's slash commands and skill folders are set in
 //! Agent Onboarding.
 
+use bellona_components::DesignButton as _;
 use chat_ui::ChatSettings;
 use chat_ui::settings::EFFORTS;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::setting::{
-    SettingField, SettingGroup, SettingItem, SettingPage, Settings as SettingsView, SettingsState,
+    SettingGroup, SettingPage, Settings as SettingsView, SettingsState,
 };
 use gpui_kit::*;
 
@@ -69,77 +69,65 @@ fn new_chats_page() -> SettingPage {
         .collect();
     SettingPage::new("New Chats").groups(vec![
         SettingGroup::new().items(vec![
-            SettingItem::new(
+            super::hinted::dropdown(
+                "chat-permission-mode",
                 "Permission mode",
-                SettingField::dropdown(
-                    modes,
-                    |cx| {
-                        ChatSettings::get(cx)
-                            .permission_mode
-                            .clone()
-                            .unwrap_or_default()
-                            .into()
-                    },
-                    |value, cx| {
-                        chat_ui::update_settings(cx, |s| s.permission_mode = optional(value))
-                    },
-                ),
-            )
-            .description(
                 "The mode a new chat starts in, for agents with permission modes (Claude Code, \
                  ACP agents). An empty chat switches at once.",
+                modes,
+                |cx| {
+                    ChatSettings::get(cx)
+                        .permission_mode
+                        .clone()
+                        .unwrap_or_default()
+                        .into()
+                },
+                |value, cx| chat_ui::update_settings(cx, |s| s.permission_mode = optional(value)),
             ),
-            SettingItem::new(
+            super::hinted::dropdown(
+                "chat-effort",
                 "Effort",
-                SettingField::dropdown(
-                    efforts,
-                    |cx| {
-                        ChatSettings::get(cx)
-                            .effort
-                            .clone()
-                            .unwrap_or_default()
-                            .into()
-                    },
-                    |value, cx| chat_ui::update_settings(cx, |s| s.effort = optional(value)),
-                ),
-            )
-            .description(
                 "How hard the model thinks in a new chat, for agents and models that support it.",
+                efforts,
+                |cx| {
+                    ChatSettings::get(cx)
+                        .effort
+                        .clone()
+                        .unwrap_or_default()
+                        .into()
+                },
+                |value, cx| chat_ui::update_settings(cx, |s| s.effort = optional(value)),
             ),
         ]),
-        SettingGroup::new().title("Per agent").items(vec![
-            SettingItem::new(
+        SettingGroup::new()
+            .title("Per agent")
+            .items(vec![super::hinted::element(
+                "chat-agent-commands",
                 "Slash commands and skills",
-                SettingField::render(|_, _, _| {
+                "Each agent's own chat commands and skill folders are set when you edit it.",
+                |_, _| {
                     Button::new("chat-settings-agents")
-                        .small()
-                        .outline()
+                        .sm()
                         .label("Agents")
+                        .cursor_pointer()
                         .on_click(|_, _, cx| {
                             cx.update_global::<Router, _>(|r, _| {
                                 r.push(Route::Settings(SettingRoutes::Agents));
                             });
                         })
-                }),
-            )
-            .description(
-                "Each agent's own chat commands and skill folders are set when you edit it.",
-            ),
-        ]),
+                },
+            )]),
     ])
 }
 
 fn notifications_page() -> SettingPage {
     SettingPage::new("Notifications").groups(vec![SettingGroup::new().items(vec![
-        SettingItem::new(
+        super::hinted::switch(
+            "chat-notifications",
             "Notify when the agent finishes or needs you",
-            SettingField::switch(
-                |cx| ChatSettings::get(cx).notifications,
-                |on, cx| chat_ui::update_settings(cx, |s| s.notifications = on),
-            ),
-        )
-        .description(
             "A system notification and a Dock badge, while Bellona is in the background.",
+            |cx| ChatSettings::get(cx).notifications,
+            |on, cx| chat_ui::update_settings(cx, |s| s.notifications = on),
         ),
     ])])
 }

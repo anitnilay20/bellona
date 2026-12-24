@@ -12,8 +12,6 @@ use crate::model::*;
 /// What the user can ask the runtime to do. Every call returns once the request is accepted;
 /// its effects arrive later as [`Event`]s.
 pub trait Runtime: Send + Sync {
-    /// Hands a task (a ticket, link, message or plain text) to the orchestrator.
-    fn dispatch(&self, request: DispatchRequest) -> anyhow::Result<()>;
     /// Asks the orchestrator something ("what happened with LIN-482?") instead of giving
     /// it work: it answers in the conversation ([`Event::Said`]) and starts nothing.
     fn ask(&self, request: DispatchRequest) -> anyhow::Result<()> {
@@ -26,7 +24,7 @@ pub trait Runtime: Send + Sync {
         let _ = (coordinator, request);
         anyhow::bail!("This runtime can't talk to coordinators yet.")
     }
-    /// Hands a task straight to `coordinator`, skipping the orchestrator's routing.
+    /// Hands a task straight to `coordinator` (a Mate), which plans it and starts its Bots.
     fn dispatch_to(&self, coordinator: &str, request: DispatchRequest) -> anyhow::Result<()> {
         let _ = (coordinator, request);
         anyhow::bail!("This runtime can't send tasks to a coordinator yet.")
@@ -81,6 +79,98 @@ pub trait Runtime: Send + Sync {
     fn set_policy(&self, policy: ProjectPolicy) -> anyhow::Result<()> {
         let _ = policy;
         anyhow::bail!("This runtime can't change project settings yet.")
+    }
+    /// The Captain hands `task` to its Mate. Returns what to tell the Captain.
+    fn start_task(
+        &self,
+        project: Option<&str>,
+        task: crate::agent::TaskDraft,
+    ) -> anyhow::Result<String> {
+        let _ = (project, task);
+        anyhow::bail!("This runtime can't start tasks yet.")
+    }
+    /// Puts `question` in the user's Inbox for `caller`; the answer comes back to it.
+    fn ask_user(
+        &self,
+        caller: &crate::agent::Caller,
+        project: Option<&str>,
+        question: crate::agent::QuestionDraft,
+    ) -> anyhow::Result<String> {
+        let _ = (caller, project, question);
+        anyhow::bail!("This runtime can't ask the user yet.")
+    }
+    /// An agent posted to the feed (already saved): show it, and move its task on the
+    /// board.
+    fn feed_posted(&self, post: crate::record::FeedPost) {
+        let _ = post;
+    }
+    /// A Mate (`caller`) passes `question` up to the Captain. Returns what to tell it.
+    fn ask_up(
+        &self,
+        caller: &crate::agent::Caller,
+        project: Option<&str>,
+        question: crate::agent::QuestionDraft,
+    ) -> anyhow::Result<String> {
+        let _ = (caller, project, question);
+        anyhow::bail!("This runtime can't pass questions up yet.")
+    }
+    /// Checks whether SSH `machine` is ready for Bots running `agent` (`None`: the
+    /// caller's). Only reads. Returns the report.
+    fn check_machine(
+        &self,
+        caller: &crate::agent::Caller,
+        machine: &str,
+        agent: Option<&str>,
+    ) -> anyhow::Result<String> {
+        let _ = (caller, machine, agent);
+        anyhow::bail!("This runtime can't check machines yet.")
+    }
+    /// The Captain answers the question `ask` a Mate passed up. Returns what to tell it.
+    fn answer_mate(&self, ask: &str, answer: &str) -> anyhow::Result<String> {
+        let _ = (ask, answer);
+        anyhow::bail!("This runtime can't answer Mates yet.")
+    }
+    /// The Captain writes `text` to Mate `mate` of `project`, which gets a turn on it.
+    /// Returns what to tell the Captain.
+    fn message_mate(
+        &self,
+        project: Option<&str>,
+        mate: &str,
+        text: &str,
+    ) -> anyhow::Result<String> {
+        let _ = (project, mate, text);
+        anyhow::bail!("This runtime can't message Mates yet.")
+    }
+    /// The Captain asks to remove Mate `mate` of `project`: the user confirms first.
+    /// Returns what to tell the Captain.
+    fn remove_mate(&self, project: Option<&str>, mate: &str) -> anyhow::Result<String> {
+        let _ = (project, mate);
+        anyhow::bail!("This runtime can't remove Mates yet.")
+    }
+    /// The Captain changes a setting of `project` or of one of its Mates. Returns what to
+    /// tell the Captain.
+    fn change_setting(
+        &self,
+        project: Option<&str>,
+        change: crate::agent::SettingChange,
+    ) -> anyhow::Result<String> {
+        let _ = (project, change);
+        anyhow::bail!("This runtime can't change settings yet.")
+    }
+    /// A Mate (`caller`) acts on its Bots. Returns what to tell the Mate.
+    fn bot(
+        &self,
+        caller: &crate::agent::Caller,
+        action: crate::agent::BotAction,
+    ) -> anyhow::Result<String> {
+        let _ = (caller, action);
+        anyhow::bail!("This runtime can't run Bots yet.")
+    }
+    /// `project`'s folder, where its `.bellona/` record (feed, lessons) lives. `None`
+    /// when the runtime keeps no files.
+    fn project_dir(&self, project: &str) -> Option<std::path::PathBuf> {
+        let _ = project;
+        None
     }
 }
 
@@ -171,6 +261,10 @@ pub enum Event {
     },
     /// Adds or replaces a coordinator (matched by id).
     CoordinatorUpdated(Box<Coordinator>),
+    /// A coordinator was removed from its project. Its quests keep their history.
+    CoordinatorRemoved {
+        coordinator: CoordinatorId,
+    },
     /// Adds or replaces a worker (matched by slug) under a coordinator.
     WorkerUpdated {
         coordinator: CoordinatorId,
@@ -180,6 +274,13 @@ pub enum Event {
         coordinator: CoordinatorId,
         worker: String,
         status: WorkerStatus,
+    },
+    /// An agent posted to the feed: the board follows its status.
+    FeedPosted(Box<crate::record::FeedPost>),
+    /// Its Mate removed a worker (matched by slug).
+    WorkerRemoved {
+        coordinator: CoordinatorId,
+        worker: String,
     },
     /// A worker reported progress or checks; either one left out stays as it was.
     WorkerReported {
@@ -262,6 +363,9 @@ impl Snapshot {
             Event::CoordinatorUpdated(coordinator) => {
                 upsert(&mut self.coordinators, *coordinator, |a, b| a.id == b.id)
             }
+            Event::CoordinatorRemoved { coordinator } => {
+                self.coordinators.retain(|c| c.id != coordinator)
+            }
             Event::WorkerUpdated {
                 coordinator,
                 worker,
@@ -282,6 +386,24 @@ impl Snapshot {
                     .and_then(|c| c.workers.iter_mut().find(|w| w.slug == worker))
                 {
                     w.status = status;
+                }
+            }
+            Event::FeedPosted(post) => {
+                if !self
+                    .feed
+                    .iter()
+                    .any(|p| p.id == post.id && p.project == post.project)
+                {
+                    self.feed.push(*post);
+                }
+                crate::record::apply_statuses(self);
+            }
+            Event::WorkerRemoved {
+                coordinator,
+                worker,
+            } => {
+                if let Some(c) = self.coordinators.iter_mut().find(|c| c.id == coordinator) {
+                    c.workers.retain(|w| w.slug != worker);
                 }
             }
             Event::WorkerReported {
@@ -310,7 +432,24 @@ impl Snapshot {
                 upsert(&mut self.talk, *line, |a, b| a.id == b.id);
                 self.talk.sort_by_key(|l| l.at);
             }
-            Event::QuestUpdated(quest) => upsert(&mut self.quests, *quest, |a, b| a.id == b.id),
+            Event::QuestUpdated(quest) => {
+                let mut quest = *quest;
+                // A quest's Mates only grow, and a bare update (the engine's, when it
+                // opens the epic) keeps the history shown: it may come after Bellona's.
+                if let Some(old) = self.quests.iter().find(|q| q.id == quest.id) {
+                    let mut mates = old.coordinators.clone();
+                    for c in quest.coordinators.drain(..) {
+                        if !mates.contains(&c) {
+                            mates.push(c);
+                        }
+                    }
+                    quest.coordinators = mates;
+                    if quest.events.is_empty() {
+                        quest.events = old.events.clone();
+                    }
+                }
+                upsert(&mut self.quests, quest, |a, b| a.id == b.id)
+            }
             Event::QuestStageChanged { quest, stage, side } => self.with_quest(&quest, |q| {
                 q.stage = stage;
                 q.side = side;
@@ -390,5 +529,45 @@ fn upsert<T>(list: &mut Vec<T>, item: T, same: impl Fn(&T, &T) -> bool) {
     match list.iter_mut().find(|x| same(x, &item)) {
         Some(slot) => *slot = item,
         None => list.push(item),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bare_quest_update_keeps_its_mates_and_history() {
+        let quest = |mates: &[&str], events: Vec<QuestEvent>| Quest {
+            id: "p1:e1".into(),
+            title: "SSO".into(),
+            source: String::new(),
+            source_kind: SourceKind::Text,
+            projects: vec!["p1".into()],
+            coordinators: mates.iter().map(|m| m.to_string()).collect(),
+            stage: Stage::Intake,
+            side: None,
+            paused: false,
+            prs: Vec::new(),
+            events,
+            spend_usd: 0.0,
+            estimate_usd: None,
+        };
+        let note = QuestEvent {
+            id: "ev-1".into(),
+            at: 1,
+            kind: EventKind::Dispatch,
+            verb: "Sent to".into(),
+            text: "api".into(),
+            by: Actor::orchestrator(),
+        };
+        let mut s = Snapshot::default();
+        s.apply(Event::QuestUpdated(Box::new(quest(&["api"], vec![note]))));
+        // The engine's own update when it opened the epic, arriving late.
+        s.apply(Event::QuestUpdated(Box::new(quest(&[], Vec::new()))));
+        s.apply(Event::QuestUpdated(Box::new(quest(&["web"], Vec::new()))));
+        let q = s.quest("p1:e1").unwrap();
+        assert_eq!(q.coordinators, ["api", "web"]);
+        assert_eq!(q.events.len(), 1);
     }
 }

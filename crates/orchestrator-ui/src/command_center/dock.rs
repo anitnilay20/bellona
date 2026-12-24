@@ -1,6 +1,8 @@
 //! Talking to the orchestrator: the dock (`+` attach · input · status pill · send), the
 //! same row as a ⌘K bar, or at the foot of the side panel (§5, input placement).
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use chat_core::markdown_edit;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
@@ -48,44 +50,16 @@ impl CommandCenter {
             // What the pickers say, for the orchestrator and the worker.
             picks: self.picks.clone(),
         };
-        let ids = |cx: &Context<Self>| -> Vec<String> {
-            Self::store(cx)
-                .map(|s| s.read().coordinators.iter().map(|c| c.id.clone()).collect())
-                .unwrap_or_default()
-        };
-        let before = ids(cx);
-        // A question gets an answer in the conversation; it starts no work.
-        if orchestrator_core::talk::is_question(&request.text) {
-            if self.run(cx, |rt| rt.ask(request)) {
-                self.dock
-                    .update(cx, |input, cx| input.set_value("", window, cx));
-                self.dock_files.clear();
-                self.dock_images.clear();
-                self.cmdk_open = false;
-                self.talk_open = true;
-                self.talk_scroll.scroll_to_bottom();
-            }
-            return;
-        }
-        if self.run(cx, |rt| rt.dispatch(request)) {
+        // Every message goes to the Captain: it decides whether it's a question, work
+        // to start, setup to do first, or something to ask about.
+        if self.run(cx, |rt| rt.ask(request)) {
             self.dock
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.dock_files.clear();
             self.dock_images.clear();
             self.cmdk_open = false;
-            // A new coordinator: the one asked for, or one for a folder nobody owned.
-            let created: Vec<String> = ids(cx)
-                .into_iter()
-                .filter(|id| !before.contains(id))
-                .collect();
-            let toast = match created.first() {
-                Some(id) => {
-                    self.map.selected = Some(id.clone());
-                    format!("Created coordinator {id}")
-                }
-                None => "Sent to the orchestrator".to_string(),
-            };
-            self.show_toast(toast, cx);
+            self.talk_open = true;
+            self.talk_scroll.scroll_to_bottom();
         }
     }
 
@@ -95,29 +69,6 @@ impl CommandCenter {
         let decorations = super::markdown_input::decorations(&text, theme);
         self.dock
             .update(cx, |d, cx| d.set_decorations(decorations, cx));
-    }
-
-    /// Asks for files to send with the next task; the agent gets their paths.
-    fn attach_files(&mut self, cx: &mut Context<Self>) {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: true,
-            multiple: true,
-            prompt: Some("Attach".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await {
-                let _ = this.update(cx, |this, cx| {
-                    for p in paths {
-                        if !this.dock_files.contains(&p) {
-                            this.dock_files.push(p);
-                        }
-                    }
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
     }
 
     /// The files attached to the next task, each with an ✕.
@@ -141,10 +92,12 @@ impl CommandCenter {
                     .child(div().max_w(px(140.)).truncate().child(a.name.clone()))
                     .child(
                         Button::new(SharedString::from(format!("{id}-image-remove-{i}")))
-                            .xsmall()
+                            .icon_sm()
+                            .dim()
                             .ghost()
                             .icon(IconName::Close)
                             .tooltip("Remove")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if i < this.dock_images.len() {
                                     this.dock_images.remove(i);
@@ -171,10 +124,12 @@ impl CommandCenter {
                     .child(name)
                     .child(
                         Button::new(SharedString::from(format!("{id}-file-remove-{i}")))
-                            .xsmall()
+                            .icon_sm()
+                            .dim()
                             .ghost()
                             .icon(IconName::Close)
                             .tooltip("Remove")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if i < this.dock_files.len() {
                                     this.dock_files.remove(i);
@@ -207,22 +162,20 @@ impl CommandCenter {
             .gap_1()
             .items_center()
             .child(
-                Button::new(SharedString::from(format!("{id}-attach-button")))
-                    .small()
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .tooltip("Attach files, folders or images (or paste and drop them)")
-                    .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
+                // One Attach menu: links, screenshots, voice notes and files.
+                self.attach_menu("dock-attach-menu-inline", cx),
             )
             .child(div().flex_1())
             .child(pill(status, Token::MutedForeground, theme))
             .child(
                 Button::new(SharedString::from(format!("{id}-send")))
-                    .small()
+                    .icon_sm()
+                    .strong()
                     .primary()
                     .icon(IconName::ArrowUp)
                     .disabled(!can_send)
                     .tooltip("Send to the orchestrator (Enter)")
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| this.send_dispatch(window, cx))),
             );
         let text = div()
@@ -281,6 +234,7 @@ impl CommandCenter {
                 .group("dock-resize")
                 .tooltip(tip("Drag to resize · double-click to reset"))
                 .on_drag(DockResize, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                .pressable()
                 .on_click(cx.listener(|this, e: &ClickEvent, _, cx| {
                     if e.click_count() == 2 {
                         this.set_dock_rows(None, cx);
@@ -307,6 +261,7 @@ impl CommandCenter {
                 .with_size(px(30.))
                 .disabled(!can_send)
                 .tooltip("Send to the orchestrator (Enter)")
+                .cursor_pointer()
                 .on_click(cx.listener(|this, _, window, cx| this.send_dispatch(window, cx)));
             return v_flex()
                 .id("dock-composer")
@@ -327,15 +282,10 @@ impl CommandCenter {
                     h_flex()
                         .gap_1()
                         .items_center()
-                        .child(
-                            Button::new("dock-attach-button")
-                                .small()
-                                .ghost()
-                                .icon(IconName::Plus)
-                                .tooltip("Attach files, folders or images (or paste and drop them)")
-                                .on_click(cx.listener(|this, _, _, cx| this.attach_files(cx))),
-                        )
+                        .child(self.attach_menu("dock-attach-menu", cx))
                         .child(self.composer_pickers(cx))
+                        // Where it runs, in the dock with the other picks.
+                        .child(self.environment_picker(s, cx))
                         .child(div().flex_1())
                         .child(send),
                 );
@@ -388,6 +338,8 @@ impl CommandCenter {
             .child(
                 v_flex()
                     .id("orchestrator-dock")
+                    // Scrolling the conversation or the input doesn't move the map under it.
+                    .occlude()
                     .w_full()
                     .rounded(px(14.))
                     .bg(theme.sidebar)
@@ -412,10 +364,12 @@ impl CommandCenter {
                                 .child(div().flex_1().min_w_0().child(err))
                                 .child(
                                     Button::new("dock-error-close")
-                                        .xsmall()
+                                        .icon_sm()
+                                        .dim()
                                         .ghost()
                                         .icon(IconName::Close)
                                         .tooltip("Dismiss")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.error = None;
                                             cx.notify();
@@ -425,8 +379,6 @@ impl CommandCenter {
                     })
                     .child(self.input_row("dock", s, theme, cx)),
             )
-            // Where it runs, under the input (as in the chat).
-            .child(h_flex().pt(px(4.)).child(self.environment_picker(s, cx)))
     }
 
     /// The ⌘K bar: 560 px, top centre of the content area.

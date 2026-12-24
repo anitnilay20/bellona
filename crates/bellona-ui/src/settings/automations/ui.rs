@@ -1,3 +1,5 @@
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -5,7 +7,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -39,24 +41,22 @@ impl Render for AutomationsSettingsPage {
                         v_flex()
                             .gap(px(4.0))
                             .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Background Automations & Cron Schedules"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Recurring 5-field cron and one-shot tasks executed in isolated Git worktrees (.bellona/automations.json)."),
+                                bellona_components::hint_label(
+                                    "hint-background-automations-cron-schedules",
+                                    "Background Automations & Cron Schedules",
+                                    "Recurring 5-field cron and one-shot tasks executed in isolated Git worktrees (.bellona/automations.json).",
+                                    cx,
+                                )
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .when(unread_alerts > 0, |row| {
                         row.child(
-                            Button::new("clear-auto-alerts")
-                                .xsmall()
+                            Button::new("clear-auto-alerts").sm()
                                 .danger()
                                 .label(format!("{unread_alerts} Failure Alert(s) · Dismiss"))
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.file.clear_unread_alerts();
                                     if let Some(root) = active_project_root(cx) {
@@ -106,7 +106,7 @@ impl Render for AutomationsSettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Name"),
                                         )
-                                        .child(Input::new(&self.name_input)),
+                                        .child(Input::new(&self.name_input).field()),
                                 )
                                 .child(
                                     v_flex()
@@ -118,7 +118,7 @@ impl Render for AutomationsSettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Domain"),
                                         )
-                                        .child(Input::new(&self.domain_input)),
+                                        .child(Input::new(&self.domain_input).field()),
                                 )
                                 .child(
                                     v_flex()
@@ -134,7 +134,7 @@ impl Render for AutomationsSettingsPage {
                                                     "Cron (min hr dom mon dow)"
                                                 }),
                                         )
-                                        .child(Input::new(&self.cron_input)),
+                                        .child(Input::new(&self.cron_input).field()),
                                 ),
                         )
                         .child(
@@ -146,7 +146,7 @@ impl Render for AutomationsSettingsPage {
                                         .text_color(theme.muted_foreground)
                                         .child("Agent Prompt or Shell Command"),
                                 )
-                                .child(Input::new(&self.prompt_input)),
+                                .child(Input::new(&self.prompt_input).field()),
                         )
                         .child(
                             h_flex()
@@ -157,15 +157,13 @@ impl Render for AutomationsSettingsPage {
                                         .p(px(6.0))
                                         .anchor(Anchor::BottomLeft)
                                         .trigger(
-                                            Button::new("auto-prov-btn")
-                                                .small()
-                                                .outline()
+                                            Button::new("auto-prov-btn").sm()
                                                 .icon(IconName::Bot)
                                                 .label(prov_label)
                                                 .dropdown_caret(true)
                                                 .cursor_pointer(),
                                         )
-                                        .content(move |_, _win, cx| {
+                                        .content(bellona_components::motion::menu_content("auto-provider-popover-in", true, move |_, _win, cx| {
                                             let t = cx.theme();
                                             let pop = cx.entity().clone();
                                             v_flex()
@@ -182,8 +180,8 @@ impl Render for AutomationsSettingsPage {
                                                             let w = weak_prov.clone();
                                                             ListItem::new(("auto-prov-opt", ix))
                                                                 .w_full()
-                                                                .px(px(8.0))
-                                                                .py(px(6.0))
+                                                                .px(px(10.0))
+                                                                .py(px(8.0))
                                                                 .rounded(radius::CONTROL)
                                                                 .selected(checked)
                                                                 .cursor_pointer()
@@ -209,7 +207,7 @@ impl Render for AutomationsSettingsPage {
                                                                         .items_center()
                                                                         .child(
                                                                             div()
-                                                                                .text_xs()
+                                                                                .text_size(px(13.))
                                                                                 .text_color(
                                                                                     t.foreground,
                                                                                 )
@@ -231,12 +229,13 @@ impl Render for AutomationsSettingsPage {
                                                     ),
                                                 )
                                                 .into_any_element()
-                                        }),
+                                        })),
                                 )
                                 .child(
                                     Switch::new("auto-oneshot-sw")
                                         .checked(self.one_shot)
                                         .label("One-shot timer")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                             this.one_shot = *checked;
                                             cx.notify();
@@ -246,6 +245,7 @@ impl Render for AutomationsSettingsPage {
                                     Switch::new("auto-shell-sw")
                                         .checked(self.is_shell)
                                         .label("Run as shell command")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                             this.is_shell = *checked;
                                             cx.notify();
@@ -253,11 +253,11 @@ impl Render for AutomationsSettingsPage {
                                 )
                                 .child(div().flex_1())
                                 .child(
-                                    Button::new("auto-create-btn")
-                                        .small()
+                                    Button::new("auto-create-btn").sm().strong()
                                         .primary()
                                         .icon(IconName::Plus)
                                         .label("Save Schedule")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.add_schedule(window, cx);
                                         })),
@@ -348,6 +348,7 @@ impl Render for AutomationsSettingsPage {
                                                 .child(
                                                     Switch::new(("auto-en", ix))
                                                         .checked(sched.enabled)
+                                                        .cursor_pointer()
                                                         .on_click(cx.listener(
                                                             move |this, checked: &bool, _, cx| {
                                                                 if let Some(s) = this
@@ -368,14 +369,13 @@ impl Render for AutomationsSettingsPage {
                                                         )),
                                                 )
                                                 .child(
-                                                    Button::new(("auto-run-now", ix))
-                                                        .xsmall()
-                                                        .outline()
+                                                    Button::new(("auto-run-now", ix)).sm()
                                                         .label(if is_running {
                                                             "Running…"
                                                         } else {
                                                             "Run Now"
                                                         })
+                                                        .cursor_pointer()
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.run_now(sid, cx);
@@ -471,14 +471,14 @@ impl Render for AutomationsSettingsPage {
                                                     }),
                                             )
                                             .child(
-                                                Button::new(("auto-log-toggle", ix))
-                                                    .xsmall()
+                                                Button::new(("auto-log-toggle", ix)).sm().quiet()
                                                     .ghost()
                                                     .label(if is_open {
                                                         "Hide Logs"
                                                     } else {
                                                         "View Logs"
                                                     })
+                                                    .cursor_pointer()
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
                                                             this.expanded_run = if is_open {

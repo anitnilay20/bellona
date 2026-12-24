@@ -89,7 +89,8 @@ impl RenderOnce for SafetyToggleCard {
                             .checked(self.on.unwrap_or(false))
                             .disabled(!available)
                             .when_some(self.on_toggle.filter(|_| available), |s, f| {
-                                s.on_click(move |on: &bool, w, cx| f(*on, w, cx))
+                                s.cursor_pointer()
+                                    .on_click(move |on: &bool, w, cx| f(*on, w, cx))
                             }),
                     )
                     .child(

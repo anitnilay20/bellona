@@ -113,7 +113,7 @@ impl RemoteRun {
     }
 
     /// Runs `script` there in the login shell; its stdout.
-    fn run(&self, script: &str) -> anyhow::Result<String> {
+    pub(crate) fn run(&self, script: &str) -> anyhow::Result<String> {
         let remote = format!("exec \"${{SHELL:-/bin/sh}}\" -lc {}", shell_quote(script));
         let out = Command::new(&self.ssh)
             .args(ssh_args(&self.target, remote))

@@ -1,11 +1,12 @@
 //! The folder drop zone: idle (dashed), hot while a folder is dragged over, chosen (the
 //! folder's header, git state, file count, stack hints). ⌘O opens the chooser.
 
+use bellona_components::DesignButton as _;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    ActiveTheme as _, Sizable as _,
+    ActiveTheme as _,
     button::{Button, ButtonVariants as _},
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -104,9 +105,11 @@ impl RenderOnce for FolderDropZone {
                         .gap_2()
                         .child(
                             Button::new(SharedString::from(format!("{id}-choose")))
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .label("Choose Folder…")
+                                .cursor_pointer()
                                 .when_some(choose, |b, f| b.on_click(move |_, w, cx| f(w, cx))),
                         )
                         .child(kbd("⌘O", &theme)),
@@ -171,9 +174,11 @@ impl RenderOnce for FolderDropZone {
                             )
                             .child(
                                 Button::new(SharedString::from(format!("{id}-change")))
-                                    .xsmall()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label("Change…")
+                                    .cursor_pointer()
                                     .when_some(choose, |b, f| b.on_click(move |_, w, cx| f(w, cx))),
                             ),
                     )

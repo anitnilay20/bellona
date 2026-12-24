@@ -1,14 +1,14 @@
 ---
 name: coordinators
-description: Create a Bellona coordinator (an owner for one area of a project, with its own boundaries) when the user asks for one or when work belongs to an area no coordinator owns. Use the create_coordinator tool; check what exists first with coordinator_brief.
+description: Create a Bellona Mate (a coordinator - an owner for one area of a project, with its own boundaries) when the user asks for one or when work belongs to an area no Mate owns. Use the create_mate tool; check what exists first with list_mates and mate_brief.
 ---
 
-# Creating coordinators in Bellona
+# Creating Mates (coordinators) in Bellona
 
-A coordinator owns one area of a project: the folders it may change, and the rules its
-workers follow there. Every task in Bellona goes to a coordinator, which runs workers in
-their own worktrees. You create one with the `create_coordinator` tool of the `bellona` MCP
-server (in Claude Code: `mcp__bellona__create_coordinator`).
+A Mate (Bellona's word for a coordinator) owns one area of a project: the folders it may
+change, and the rules its Bots (workers) follow there. Every task in Bellona goes to a Mate,
+which runs Bots in their own worktrees. You create one with the `create_mate` tool of the
+`bellona` MCP server (in Claude Code: `mcp__bellona__create_mate`).
 
 ## When to create one
 
@@ -17,7 +17,7 @@ server (in Claude Code: `mcp__bellona__create_coordinator`).
   own for tasks sent from the Command Center; do it yourself when you plan work in chat.
 
 Don't create one for a single small change inside an area that already has an owner, and
-don't create two for the same folder. When unsure what exists, ask `coordinator_brief`
+don't create two for the same folder. When unsure what exists, ask `mate_brief`
 about the likely owner, or `list_needs` and `quest_status` for what is in flight.
 
 ## What to give it

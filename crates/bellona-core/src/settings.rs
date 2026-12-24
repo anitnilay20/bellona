@@ -829,10 +829,10 @@ pub struct BellonaSettings {
     pub last_active_tab: String,
     #[serde(default)]
     pub theme_name: Option<String>,
-    /// The font Bellona's interface uses; `None` is the bundled Fira Sans.
+    /// The font Bellona's interface uses; `None` is the bundled Inter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ui_font: Option<String>,
-    /// The font for code, paths and logs; `None` is the bundled Fira Code.
+    /// The font for code, paths and logs; `None` is the bundled JetBrains Mono.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_font: Option<String>,
     #[serde(default)]

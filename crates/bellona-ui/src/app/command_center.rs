@@ -14,8 +14,6 @@ use crate::settings::SettingsStore;
 
 /// How often the Command Center rereads the projects' state stores while it's showing.
 const RELOAD_EVERY: Duration = Duration::from_secs(10);
-/// How often unrouted tasks are checked against the "pick a coordinator for me" wait.
-const ROUTE_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 /// The onboarded projects and agents, as the adapter needs them.
 /// Tells the Command Center's input which agents the user onboarded, each with the models
@@ -170,9 +168,7 @@ impl super::App {
             return runtime.clone();
         }
         let (projects, accounts) = refs(&cx.global::<SettingsStore>().settings);
-        let unonboarded = orchestrator::unonboarded(&projects);
-        let (snapshot, index) =
-            orchestrator::load(&projects, &accounts, unonboarded, Clock::System.now());
+        let (snapshot, index) = orchestrator::load(&projects, &accounts, Clock::System.now());
         let store = Store::new(snapshot, Clock::System);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime = Arc::new(CoreRuntime::new(
@@ -240,20 +236,6 @@ impl super::App {
             }
         })
         .detach();
-        // Tasks nobody routed in time go to the orchestrator's best guess (checked in the
-        // Inbox), whatever the window shows.
-        let overdue = runtime.clone();
-        cx.spawn(async move |_, cx| {
-            loop {
-                cx.background_executor().timer(ROUTE_CHECK_EVERY).await;
-                let after = cx.update(|cx| {
-                    orchestrator_ui::settings::OrchestratorSettings::get(cx).auto_route_after_min
-                });
-                let after = (after > 0).then(|| i64::from(after) * 60);
-                overdue.route_overdue(Clock::System.now(), after);
-            }
-        })
-        .detach();
         // Workers also write straight to the state stores: reread them while showing.
         cx.spawn(async move |this, cx| {
             loop {
@@ -283,8 +265,7 @@ impl super::App {
         cx.spawn(async move |_, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    let unonboarded = orchestrator::unonboarded(&projects);
-                    orchestrator::load(&projects, &accounts, unonboarded, Clock::System.now())
+                    orchestrator::load(&projects, &accounts, Clock::System.now())
                 })
                 .await;
             let (mut next, index) = loaded;

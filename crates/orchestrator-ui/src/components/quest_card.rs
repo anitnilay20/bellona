@@ -2,6 +2,7 @@
 //! status tag, the title (two lines), the worker slug when titles repeat, five lane pips
 //! and PR pills. The project chip shows only while the board spans several projects.
 
+use bellona_components::Pressable;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -12,6 +13,43 @@ use orchestrator_core::{
 };
 
 use super::{CoordinatorAvatar, Gates, Handler, color, mono_chip, pill, theme};
+
+thread_local! {
+    /// Each quest's pip count and merged state when last drawn, and when it advanced
+    /// or merged (to play the pip fill and the check once).
+    static SEEN: std::cell::RefCell<std::collections::HashMap<String, Seen>> = Default::default();
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    stage: usize,
+    merged: bool,
+    advanced: u32,
+    merged_at: Option<std::time::Instant>,
+}
+
+/// Records what the card shows now; returns how many advances it has had and when it
+/// merged, if it merged while on screen.
+fn seen(id: &str, stage: usize, merged: bool) -> Seen {
+    SEEN.with(|m| {
+        let mut m = m.borrow_mut();
+        let e = m.entry(id.to_string()).or_insert(Seen {
+            stage,
+            merged,
+            advanced: 0,
+            merged_at: None,
+        });
+        if stage > e.stage {
+            e.advanced += 1;
+        }
+        if merged && !e.merged {
+            e.merged_at = Some(std::time::Instant::now());
+        }
+        e.stage = stage;
+        e.merged = merged;
+        *e
+    })
+}
 
 #[derive(IntoElement)]
 pub struct QuestCard {
@@ -25,7 +63,6 @@ pub struct QuestCard {
     boss: bool,
     stage: usize,
     pip: Token,
-    border: Token,
     merged: bool,
     prs: Vec<(String, Token)>,
     gates: Gates,
@@ -51,7 +88,6 @@ impl QuestCard {
                 .position(|l| *l == derive::lane(q.stage))
                 .unwrap_or(0),
             pip: derive::pip_tone(q),
-            border: derive::quest_border(q),
             merged: q.stage == Stage::Merged,
             prs: q
                 .prs
@@ -66,6 +102,12 @@ impl QuestCard {
     }
 
     /// Shows the project chip (the board spans several projects).
+    /// The pips to fill: the lane the card shows in (it follows a manual move).
+    pub fn stage_index(mut self, stage: usize) -> Self {
+        self.stage = stage;
+        self
+    }
+
     pub fn show_project(mut self, show: bool) -> Self {
         self.show_project = show;
         self
@@ -86,23 +128,49 @@ impl QuestCard {
 impl RenderOnce for QuestCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = theme(cx);
-        let border = if self.border == Token::Border {
-            theme.border
-        } else {
-            color(self.border, &theme)
-        };
+        let motion = bellona_components::motion::allowed(cx);
+        let history = seen(&self.id, self.stage, self.merged);
+        let ok = color(Token::Ok, &theme);
+        // Merged: a check draws itself once on a mint disc where the dot goes, then it
+        // settles to the mint dot.
+        let merged_mark = self.merged.then(|| {
+            let fresh = history
+                .merged_at
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(1500));
+            if fresh && motion {
+                bellona_components::motion::check_draw(
+                    SharedString::from(format!("{}-merged", self.id)),
+                    ok,
+                    ok.opacity(0.18),
+                    px(14.),
+                    cx,
+                )
+            } else {
+                div()
+                    .flex_none()
+                    .size(px(7.))
+                    .rounded_full()
+                    .bg(ok)
+                    .into_any_element()
+            }
+        });
+        let pip_key = SharedString::from(format!("{}-pip-{}", self.id, history.advanced));
+        let animate_pip = motion && history.advanced > 0;
         v_flex()
             .id(self.id)
             .gap_1p5()
-            .p(px(12.))
-            .rounded(px(13.))
-            .border_1()
-            .border_color(border)
+            // Lane cards are `s1`, radius 12, and carry no stroke: status
+            // shows in the chip and the pips.
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(12.))
             .bg(theme.sidebar)
             .when(self.merged, |el| el.opacity(0.7))
             .when_some(self.on_click, |el, f| {
-                el.cursor_pointer()
-                    .hover(|s| s.bg(theme.muted))
+                // Hover lifts the card 2 px onto the next surface.
+                el.relative()
+                    .press()
+                    .hover(|s| s.bg(theme.secondary).top(px(-2.)).shadow_md())
                     .on_click(move |_, w, cx| f(w, cx))
             })
             .child(
@@ -137,6 +205,7 @@ impl RenderOnce for QuestCard {
                         )
                     })
                     .child(div().flex_1().min_w(px(4.)))
+                    .children(merged_mark)
                     .when(self.boss && self.gates.levels, |el| {
                         el.child(pill("boss", Token::MutedForeground, &theme))
                     })
@@ -167,16 +236,27 @@ impl RenderOnce for QuestCard {
                 )
             })
             // Five pips, one per lane, filled up to the quest's lane.
+            // The newest pip fills left to right over `t-base` when the stage advances.
             .child(h_flex().gap(px(3.)).children((0..5).map(|ix| {
-                div()
+                let fill = color(self.pip, &theme);
+                let pip = div()
                     .flex_1()
                     .h(px(3.))
                     .rounded_full()
-                    .bg(if ix <= self.stage {
-                        color(self.pip, &theme)
-                    } else {
-                        theme.muted
-                    })
+                    .overflow_hidden()
+                    .bg(theme.accent);
+                if ix < self.stage || (ix == self.stage && !animate_pip) {
+                    pip.bg(fill).into_any_element()
+                } else if ix == self.stage {
+                    pip.child(div().h_full().rounded_full().bg(fill).with_animation(
+                        pip_key.clone(),
+                        Animation::new(bellona_components::motion::T_BASE),
+                        |el, d| el.w(relative(bellona_components::motion::e_out(d))),
+                    ))
+                    .into_any_element()
+                } else {
+                    pip.into_any_element()
+                }
             })))
             .when(!self.prs.is_empty(), |el| {
                 el.child(

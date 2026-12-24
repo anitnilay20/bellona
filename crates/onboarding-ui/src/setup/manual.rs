@@ -2,6 +2,9 @@
 //! an SSH host, a cloud environment). Save needs a passing test; a combination that can't
 //! be tested yet is saved as unverified.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::{Pressable, hint_label};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
@@ -415,6 +418,7 @@ impl ManualForm {
                         el.text_color(theme.muted_foreground)
                             .hover(|s| s.text_color(theme.foreground))
                     })
+                    .press()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         f(this, value, cx);
                         this.result = Verification::Unverified;
@@ -425,9 +429,35 @@ impl ManualForm {
             }))
     }
 
+    /// A labelled field. The hint explains the label, so it's the label's tooltip.
     fn field(
         label: &'static str,
         hint: Option<&'static str>,
+        body: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        let theme = cx.theme();
+        let name = div().text_color(theme.foreground).child(label);
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().flex().gap_1().text_xs().map(|el| match hint {
+                Some(h) => el.child(hint_label(
+                    SharedString::from(format!("manual-hint-{label}")),
+                    name,
+                    h.trim_start_matches("· "),
+                    cx,
+                )),
+                None => el.child(name),
+            }))
+            .child(body)
+    }
+
+    /// A labelled field whose note states a trust fact, so it stays visible.
+    fn field_noted(
+        label: &'static str,
+        note: &'static str,
         body: impl IntoElement,
         cx: &App,
     ) -> Div {
@@ -442,9 +472,7 @@ impl ManualForm {
                     .gap_1()
                     .text_xs()
                     .child(div().text_color(theme.foreground).child(label))
-                    .when_some(hint, |el, h| {
-                        el.child(div().text_color(theme.muted_foreground).child(h))
-                    }),
+                    .child(div().text_color(theme.muted_foreground).child(note)),
             )
             .child(body)
     }
@@ -461,9 +489,9 @@ impl ManualForm {
                 .child("No hosts yet.")
                 .child(
                     Button::new("manual-env-add")
-                        .xsmall()
-                        .outline()
+                        .sm()
                         .label("Add one in Settings › Environments")
+                        .cursor_pointer()
                         .on_click(
                             cx.listener(|_, _, _, cx| cx.emit(ManualEvent::OpenEnvironments)),
                         ),
@@ -489,10 +517,11 @@ impl ManualForm {
                     .items_center()
                     .rounded(px(R_CONTROL))
                     .border_1()
-                    .border_color(if on { theme.foreground } else { theme.border })
+                    .border_color(if on { theme.ring } else { theme.border })
                     .text_sm()
                     .font_family(theme.mono_font_family.clone())
                     .cursor_pointer()
+                    .pressable()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.env = Some(id.clone());
                         this.result = Verification::Unverified;
@@ -635,9 +664,11 @@ impl Render for ManualForm {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Add an agent manually"))
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                    .child(hint_label(
+                        "manual-title",
+                        div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Add an agent manually"),
                         "For a binary Bellona didn't find, an HTTP API, a protocol server, or an agent that runs on another machine. Two choices shape the form: what the agent is, and where it runs.",
+                        cx,
                     )),
             )
             .child(Self::field(
@@ -672,18 +703,11 @@ impl Render for ManualForm {
                 div()
                     .flex()
                     .gap_3()
-                    .child(div().flex_1().child(Self::field("Display name", None, Input::new(&self.name).small(), cx)))
+                    .child(div().flex_1().child(Self::field("Display name", None, Input::new(&self.name).field_sm().small(), cx)))
                     .child(Self::field(
                         "Identity",
-                        None,
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Monogram::new(mono, color))
-                            .child(div().w(px(220.)).text_xs().text_color(theme.muted_foreground).child(
-                                "Monogram from the name; the colour comes from the identity palette and is never a status colour.",
-                            )),
+                        Some("Monogram from the name; the colour comes from the identity palette and is never a status colour."),
+                        div().flex().items_center().gap_2().child(Monogram::new(mono, color)),
                         cx,
                     )),
             )
@@ -707,13 +731,12 @@ impl Render for ManualForm {
                                 .flex()
                                 .gap_1p5()
                                 .font_family(theme.mono_font_family.clone())
-                                .child(div().flex_1().child(Input::new(&self.binary).small()))
+                                .child(div().flex_1().child(Input::new(&self.binary).field_sm().small()))
                                 .when(place == Place::Local, |el| {
                                     el.child(
-                                        Button::new("manual-pick")
-                                            .small()
-                                            .outline()
+                                        Button::new("manual-pick").sm()
                                             .label("Pick…")
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, window, cx| this.pick_binary(window, cx))),
                                     )
                                 }),
@@ -722,12 +745,12 @@ impl Render for ManualForm {
                         .child(div().flex_1().child(Self::field(
                             "Default args",
                             None,
-                            div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.args).small()),
+                            div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.args).field_sm().small()),
                             cx,
                         ))),
                 )
                 .when(place == Place::Ssh, |el| {
-                    el.child(Self::field("Remote work dir", None, Input::new(&self.remote_dir).small(), cx))
+                    el.child(Self::field("Remote work dir", None, Input::new(&self.remote_dir).field_sm().small(), cx))
                 })
                 .child(Self::field(
                     "Environment overrides",
@@ -760,12 +783,12 @@ impl Render for ManualForm {
                             ),
                             cx,
                         ))
-                        .child(div().flex_1().child(Self::field("Model", None, Input::new(&self.model).small(), cx))),
+                        .child(div().flex_1().child(Self::field("Model", None, Input::new(&self.model).field_sm().small(), cx))),
                 )
-                .child(Self::field("Base URL", None, Input::new(&self.base_url).small(), cx))
-                .child(Self::field(
+                .child(Self::field("Base URL", None, Input::new(&self.base_url).field_sm().small(), cx))
+                .child(Self::field_noted(
                     "Secret",
-                    Some("· read at run time, never stored or shown by Bellona"),
+                    "· read at run time, never stored or shown by Bellona",
                     div()
                         .flex()
                         .gap_1p5()
@@ -784,7 +807,7 @@ impl Render for ManualForm {
                                 .gap_1()
                                 .font_family(theme.mono_font_family.clone())
                                 .child(div().text_sm().text_color(theme.muted_foreground).child(if keychain { "keychain:" } else { "env:" }))
-                                .child(div().flex_1().child(Input::new(&self.secret).small())),
+                                .child(div().flex_1().child(Input::new(&self.secret).field_sm().small())),
                         ),
                     cx,
                 ))
@@ -793,7 +816,7 @@ impl Render for ManualForm {
                 el.child(Self::field(
                     "Command",
                     Some("· stdio; HTTP transports can be saved but won't verify yet"),
-                    div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.command).small()),
+                    div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.command).field_sm().small()),
                     cx,
                 ))
             })
@@ -809,27 +832,32 @@ impl Render for ManualForm {
                             .gap_1()
                             .text_sm()
                             .cursor_pointer()
+                            .pressable()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.adv_open = !this.adv_open;
                                 cx.notify();
                             }))
-                            .child(if self.adv_open { "▾ Advanced" } else { "▸ Advanced" })
-                            .child(div().text_color(theme.muted_foreground).child("· command template, slash commands, skill folders")),
+                            .child(hint_label(
+                                "manual-adv-hint",
+                                div().child(if self.adv_open { "▾ Advanced" } else { "▸ Advanced" }),
+                                "command template, slash commands, skill folders",
+                                cx,
+                            )),
                     )
                     .when(self.adv_open, |el| {
                         el.when(kind == AgentKind::Cli, |el| {
                             el.child(Self::field(
                                 "Command template",
                                 Some("· {binary} {args} {prompt}"),
-                                div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.template).small()),
+                                div().font_family(theme.mono_font_family.clone()).child(Input::new(&self.template).field_sm().small()),
                                 cx,
                             ))
                         })
-                        .child(Self::field("Skill folders", Some("· comma separated"), Input::new(&self.skills).small(), cx))
+                        .child(Self::field("Skill folders", Some("· comma separated"), Input::new(&self.skills).field_sm().small(), cx))
                         .child(Self::field(
                             "Chat slash commands",
                             Some("· name: template; separated by ;"),
-                            Input::new(&self.slash).small(),
+                            Input::new(&self.slash).field_sm().small(),
                             cx,
                         ))
                     }),
@@ -840,12 +868,11 @@ impl Render for ManualForm {
                     .items_center()
                     .gap_3()
                     .child(
-                        Button::new("manual-test")
-                            .small()
-                            .outline()
+                        Button::new("manual-test").sm()
                             .loading(self.testing)
                             .disabled(!can_test || self.testing)
                             .label(if self.testing { "Testing…" } else { "Test connection" })
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.test(cx))),
                     )
                     .child(note_text(
@@ -933,26 +960,30 @@ impl Render for ManualForm {
                     )
                     .child(
                         Button::new("manual-cancel")
-                            .small()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label("Cancel")
+                            .cursor_pointer()
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(ManualEvent::Cancel))),
                     )
                     .when(!can_test || failed, |el| {
                         el.child(
                             Button::new("manual-save-unverified")
-                                .small()
-                                .outline()
+                                .sm()
                                 .label("Save as unverified")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.save(true, cx))),
                         )
                     })
                     .child(
                         Button::new("manual-save")
-                            .small()
+                            .sm()
+                            .strong()
                             .primary()
                             .disabled(!passed)
                             .label("Save agent")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.save(false, cx))),
                     ),
             )

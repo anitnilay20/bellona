@@ -1,6 +1,9 @@
 //! ⌘⇧F: text search across the project, in the sidebar. Results group by file; clicking
 //! one opens the file at the match.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -210,13 +213,16 @@ impl Render for SearchPanel {
                     .px_2()
                     .gap_1()
                     .child(
-                        div()
-                            .flex_1()
-                            .child(Input::new(&self.input).small().prefix(IconName::Search)),
+                        div().flex_1().child(
+                            Input::new(&self.input)
+                                .field_sm()
+                                .small()
+                                .prefix(IconName::Search),
+                        ),
                     )
                     .child(
                         Button::new("case-sensitive")
-                            .small()
+                            .sm()
                             .map(|b| {
                                 if self.case_sensitive {
                                     b.primary()
@@ -226,6 +232,7 @@ impl Render for SearchPanel {
                             })
                             .label("Aa")
                             .tooltip("Match case")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.case_sensitive = !this.case_sensitive;
                                 this.schedule(Duration::ZERO, cx);
@@ -328,6 +335,7 @@ impl Render for SearchPanel {
                                                         .with_highlights(vec![(range, style)]),
                                                 ),
                                         )
+                                        .press()
                                         .on_click(
                                             cx.listener(move |this, _, _, cx| this.open(ix, cx)),
                                         )

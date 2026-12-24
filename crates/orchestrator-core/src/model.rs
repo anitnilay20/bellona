@@ -48,6 +48,10 @@ pub struct Snapshot {
     /// Where workers can run, as set up in Bellona's settings.
     #[serde(default)]
     pub environments: Vec<RunEnvironment>,
+    /// What the agents posted, every version, oldest first (see [`crate::record`]). The
+    /// Live feed shows the latest per task, and the board takes its columns from them.
+    #[serde(default)]
+    pub feed: Vec<crate::record::FeedPost>,
 }
 
 /// Somewhere workers can run: this computer, another one over SSH, or a cloud service.
@@ -120,6 +124,10 @@ pub struct TalkLine {
 pub struct ProposedTask {
     pub text: String,
     pub coordinator: Option<CoordinatorId>,
+    /// The routing rule that picked the coordinator ("it owns web/"), for the row's
+    /// tooltip.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl Snapshot {

@@ -1,8 +1,16 @@
 //! The daily recap (§7I): the headline with the streak, six stats, the week's merges and
 //! waiting items, spend by agent and project, usage-window peaks, what finished, the
 //! coordinators that levelled (Full only), what's still open, and the cleanup line.
+//!
+//! Bellona 2: nothing here is yellow (yellow means "needs you"). "Inbox zero" and
+//! "merged" are mint dots, level text is plain muted text, and "How XP and level-ups
+//! work" is an expander.
 
-use gpui_kit::component::{Theme, h_flex, v_flex};
+use std::cell::Cell;
+
+use bellona_components::Pressable;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
@@ -13,6 +21,27 @@ use orchestrator_core::{
 
 use super::CommandCenter;
 use crate::components::{Gates, bar, color};
+
+thread_local! {
+    /// "How XP and level-ups work" is open (collapsed by default).
+    static XP_OPEN: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A 7 px status dot.
+fn dot(tone: Hsla) -> Div {
+    div().flex_none().size(px(7.)).rounded_full().bg(tone)
+}
+
+/// `● label`: a status dot and a short muted label.
+fn dot_label(tone: Hsla, label: impl Into<SharedString>, theme: &Theme) -> Div {
+    h_flex()
+        .gap_1p5()
+        .items_center()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(dot(tone))
+        .child(label.into())
+}
 
 /// The user's offset from UTC in seconds, read once from the system.
 pub(crate) fn utc_offset() -> i64 {
@@ -60,8 +89,6 @@ fn card(theme: &Theme) -> Div {
         .gap_2()
         .p_3()
         .rounded(px(12.))
-        .border_1()
-        .border_color(theme.border)
         .bg(theme.sidebar)
 }
 
@@ -99,7 +126,8 @@ fn spend_bars(rows: &[(String, f64)], theme: &Theme) -> Div {
         }))
 }
 
-/// Seven pairs of bars: merged (green) and waiting items (amber).
+/// Seven pairs of bars: merged (mint) and waiting items (grey; nothing on the recap is
+/// yellow).
 fn week(days: &[DayBar], theme: &Theme) -> Div {
     let top = days
         .iter()
@@ -108,7 +136,7 @@ fn week(days: &[DayBar], theme: &Theme) -> Div {
         .unwrap_or(0)
         .max(1) as f32;
     let tall = 64.;
-    let (ok, warn) = (color(Token::Ok, theme), color(Token::Warn, theme));
+    let (ok, warn) = (color(Token::Ok, theme), theme.muted_foreground.opacity(0.6));
     h_flex().gap_3().items_end().children(days.iter().map(|d| {
         let h = |n: u32| px((n as f32 / top * tall).max(if n > 0 { 3. } else { 1. }));
         v_flex()
@@ -175,11 +203,64 @@ impl CommandCenter {
                             .text_color(theme.muted_foreground)
                             .child(item.stage.clone()),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, _, cx| match &need {
                         Some(need) => this.open_inbox_at(Some(need), cx),
                         None => this.open_quest(quest.clone(), cx),
                     }))
             }))
+    }
+
+    /// "How XP and level-ups work": collapsed by default; a click opens it.
+    fn xp_expander(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let open = XP_OPEN.with(Cell::get);
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .id("recap-xp")
+                    .gap_1()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .rounded(px(8.))
+                    .px_1()
+                    .mx(px(-4.))
+                    .pressable()
+                    .child(
+                        Icon::new(if open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .xsmall(),
+                    )
+                    .child("How XP and level-ups work")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        XP_OPEN.with(|o| o.set(!o.get()));
+                        cx.notify();
+                    })),
+            )
+            .when(open, |el| {
+                el.child(bellona_components::motion::arrive(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "A coordinator earns {} XP for each quest merged without rework. \
+                             Level 2 takes 100 XP, level 3 another 200, and so on. A level \
+                             never changes a rule by itself: reaching one offers the next \
+                             approval step in Needs you, at most once a day.",
+                            orchestrator_core::levels::XP_PER_QUEST
+                        )),
+                    "recap-xp-body",
+                    8.0,
+                    bellona_components::motion::T_BASE,
+                    std::time::Duration::ZERO,
+                    bellona_components::motion::e_out,
+                    cx,
+                ))
+            })
     }
 
     pub(super) fn recap_view(
@@ -200,6 +281,10 @@ impl CommandCenter {
             )
         }));
         let (streak, levels) = (gates.streak, gates.levels);
+        let inbox_zero = !s
+            .needs
+            .iter()
+            .any(|n| n.state == orchestrator_core::model::NeedState::Open);
         let stats = h_flex()
             .w_full()
             .flex_wrap()
@@ -212,21 +297,23 @@ impl CommandCenter {
                     .gap_0p5()
                     .p_3()
                     .rounded(px(10.))
-                    .border_1()
-                    .border_color(theme.border)
+                    .bg(theme.sidebar)
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(value.clone()),
                     )
-                    .child(
+                    .child(if label == "PRs merged" {
+                        // Merged reads as a mint dot.
+                        dot_label(color(Token::Ok, theme), label.clone(), theme)
+                    } else {
                         div()
                             .text_xs()
                             .truncate()
                             .text_color(theme.muted_foreground)
-                            .child(label.clone()),
-                    )
+                            .child(label.clone())
+                    })
             }));
         let windows = v_flex()
             .gap_1()
@@ -242,7 +329,7 @@ impl CommandCenter {
                 let tone = if *pct >= 90 {
                     Token::Bad
                 } else if *pct >= 70 {
-                    Token::Warn
+                    Token::Info
                 } else {
                     Token::Ok
                 };
@@ -275,10 +362,22 @@ impl CommandCenter {
                             .child(r.headline(streak)),
                     )
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Today so far. A summary goes out each morning."),
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .when(inbox_zero, |el| {
+                                el.child(dot_label(color(Token::Ok, theme), "Inbox zero", theme))
+                            })
+                            .child(
+                                div()
+                                    .id("recap-when")
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .tooltip(crate::components::tip(
+                                        "A summary goes out each morning",
+                                    ))
+                                    .child("Today so far"),
+                            ),
                     ),
             )
             .child(stats)
@@ -297,8 +396,12 @@ impl CommandCenter {
                                     .gap_3()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("■ merged".to_string())
-                                    .child("■ needed you".to_string()),
+                                    .child(dot_label(color(Token::Ok, theme), "merged", theme))
+                                    .child(dot_label(
+                                        theme.muted_foreground.opacity(0.6),
+                                        "needed you",
+                                        theme,
+                                    )),
                             ),
                     )
                     .child(
@@ -329,7 +432,12 @@ impl CommandCenter {
                         el.child(
                             card(theme)
                                 .child(heading("COORDINATORS", theme))
-                                .child(list(&r.coordinators, "No level changes today.", theme)),
+                                // Level text is plain muted text.
+                                .child(
+                                    list(&r.coordinators, "No level changes today.", theme)
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(self.xp_expander(theme, cx)),
                         )
                     })
                     .child(

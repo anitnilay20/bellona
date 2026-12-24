@@ -95,7 +95,45 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
         "coordinators",
         include_str!("../skills/coordinators/SKILL.md"),
     ),
+    (
+        "bellona-captain",
+        include_str!("../skills/bellona-captain/SKILL.md"),
+    ),
+    (
+        "bellona-mate",
+        include_str!("../skills/bellona-mate/SKILL.md"),
+    ),
+    (
+        "bellona-bot",
+        include_str!("../skills/bellona-bot/SKILL.md"),
+    ),
 ];
+
+/// The built-in skill for a Bellona role (`captain`, `mate` or `bot`; the older
+/// `orchestrator`, `coordinator`, `worker` work too).
+pub fn role_skill_name(role: &str) -> Option<&'static str> {
+    match role {
+        "captain" | "orchestrator" => Some("bellona-captain"),
+        "mate" | "coordinator" => Some("bellona-mate"),
+        "bot" | "worker" => Some("bellona-bot"),
+        _ => None,
+    }
+}
+
+/// A role's skill without its frontmatter, for agents that don't load skill files: Bellona
+/// puts this text in their first prompt instead.
+pub fn role_skill_text(role: &str) -> Option<&'static str> {
+    let name = role_skill_name(role)?;
+    let (_, body) = BUILTIN_SKILLS.iter().find(|(n, _)| *n == name)?;
+    Some(strip_frontmatter(body))
+}
+
+fn strip_frontmatter(body: &str) -> &str {
+    body.strip_prefix("---")
+        .and_then(|rest| rest.split_once("\n---"))
+        .map_or(body, |(_, after)| after)
+        .trim_start()
+}
 
 /// Where Bellona keeps its own skills, rewritten on every start so they match this build.
 pub fn builtin_skills_dir() -> PathBuf {
@@ -152,13 +190,13 @@ Full guide: {}",
 /// form of the built-in `coordinators` skill, pointing at the full guide.
 pub fn coordinators_mcp_instructions(guide: &Path) -> String {
     format!(
-        "Bellona runs work through coordinators: each owns one area of a project (its folders) \
-and the rules its workers follow there. When the user asks for a coordinator, or work belongs \
-to a folder no coordinator owns, call create_coordinator with a short name, the folders it \
-owns as globs relative to the project, and only the boundaries the user set or the repository \
-makes obvious (exclude, protected, autonomy, budget_usd, max_workers, ask_before_merge, \
-brief). Check what exists first with coordinator_brief. Never widen a coordinator's folders \
-or loosen its guards unless the user asks.\n\
+        "Bellona runs work through Mates (coordinators): each owns one area of a project (its \
+folders) and the rules its Bots (workers) follow there. When the user asks for a Mate or a \
+coordinator, or work belongs to a folder no Mate owns, call create_mate with a short name, the \
+folders it owns as globs relative to the project, and only the boundaries the user set or the \
+repository makes obvious (exclude, protected, autonomy, budget_usd, max_workers, \
+ask_before_merge, brief). Check what exists first with list_mates and mate_brief. Never widen \
+a Mate's folders or loosen its guards unless the user asks.\n\
 Full guide: {}",
         guide.display()
     )
@@ -595,6 +633,26 @@ mod tests {
         install_builtin_skills_in(&dir).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), BUILTIN_SKILLS[0].1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_role_has_a_skill_and_a_prompt_fallback() {
+        for (role, name) in [
+            ("captain", "bellona-captain"),
+            ("mate", "bellona-mate"),
+            ("bot", "bellona-bot"),
+        ] {
+            assert_eq!(role_skill_name(role), Some(name));
+            let raw = BUILTIN_SKILLS.iter().find(|(n, _)| *n == name).unwrap().1;
+            let (parsed, description) = parse_skill_metadata(raw, "x");
+            assert_eq!(parsed, name);
+            assert!(!description.is_empty());
+            let text = role_skill_text(role).unwrap();
+            assert!(text.starts_with("# Being"), "{role}: {text:.40}");
+            assert!(!text.contains("description:"));
+        }
+        assert_eq!(role_skill_name("coordinator"), Some("bellona-mate"));
+        assert_eq!(role_skill_text("someone"), None);
     }
 
     #[test]

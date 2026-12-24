@@ -9,6 +9,7 @@
 //!
 //! Each reads the installed [`Store`].
 
+use bellona_components::Pressable;
 use std::rc::Rc;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -202,8 +203,7 @@ impl RenderOnce for WorkerList {
                     .text_sm()
                     .when(selected, |el| el.bg(theme.sidebar_accent))
                     .when_some(f, |el, f| {
-                        el.cursor_pointer()
-                            .on_click(move |_, w, cx| f(&target, w, cx))
+                        el.pressable().on_click(move |_, w, cx| f(&target, w, cx))
                     })
                     .child(
                         div()

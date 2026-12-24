@@ -62,7 +62,7 @@ impl ActionCard {
 }
 
 impl RenderOnce for ActionCard {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
         let t = cx.theme();
         let card_bg = t.muted;
@@ -74,6 +74,11 @@ impl RenderOnce for ActionCard {
         } else {
             t.secondary
         };
+
+        let hover_bg = t.accent;
+        let (fill, on_hover) =
+            crate::press::eased_hover(&self.id, Some(card_bg), hover_bg, window, cx);
+        let press = crate::press::press_bg();
 
         let mut badge = IconSquircle::new(self.icon);
         if let Some(bg) = self.icon_bg {
@@ -91,9 +96,9 @@ impl RenderOnce for ActionCard {
             .gap(px(12.0))
             .p(px(14.0))
             .rounded(radius::CARD)
-            .bg(card_bg)
-            .border_1()
-            .border_color(border)
+            .bg(fill)
+            .on_hover(on_hover)
+            .active(move |s| s.bg(press))
             .cursor_pointer()
             .child(
                 h_flex()

@@ -3,6 +3,8 @@
 //! missing one (in the docked terminal, where the user sees the command run), and
 //! restarting. Below them, the MCP server for AI agents.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
@@ -259,6 +261,7 @@ impl SettingsView {
                         Switch::new(("server-enabled", n))
                             .checked(settings.enabled)
                             .tooltip("Use this server")
+                            .cursor_pointer()
                             .on_click(move |on: &bool, _, cx| {
                                 let on = *on;
                                 LspStore::global(cx).update(cx, |store, cx| {
@@ -312,11 +315,12 @@ impl SettingsView {
                                 )
                                 .child(
                                     Button::new(("install", n * 100 + k))
-                                        .small()
+                                        .sm()
                                         .map(|b| if k == 0 { b.primary() } else { b.outline() })
                                         .icon(IconName::SquareTerminal)
                                         .label("Install")
                                         .tooltip("Runs this command in the terminal below")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(move |_, _, _, cx| {
                                             cx.emit(SettingsEvent::RunCommand(command.clone()))
                                         })),
@@ -338,7 +342,7 @@ impl SettingsView {
                                         .text_color(theme.muted_foreground)
                                         .child("Program"),
                                 )
-                                .child(Input::new(&fields.program).small()),
+                                .child(Input::new(&fields.program).field_sm().small()),
                         )
                         .child(
                             v_flex()
@@ -350,7 +354,7 @@ impl SettingsView {
                                         .text_color(theme.muted_foreground)
                                         .child("Arguments"),
                                 )
-                                .child(Input::new(&fields.args).small()),
+                                .child(Input::new(&fields.args).field_sm().small()),
                         ),
                 )
                 .child(
@@ -358,11 +362,11 @@ impl SettingsView {
                         .gap_2()
                         .child(
                             Button::new(("restart", n))
-                                .small()
-                                .outline()
+                                .sm()
                                 .icon(IconName::Redo)
                                 .label("Restart")
                                 .disabled(instances.is_empty())
+                                .cursor_pointer()
                                 .on_click(move |_, _, cx| {
                                     LspStore::global(cx)
                                         .update(cx, |store, cx| store.restart(id, cx));
@@ -370,10 +374,12 @@ impl SettingsView {
                         )
                         .child(
                             Button::new(("homepage", n))
-                                .small()
+                                .sm()
+                                .quiet()
                                 .ghost()
                                 .icon(IconName::ExternalLink)
                                 .label("Homepage")
+                                .cursor_pointer()
                                 .on_click(move |_, _, cx| {
                                     bellona_components::links::open(spec.homepage, cx)
                                 }),
@@ -410,10 +416,12 @@ impl SettingsView {
         };
         let permission_button = |id: &'static str, label: &'static str, value: Permission| {
             Button::new(id)
-                .small()
+                .sm()
+                .quiet()
                 .ghost()
                 .label(label)
                 .selected(config.permission == value)
+                .cursor_pointer()
                 .on_click(move |_, _, cx| agent::set_permission(value, cx))
         };
         let mono_box = |text: String| {
@@ -455,6 +463,7 @@ impl SettingsView {
                         Switch::new("agent-enabled")
                             .checked(config.enabled)
                             .tooltip("Run the MCP server")
+                            .cursor_pointer()
                             .on_click(|on: &bool, _, cx| agent::set_enabled(*on, cx)),
                     ),
             )
@@ -485,10 +494,10 @@ impl SettingsView {
                     .child(div().text_xs().text_color(theme.muted_foreground).child("Add it to Claude Code (run this in a terminal):"))
                     .child(
                         h_flex().gap_2().items_center().child(mono_box(setup)).child(
-                            Button::new("agent-copy-setup")
-                                .small()
+                            Button::new("agent-copy-setup").sm().strong()
                                 .primary()
                                 .label("Copy")
+                                .cursor_pointer()
                                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))),
                         ),
                     )
@@ -498,19 +507,18 @@ impl SettingsView {
                     h_flex()
                         .gap_2()
                         .children(json.map(|json| {
-                            Button::new("agent-copy-json")
-                                .small()
-                                .outline()
+                            Button::new("agent-copy-json").sm()
                                 .label("Copy JSON config")
                                 .tooltip("An mcpServers entry, for clients set up with JSON")
+                                .cursor_pointer()
                                 .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(json.clone())))
                         }))
                         .child(
-                            Button::new("agent-reset-token")
-                                .small()
+                            Button::new("agent-reset-token").sm().quiet()
                                 .ghost()
                                 .label("Reset token")
                                 .tooltip("Agents set up with the old token stop working until set up again")
+                                .cursor_pointer()
                                 .on_click(|_, _, cx| {
                                     let _ = agent::reset_token(cx);
                                 }),
@@ -554,21 +562,20 @@ impl Render for SettingsView {
                         .items_center()
                         .child(div().flex_1().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child("Language servers"))
                         .child(
-                            Button::new("check-again")
-                                .small()
-                                .outline()
+                            Button::new("check-again").sm()
                                 .icon(IconName::Search)
                                 .label(if checking { "Checking…" } else { "Check again" })
                                 .disabled(checking)
+                                .cursor_pointer()
                                 .on_click(|_, _, cx| LspStore::global(cx).update(cx, |store, cx| store.recheck(cx))),
                         )
                         .child(
-                            Button::new("edit-settings-file")
-                                .small()
+                            Button::new("edit-settings-file").sm().quiet()
                                 .ghost()
                                 .icon(IconName::File)
                                 .label("Edit JSON")
                                 .tooltip(format!("{}: initialization options and settings per server", config_path.display()))
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     let path = config_path.clone();
                                     if !path.exists() {

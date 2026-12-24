@@ -47,8 +47,8 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
 pub use command_center::{
-    AgentChoice, ChatFactory, CommandCenter, CommandCenterEvent, HomeLink, ModelChoice, Screen,
-    SidebarCoordinator, SidebarSummary, coordinator_mark, set_agent_choices,
+    AgentChoice, ChatFactory, CommandCenter, CommandCenterEvent, HomeLink, LogoSignals,
+    ModelChoice, Screen, SidebarCoordinator, SidebarSummary, coordinator_mark, set_agent_choices,
 };
 pub use rules::{RULE_SECTIONS, RulesView};
 pub use settings::{OrchestratorSettings, update_settings};

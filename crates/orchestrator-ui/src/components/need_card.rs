@@ -2,20 +2,30 @@
 //!
 //! - **Compact** (rail, strip): kind pill and age, who asked, the question, why it
 //!   reached you, then the recommended option, the alternative and Reply….
-//! - **Full** (Inbox): adds the `escalated via` pill, numbered option buttons (a click
-//!   sends it; the recommendation is marked), the reply field (with its own Send), what
-//!   is blocked, and the footer (Always do this · Snooze 1 h · Let the orchestrator decide,
-//!   and the kind's primary action only when there's nothing to pick).
+//! - **Full** (Inbox): only the focused card opens; the others are one line (kind, path,
+//!   question, age). The open card adds who it was escalated via, numbered option buttons
+//!   (a click sends it; the recommendation is marked), the reply field (with its own
+//!   Send), what is blocked, and the footer: Always do this, the kind's primary action
+//!   only when there's nothing to pick, and one ⋯ menu (Snooze 1 h, Let the orchestrator
+//!   decide). The top card has a 3 px yellow inset on its left edge.
 //! - **Floating** (calm Command Center, over the canvas): kind pill · `coordinator · age`
 //!   · Inbox, the short mono path (the whole one on hover), the question in two lines, the
-//!   reason only after "Why me?", the answers, then Why me? · Snooze · Delegate · `+n
-//!   more` · `?` (the keys, inline).
+//!   reason only after "Why me?", the answers, then Why me? · `+n more` · ⋯ (Snooze,
+//!   Delegate, Keyboard shortcuts).
 
+use bellona_components::DesignButton as _;
+use std::rc::Rc;
+
+use bellona_components::Pressable;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Selectable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    h_flex, v_flex,
+    h_flex,
+    list::ListItem,
+    popover::Popover,
+    v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -25,7 +35,7 @@ use orchestrator_core::{
     text,
 };
 
-use super::{Gates, Handler, IndexHandler, pill, theme};
+use super::{Gates, Handler, IndexHandler, color, pill, theme};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum NeedCardMode {
@@ -53,6 +63,7 @@ pub struct NeedCard {
     evidence: Vec<(String, Token)>,
     reply: Option<AnyElement>,
     focused: bool,
+    top: bool,
     picked: Option<usize>,
     always: bool,
     gates: Gates,
@@ -100,6 +111,7 @@ impl NeedCard {
             evidence: Vec::new(),
             reply: None,
             focused: false,
+            top: false,
             picked: None,
             always: false,
             gates,
@@ -169,9 +181,16 @@ impl NeedCard {
         self
     }
 
-    /// The 2 px `foreground` ring of the card the keys act on.
+    /// The card the keys act on: a 2 px `accent-text` ring (and, in the Inbox, the only
+    /// open card).
     pub fn focused(mut self, focused: bool) -> Self {
         self.focused = focused;
+        self
+    }
+
+    /// Full: the first card in the list, marked by a 3 px yellow inset on its left edge.
+    pub fn top(mut self, top: bool) -> Self {
+        self.top = top;
         self
     }
 
@@ -250,6 +269,8 @@ fn option_button(id: SharedString, label: impl Into<SharedString>) -> Button {
     let label: SharedString = label.into();
     let long = label.chars().count() > LONG_LABEL;
     Button::new(id)
+        .md()
+        .cursor_pointer()
         .max_w_full()
         .min_w_0()
         .label(label.clone())
@@ -262,6 +283,51 @@ fn button(id: &str, label: impl Into<SharedString>, f: Option<Handler>) -> Butto
         Some(f) => b.on_click(move |_, w, cx| f(w, cx)),
         None => b,
     }
+}
+
+/// One ⋯ menu for a card's secondary actions: (label, action, destructive).
+fn more_menu(id: SharedString, items: Vec<(&'static str, Handler, bool)>) -> Popover {
+    let items = Rc::new(items);
+    Popover::new(id.clone())
+        .p(px(4.))
+        .anchor(Anchor::BottomRight)
+        .trigger(
+            Button::new(SharedString::from(format!("{id}-trigger")))
+                .icon_sm()
+                .dim()
+                .ghost()
+                .icon(IconName::Ellipsis)
+                .tooltip("More")
+                .cursor_pointer(),
+        )
+        .content(bellona_components::motion::menu_content(
+            "menu-in",
+            true,
+            move |_, _, cx| {
+                let popover = cx.entity();
+                let theme = theme(cx);
+                v_flex()
+                    .min_w(px(220.))
+                    .children(items.iter().enumerate().map(|(ix, (label, f, bad))| {
+                        let f = f.clone();
+                        let popover = popover.clone();
+                        ListItem::new(SharedString::from(format!("more-{ix}")))
+                            .cursor_pointer()
+                            .px_2()
+                            .py_1()
+                            .on_click(move |_, window, cx| {
+                                popover.update(cx, |p, cx| p.dismiss(window, cx));
+                                f(window, cx);
+                            })
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .when(*bad, |el| el.text_color(color(Token::Bad, &theme)))
+                                    .child(*label),
+                            )
+                    }))
+            },
+        ))
 }
 
 impl RenderOnce for NeedCard {
@@ -280,6 +346,9 @@ impl NeedCard {
         let theme = theme(cx);
         let tone = derive::kind_tone(self.kind);
         let full = self.mode == NeedCardMode::Full;
+        if full && !self.focused {
+            return self.collapsed(cx);
+        }
         let chosen = self.picked.unwrap_or(self.recommended);
         let id = self.id.clone();
         let offer = self.kind.is_offer();
@@ -300,11 +369,13 @@ impl NeedCard {
             .when(full, |el| {
                 el.child(path(&self.path, &theme))
                     .when_some(self.escalated_via.clone(), |el, via| {
-                        el.child(pill(
-                            format!("escalated via {via}"),
-                            Token::MutedForeground,
-                            &theme,
-                        ))
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("via {via}")),
+                        )
                     })
                     .child(div().flex_1())
                     .child(
@@ -316,27 +387,24 @@ impl NeedCard {
                     )
             });
 
+        let warn = color(Token::Warn, &theme);
         let card = v_flex()
             .id(id.clone())
+            .relative()
             .gap_1p5()
             .p_3()
-            .rounded(px(13.))
-            .bg(theme.background)
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .border_2()
             .border_color(if self.focused {
-                theme.foreground
+                theme.ring
             } else {
-                theme.border
-            })
-            .map(|el| {
-                if self.focused {
-                    el.border_2()
-                } else {
-                    el.border_1()
-                }
+                theme.ring.opacity(0.)
             })
             .when_some(self.on_click, |el, f| {
                 el.cursor_pointer().on_click(move |_, w, cx| f(w, cx))
             })
+            .when(self.top && full, |el| el.child(top_inset(warn)))
             .child(header)
             .when(!full, |el| el.child(path(&self.path, &theme)))
             .child(
@@ -356,9 +424,7 @@ impl NeedCard {
                         .px_2()
                         .py_1p5()
                         .rounded(px(8.))
-                        .bg(theme.muted.opacity(0.5))
-                        .border_1()
-                        .border_color(theme.border)
+                        .bg(theme.secondary)
                         .font_family(theme.mono_font_family.clone())
                         .text_xs()
                         .whitespace_normal()
@@ -459,7 +525,7 @@ impl NeedCard {
                     .items_center()
                     .rounded(px(10.))
                     .border_1()
-                    .border_color(theme.border)
+                    .border_color(theme.input)
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child("Reply in your own words… (r)")
@@ -476,12 +542,10 @@ impl NeedCard {
                     .items_center()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Blocked while this waits:")
-                    .children(
-                        self.blocked
-                            .iter()
-                            .map(|b| pill(b.clone(), Token::MutedForeground, &theme)),
-                    ),
+                    .child(format!(
+                        "Blocked while this waits: {}",
+                        self.blocked.join(" · ")
+                    )),
             )
         })
         .child(
@@ -494,20 +558,25 @@ impl NeedCard {
                         Checkbox::new(SharedString::from(format!("{id}-always")))
                             .checked(self.always)
                             .label("Always do this, save as a project rule")
+                            .cursor_pointer()
                             .when_some(self.on_always, |c, f| c.on_click(move |_, w, cx| f(w, cx))),
                     )
                 })
                 .child(div().flex_1())
-                .child(button(&format!("{id}-snooze"), "Snooze 1 h", self.on_snooze).ghost())
-                .when(!offer, |el| {
-                    el.child(
-                        button(
-                            &format!("{id}-delegate"),
-                            "Let the orchestrator decide",
-                            self.on_delegate,
-                        )
-                        .ghost(),
-                    )
+                .map(|el| {
+                    // Snooze and Let the orchestrator decide live in the card's ⋯ menu.
+                    let mut items: Vec<(&'static str, Handler, bool)> = Vec::new();
+                    if let Some(f) = self.on_snooze.clone() {
+                        items.push(("Snooze 1 h", f, false));
+                    }
+                    if let Some(f) = self.on_delegate.clone().filter(|_| !offer) {
+                        items.push(("Let the orchestrator decide", f, false));
+                    }
+                    if items.is_empty() {
+                        el
+                    } else {
+                        el.child(more_menu(SharedString::from(format!("{id}-more")), items))
+                    }
                 })
                 // Clicking an option sends it, and the reply has its own Send: the footer's
                 // button is only for an item with nothing to pick.
@@ -526,6 +595,57 @@ impl NeedCard {
 }
 
 impl NeedCard {
+    /// Full, not focused: one line (kind, path, question, age); a click focuses it.
+    fn collapsed(self, cx: &mut App) -> Stateful<Div> {
+        let theme = theme(cx);
+        let tone = color(derive::kind_tone(self.kind), &theme);
+        let warn = color(Token::Warn, &theme);
+        h_flex()
+            .id(self.id.clone())
+            .relative()
+            .w_full()
+            .h(px(40.))
+            .px_3()
+            .gap_2()
+            .items_center()
+            .rounded(px(12.))
+            .bg(theme.sidebar)
+            .text_sm()
+            .when_some(self.on_click, |el, f| {
+                el.pressable().on_click(move |_, w, cx| f(w, cx))
+            })
+            .when(self.top, |el| el.child(top_inset(warn)))
+            .child(div().flex_none().size(px(7.)).rounded_full().bg(tone))
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.kind.label()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(200.))
+                    .child(path(&self.path, &theme)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(self.question.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(self.age.clone()),
+            )
+    }
+
     /// Floating, over the canvas: one level of card, no boxes inside it.
     fn floating(self, cx: &mut App) -> Stateful<Div> {
         let theme = theme(cx);
@@ -548,11 +668,11 @@ impl NeedCard {
             .w_full()
             .gap_1p5()
             .p_3()
-            .rounded(px(13.))
+            .rounded(px(16.))
             .bg(theme.sidebar)
             .border_1()
             .border_color(if self.focused {
-                theme.foreground
+                theme.ring
             } else {
                 theme.border
             })
@@ -636,29 +756,40 @@ impl NeedCard {
                         }),
                 )
             })
-            .child(
+            .child({
+                // Snooze, Delegate and the shortcuts live in one ⋯ menu.
+                let mut items: Vec<(&'static str, Handler, bool)> = Vec::new();
+                if let Some(f) = self.on_snooze.clone() {
+                    items.push(("Snooze 1 h", f, false));
+                }
+                if let Some(f) = self.on_delegate.clone().filter(|_| !offer) {
+                    items.push(("Let the orchestrator decide", f, false));
+                }
+                if let Some(f) = self.on_keys.clone() {
+                    items.push((
+                        if self.keys_open {
+                            "Hide keyboard shortcuts"
+                        } else {
+                            "Keyboard shortcuts"
+                        },
+                        f,
+                        false,
+                    ));
+                }
                 h_flex()
                     .mt_0p5()
-                    .pt_1p5()
+                    .pt_1()
                     .gap_0p5()
                     .items_center()
-                    .border_t_1()
-                    .border_color(theme.border)
                     .child(ghost("why", "Why me?", self.on_why).selected(self.why_open))
-                    .child(ghost("snooze", "Snooze", self.on_snooze))
-                    .when(!offer, |el| {
-                        el.child(ghost("delegate", "Delegate", self.on_delegate))
-                    })
                     .child(div().flex_1())
                     .when(self.more > 1, |el| {
                         el.child(ghost("more", &format!("+{} more", self.more), self.on_more))
                     })
-                    .child(
-                        ghost("keys", "?", self.on_keys)
-                            .selected(self.keys_open)
-                            .tooltip("Keyboard shortcuts"),
-                    ),
-            )
+                    .when(!items.is_empty(), |el| {
+                        el.child(more_menu(SharedString::from(format!("{id}-more")), items))
+                    })
+            })
             .when(self.keys_open, |el| {
                 el.child(
                     div()
@@ -668,6 +799,18 @@ impl NeedCard {
                 )
             })
     }
+}
+
+/// The top card's mark: a 3 px yellow inset on its left edge.
+fn top_inset(warn: Hsla) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(px(3.))
+        .rounded_l(px(12.))
+        .bg(warn)
 }
 
 fn path(text: &str, theme: &gpui_kit::component::Theme) -> Div {

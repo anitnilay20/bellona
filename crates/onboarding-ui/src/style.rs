@@ -1,7 +1,7 @@
 //! The setup screens' sizes and surfaces (spec: radii island 16 · panel 14 · card 13 ·
 //! control 10 · pill 8 · badge 6), on top of the app theme so Latte works too.
 
-use gpui_kit::component::Theme;
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::*;
 use orchestrator_core::derive::Token;
 use orchestrator_ui::components::color;
@@ -11,7 +11,6 @@ pub const R_PANEL: f32 = 14.;
 pub const R_CARD: f32 = 13.;
 pub const R_CONTROL: f32 = 10.;
 pub const R_PILL: f32 = 8.;
-pub const R_BADGE: f32 = 6.;
 
 /// Dark text on an identity colour (monograms, pieces).
 pub const ON_IDENTITY: u32 = 0x08080a;
@@ -87,6 +86,31 @@ pub fn heading(title: impl Into<SharedString>, sub: impl Into<SharedString>, the
         )
 }
 
+/// A section title whose one-line explanation is its tooltip (Bellona 2: helper
+/// sentences become tooltips on the label they explain).
+pub fn heading_hint(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    sub: impl Into<SharedString>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(bellona_components::hint_label(
+            id,
+            div()
+                .text_lg()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child(title.into()),
+            sub,
+            cx,
+        ))
+}
+
 /// Muted small text.
 pub fn note(text: impl Into<SharedString>, theme: &Theme) -> Div {
     div()
@@ -105,14 +129,16 @@ pub fn mono(text: impl Into<SharedString>, theme: &Theme) -> Div {
 
 /// A keyboard hint chip (`esc`, `⏎`, `⌘O`).
 pub fn kbd(text: impl Into<SharedString>, theme: &Theme) -> Div {
+    // Mono 10.5 px on `s3`, radius 5, no stroke.
     div()
         .flex_none()
-        .px_1()
-        .rounded(px(4.))
-        .border_1()
-        .border_color(theme.border)
+        .px(px(6.))
+        .py(px(1.))
+        .rounded(px(5.))
+        .bg(theme.accent)
+        .font_family(theme.mono_font_family.clone())
         .text_color(theme.muted_foreground)
-        .text_size(px(10.))
+        .text_size(px(10.5))
         .child(text.into())
 }
 
@@ -120,14 +146,15 @@ pub fn kbd(text: impl Into<SharedString>, theme: &Theme) -> Div {
 pub fn pill(text: impl Into<SharedString>, fg: Hsla, bg: Hsla) -> Div {
     div()
         .flex_none()
-        .h(px(18.))
-        .px_1p5()
+        .h(px(20.))
+        .px(px(7.))
         .flex()
         .items_center()
         .rounded(px(R_PILL))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(10.5))
+        .text_size(px(11.))
+        .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .child(text.into())
 }

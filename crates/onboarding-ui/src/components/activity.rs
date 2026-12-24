@@ -1,6 +1,7 @@
 //! The inline panel for long agent work (the AI scan, Restyle, a slow test): who is
 //! working, the phases, the last lines of output, and a way out. Never a modal.
 
+use bellona_components::DesignButton as _;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -238,18 +239,20 @@ impl RenderOnce for ActivityPanel {
                         .when_some(self.on_terminal, |el, f| {
                             el.child(
                                 Button::new(SharedString::from(format!("{id}-term")))
-                                    .xsmall()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label("Open in Terminal")
+                                    .cursor_pointer()
                                     .on_click(move |_, w, cx| f(w, cx)),
                             )
                         })
                         .when_some(self.on_cancel, |el, f| {
                             el.child(
                                 Button::new(SharedString::from(format!("{id}-cancel")))
-                                    .xsmall()
-                                    .outline()
+                                    .sm()
                                     .label("Cancel")
+                                    .cursor_pointer()
                                     .on_click(move |_, w, cx| f(w, cx)),
                             )
                         }),

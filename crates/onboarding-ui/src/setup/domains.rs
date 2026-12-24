@@ -2,6 +2,8 @@
 //! picks refines them, streaming its work inline. The user edits the table (rename,
 //! globs, merge, add, remove) while the board preview follows.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -144,6 +146,7 @@ impl SetupView {
                 .child(
                     Checkbox::new(SharedString::from(format!("split-piece-{i}")))
                         .checked(sp.moved.contains(glob))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, on: &bool, _, cx| {
                             if let Some(sp) = this.split.as_mut() {
                                 if *on {
@@ -172,9 +175,11 @@ impl SetupView {
                 .child(div().w(px(88.)).flex().justify_end().when(can_break, |el| {
                     el.child(
                         Button::new(SharedString::from(format!("split-break-{i}")))
-                            .xsmall()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label("Subfolders ▸")
+                            .cursor_pointer()
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.break_up_piece(&g2, cx)),
                             ),
@@ -217,26 +222,26 @@ impl SetupView {
                         .child(
                             div()
                                 .w(px(220.))
-                                .child(gpui_kit::component::input::Input::new(&sp.name).small()),
+                                .child(gpui_kit::component::input::Input::new(&sp.name).field_sm().small()),
                         )
                         .child(note(format!("{going} of {total} files move"), &theme))
                         .child(div().flex_1())
                         .child(
-                            Button::new("split-cancel")
-                                .xsmall()
+                            Button::new("split-cancel").sm().quiet()
                                 .ghost()
                                 .label("Cancel")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.split = None;
                                     cx.notify();
                                 })),
                         )
                         .child(
-                            Button::new("split-apply")
-                                .xsmall()
+                            Button::new("split-apply").sm().strong()
                                 .primary()
                                 .disabled(!ready)
                                 .label("Split into 2 Domains")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| this.apply_split(window, cx))),
                         ),
                 )
@@ -542,8 +547,7 @@ impl SetupView {
         }
         let view = cx.entity().downgrade();
         Button::new("scan-agent")
-            .xsmall()
-            .outline()
+            .sm()
             .label(format!("{label} ▾"))
             .dropdown_menu(move |mut menu, _, _| {
                 for (id, name) in &agents {
@@ -746,19 +750,18 @@ impl SetupView {
                     .child(div().flex_1())
                     .when(scanning, |el| {
                         el.child(
-                            Button::new("scan-cancel")
-                                .xsmall()
+                            Button::new("scan-cancel").sm().quiet()
                                 .ghost()
                                 .label("Cancel scan")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.cancel_scan(cx))),
                         )
                     })
                     .when(!scanning && !self.scan_agents().is_empty(), |el| {
                         el.child(
-                            Button::new("scan-rescan")
-                                .xsmall()
-                                .outline()
+                            Button::new("scan-rescan").sm()
                                 .label(if matches!(d.scan, ScanState::NotRun) { "Run AI scan" } else { "Re-scan" })
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| this.rescan(false, window, cx))),
                         )
                     }),
@@ -780,10 +783,10 @@ impl SetupView {
                                 .child(div().text_xs().text_color(c).child(t))
                                 .when(!scanning && self.scan_output.len() > 3, |el| {
                                     el.child(
-                                        Button::new("scan-output")
-                                            .xsmall()
+                                        Button::new("scan-output").sm().quiet()
                                             .ghost()
                                             .label("Show output")
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| this.open_scan_log(cx))),
                                     )
                                 }),
@@ -808,18 +811,17 @@ impl SetupView {
                                 .flex()
                                 .gap_2()
                                 .child(
-                                    Button::new("scan-retry")
-                                        .small()
-                                        .outline()
+                                    Button::new("scan-retry").sm()
                                         .label("Retry AI scan")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| this.rescan(true, window, cx))),
                                 )
                                 .when(failed_all, |el| {
                                     el.child(
-                                        Button::new("scan-add-by-hand")
-                                            .small()
+                                        Button::new("scan-add-by-hand").sm().strong()
                                             .primary()
                                             .label("Add a Domain")
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, window, cx| this.add_domain(window, cx))),
                                     )
                                 }),
@@ -851,18 +853,17 @@ impl SetupView {
                     .child(div().flex_1())
                     .when(sel.len() >= 2, |el| {
                         el.child(
-                            Button::new("domains-merge")
-                                .xsmall()
-                                .outline()
+                            Button::new("domains-merge").sm()
                                 .label(format!("Merge {} selected", sel.len()))
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| this.merge_selected(window, cx))),
                         )
                     })
                     .child(
-                        Button::new("domains-add")
-                            .xsmall()
+                        Button::new("domains-add").sm().quiet()
                             .ghost()
                             .label("+ Add Domain")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| this.add_domain(window, cx))),
                     ),
             )

@@ -1,6 +1,7 @@
 //! A Domain as an editable table row: select · colour · name · globs · files · remove.
 //! Inputs are borderless until hovered or focused, so the list reads as a table.
 
+use bellona_components::Pressable;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
     checkbox::Checkbox,
@@ -132,7 +133,8 @@ impl RenderOnce for DomainRow {
                             Checkbox::new(SharedString::from(format!("{id}-sel")))
                                 .checked(self.selected)
                                 .when_some(on_select, |c, f| {
-                                    c.on_click(move |on: &bool, w, cx| f(*on, w, cx))
+                                    c.cursor_pointer()
+                                        .on_click(move |on: &bool, w, cx| f(*on, w, cx))
                                 }),
                         ),
                     )
@@ -188,6 +190,7 @@ impl RenderOnce for DomainRow {
                                         .tooltip(tip(
                                             "Split · move some of its folders into a new Domain",
                                         ))
+                                        .press()
                                         .on_click(move |_, w, cx| f(w, cx))
                                         .child("Split"),
                                 )
@@ -203,6 +206,7 @@ impl RenderOnce for DomainRow {
                                         .tooltip(tip(
                                             "Remove · files stay, they just have no Coordinator",
                                         ))
+                                        .press()
                                         .on_click(move |_, w, cx| f(w, cx))
                                         .child("×"),
                                 )

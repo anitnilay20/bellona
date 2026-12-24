@@ -15,6 +15,8 @@ use orchestrator_core::agent::{Command, Dispatch, ToolOutput, answer};
 
 use crate::store::Store;
 
+mod record;
+
 /// Answers tool calls from any thread. `None` until a store is installed ([`crate::init`]
 /// installs an empty one).
 pub fn dispatch(cx: &App) -> Option<Dispatch> {
@@ -23,13 +25,90 @@ pub fn dispatch(cx: &App) -> Option<Dispatch> {
         let (reply, answer_rx) = mpsc::channel();
         let out = match command {
             Command::CreateCoordinator(draft) => create(&store, *draft),
+            Command::StartTask { caller, task } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .start_task(project.as_deref(), task)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::AskUser { caller, question } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .ask_user(&caller, project.as_deref(), question)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::AskUp { caller, question } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .ask_up(&caller, project.as_deref(), question)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::CheckMachine {
+                caller,
+                machine,
+                agent,
+            } => match store.runtime() {
+                Some(runtime) => runtime
+                    .check_machine(&caller, &machine, agent.as_deref())
+                    .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text),
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::AnswerMate { ask, answer, .. } => match store.runtime() {
+                Some(runtime) => runtime
+                    .answer_mate(&ask, &answer)
+                    .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text),
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::MessageMate { caller, mate, text } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .message_mate(project.as_deref(), &mate, &text)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::RemoveMate { caller, mate } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .remove_mate(project.as_deref(), &mate)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::ChangeSetting { caller, change } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .change_setting(project.as_deref(), change)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
+            Command::Bot { caller, action } => match store.runtime() {
+                Some(runtime) => runtime
+                    .bot(&caller, action)
+                    .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text),
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
             Command::AddEnvironment(draft) => match store.runtime() {
                 Some(runtime) => runtime
                     .add_environment(draft)
                     .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text),
                 None => ToolOutput::error("No project is open in the Command Center."),
             },
-            other => answer(&store.read(), store.now(), &other),
+            other => record::answer(&store, &other)
+                .unwrap_or_else(|| answer(&store.read(), store.now(), &other)),
         };
         let _ = reply.send(out);
         answer_rx

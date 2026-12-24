@@ -2,8 +2,10 @@
 //! or changing one the user or the orchestrator made. Saves through
 //! [`orchestrator_core::runtime::Runtime::save_coordinator`].
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::component::{
-    Selectable as _, Sizable as _, Theme,
+    Selectable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
@@ -273,9 +275,10 @@ impl CommandCenter {
             .flex_wrap()
             .child(
                 Button::new("cap-none")
-                    .xsmall()
+                    .sm()
                     .label("Project's")
                     .selected(autonomy.is_none())
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.autonomy = None;
@@ -285,9 +288,10 @@ impl CommandCenter {
             )
             .children(Autonomy::ALL.into_iter().map(|a| {
                 Button::new(SharedString::from(format!("cap-{a:?}")))
-                    .xsmall()
+                    .sm()
                     .label(a.label())
                     .selected(autonomy == Some(a))
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.autonomy = Some(a);
@@ -301,9 +305,10 @@ impl CommandCenter {
             .flex_wrap()
             .child(
                 Button::new("agent-routing")
-                    .xsmall()
+                    .sm()
                     .label("Project's routing")
                     .selected(agent.is_none())
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.agent = None;
@@ -314,9 +319,10 @@ impl CommandCenter {
             .children(agents.into_iter().map(|a| {
                 let selected = agent.as_deref() == Some(a.as_str());
                 Button::new(SharedString::from(format!("agent-{a}")))
-                    .xsmall()
+                    .sm()
                     .label(a.clone())
                     .selected(selected)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.agent = Some(a.clone());
@@ -357,14 +363,14 @@ impl CommandCenter {
                     )
                     .child(field(
                         label("Name", "Short, after the area."),
-                        Input::new(&form.name).into_any_element(),
+                        Input::new(&form.name).field().into_any_element(),
                     ))
                     .child(field(
                         label(
                             "Folders it owns",
                             "One glob per line, relative to the project.",
                         ),
-                        Textarea::new(&form.folders).into_any_element(),
+                        Textarea::new(&form.folders).field().into_any_element(),
                     ))
                     .child(section("Boundaries"))
                     .child(field(
@@ -372,14 +378,14 @@ impl CommandCenter {
                             "Skips",
                             "Inside its folders but not its own: writing there asks you.",
                         ),
-                        Textarea::new(&form.exclude).into_any_element(),
+                        Textarea::new(&form.exclude).field().into_any_element(),
                     ))
                     .child(field(
                         label(
                             "Never changes",
                             "Its workers are refused, and the merge gate flags them again.",
                         ),
-                        Textarea::new(&form.protected).into_any_element(),
+                        Textarea::new(&form.protected).field().into_any_element(),
                     ))
                     .child(field(
                         label(
@@ -396,11 +402,11 @@ impl CommandCenter {
                                     "Daily spending cap ($)",
                                     "Past it, new work waits for tomorrow.",
                                 ),
-                                Input::new(&form.budget).into_any_element(),
+                                Input::new(&form.budget).field().into_any_element(),
                             )))
                             .child(div().flex_1().child(field(
                                 label("Workers at once", "At most, for this coordinator."),
-                                Input::new(&form.max_workers).into_any_element(),
+                                Input::new(&form.max_workers).field().into_any_element(),
                             ))),
                     )
                     .child(
@@ -410,6 +416,7 @@ impl CommandCenter {
                             .child(
                                 Switch::new("ask-before-merge")
                                     .checked(form.ask_before_merge)
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, on: &bool, _, cx| {
                                         if let Some(f) = &mut this.form {
                                             f.ask_before_merge = *on;
@@ -429,21 +436,21 @@ impl CommandCenter {
                     ))
                     .child(field(
                         label("Brief", "Standing instructions for every worker it starts."),
-                        Textarea::new(&form.brief).into_any_element(),
+                        Textarea::new(&form.brief).field().into_any_element(),
                     ))
                     .child(field(
                         label(
                             "Keywords",
                             "Words that send a task here, beyond its name and folders.",
                         ),
-                        Input::new(&form.keywords).into_any_element(),
+                        Input::new(&form.keywords).field().into_any_element(),
                     ))
                     .child(field(
                         label(
                             "Runs on",
                             "The environment its workers run on, unless a task says where.",
                         ),
-                        Input::new(&form.environment).into_any_element(),
+                        Input::new(&form.environment).field().into_any_element(),
                     ))
                     .when_some(error, |el, e| {
                         el.child(div().text_sm().text_color(theme.danger).child(e))
@@ -454,9 +461,11 @@ impl CommandCenter {
                             .justify_end()
                             .child(
                                 Button::new("form-cancel")
-                                    .small()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label("Cancel")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.form = None;
                                         this.back(cx);
@@ -464,13 +473,15 @@ impl CommandCenter {
                             )
                             .child(
                                 Button::new("form-save")
-                                    .small()
+                                    .sm()
+                                    .strong()
                                     .primary()
                                     .label(if editing {
                                         "Save"
                                     } else {
                                         "Create coordinator"
                                     })
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| this.save_form(cx))),
                             ),
                     ),

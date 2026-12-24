@@ -1,5 +1,6 @@
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
-    IconName, Sizable as _,
+    IconName,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -27,11 +28,13 @@ impl BrowserWindow {
                 .children(bookmarks.into_iter().enumerate().map(|(ix, b)| {
                     let url = b.url.clone();
                     Button::new(("bookmark-item", ix))
+                        .sm()
+                        .quiet()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::Star)
                         .label(truncate(&b.label(), 28))
                         .tooltip(b.url.clone())
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                             // ⌘-click opens in a background tab, like other browsers.
                             if ev.modifiers().secondary(cx) {

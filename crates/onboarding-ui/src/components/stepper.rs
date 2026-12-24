@@ -1,6 +1,7 @@
 //! The progress stepper: the sidebar form on every setup screen (four outer steps, the
 //! Project step opening into its six), and the inline form for the Project header.
 
+use bellona_components::Pressable;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -141,7 +142,7 @@ impl RenderOnce for StepperSidebar {
                                 el.cursor_pointer().hover(|s| s.bg(theme.muted))
                             })
                             .when_some(on_outer.filter(|_| clickable), |el, f| {
-                                el.on_click(move |_, w, cx| f(i, w, cx))
+                                el.press().on_click(move |_, w, cx| f(i, w, cx))
                             })
                             .child(ring(step.mark, i + 1, &theme))
                             .child(
@@ -199,7 +200,7 @@ impl RenderOnce for StepperSidebar {
                                     })
                                     .when_some(
                                         on_inner.filter(|_| reached && !is_current),
-                                        |el, f| el.on_click(move |_, w, cx| f(j, w, cx)),
+                                        |el, f| el.press().on_click(move |_, w, cx| f(j, w, cx)),
                                     )
                                     .child(s.label().split(" & ").next().unwrap_or("").to_string())
                                     .when(!status.is_empty(), |el| {

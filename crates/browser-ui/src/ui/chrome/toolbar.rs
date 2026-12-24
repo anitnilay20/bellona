@@ -1,3 +1,4 @@
+use bellona_components::DesignButton as _;
 use browser_core::omnibox;
 use gpui_kit::component::Selectable as _;
 use gpui_kit::component::{
@@ -78,37 +79,37 @@ impl BrowserWindow {
             .gap_1()
             .items_center()
             .child(
-                Button::new("back")
+                Button::new("back").icon_sm().dim()
                     .ghost()
-                    .small()
                     .icon(IconName::ArrowLeft)
                     .tooltip("Back")
                     .disabled(is_settings)
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.go_back(&GoBack, w, cx))),
             )
             .child(
-                Button::new("forward")
+                Button::new("forward").icon_sm().dim()
                     .ghost()
-                    .small()
                     .icon(IconName::ArrowRight)
                     .tooltip("Forward")
                     .disabled(is_settings)
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.go_forward(&GoForward, w, cx))),
             )
             .child(if loading {
-                Button::new("stop")
+                Button::new("stop").icon_sm().dim()
                     .ghost()
-                    .small()
                     .icon(IconName::Close)
                     .tooltip("Stop")
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.stop_loading(&StopLoading, w, cx)))
             } else {
-                Button::new("reload")
+                Button::new("reload").icon_sm().dim()
                     .ghost()
-                    .small()
                     .icon(IconName::RotateCw)
                     .tooltip("Reload")
                     .disabled(is_settings)
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.reload(&Reload, w, cx)))
             })
             .child(
@@ -138,11 +139,11 @@ impl BrowserWindow {
                                 .gap_1()
                                 .when((zoom - 1.0).abs() > 0.001, |el| {
                                     el.child(
-                                        Button::new("zoom-badge")
+                                        Button::new("zoom-badge").sm().quiet()
                                             .ghost()
-                                            .xsmall()
                                             .label(format!("{:.0}%", zoom * 100.0))
                                             .tooltip("Reset zoom")
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, w, cx| {
                                                 this.zoom_reset(&ZoomReset, w, cx)
                                             })),
@@ -150,9 +151,8 @@ impl BrowserWindow {
                                 })
                                 .when(blocking_on && is_web, |el| {
                                     el.child(
-                                        Button::new("site-blocking")
+                                        Button::new("site-blocking").icon_sm().dim()
                                             .ghost()
-                                            .xsmall()
                                             .icon(if site_blocked {
                                                 gpui_kit::assets::IconName::ShieldCheck
                                             } else {
@@ -163,16 +163,17 @@ impl BrowserWindow {
                                             } else {
                                                 format!("Ads and trackers allowed on {site}. Click to block them.")
                                             })
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, w, cx| this.toggle_site_blocking(w, cx))),
                                     )
                                 })
                                 .when(!is_settings, |el| {
                                     el.child(
-                                        Button::new("bookmark")
+                                        Button::new("bookmark").icon_sm().dim()
                                             .ghost()
-                                            .xsmall()
                                             .icon(if bookmarked { IconName::StarFill } else { IconName::Star })
                                             .tooltip("Bookmark this page")
+                                            .cursor_pointer()
                                             .on_click(cx.listener(|this, _, w, cx| {
                                                 this.toggle_bookmark(&ToggleBookmark, w, cx)
                                             })),
@@ -190,21 +191,21 @@ impl BrowserWindow {
                     None => "AI agents can control this browser".into(),
                 };
                 el.child(
-                    Button::new("agent")
+                    Button::new("agent").icon_sm().dim()
                         .ghost()
-                        .small()
                         .icon(gpui_kit::assets::IconName::Bot)
                         .selected(active)
                         .tooltip(tip)
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx))),
                 )
             })
             .child(
-                Button::new("settings")
+                Button::new("settings").icon_sm().dim()
                     .ghost()
-                    .small()
                     .icon(IconName::Settings)
                     .tooltip("Settings")
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, _, w, cx| this.open_settings(&OpenSettings, w, cx))),
             )
             .child(
@@ -212,13 +213,12 @@ impl BrowserWindow {
                     .p(px(6.0))
                     .anchor(Anchor::TopRight)
                     .trigger(
-                        Button::new("menu")
+                        Button::new("menu").icon_sm().dim()
                             .ghost()
-                            .small()
                             .cursor_pointer()
                             .icon(IconName::Ellipsis),
                     )
-                    .content(move |_, _window, cx| {
+                    .content(bellona_components::motion::menu_content("browser-menu-popover-in", false, move |_, _window, cx| {
                         let t = cx.theme();
                         let pop_state = cx.entity().clone();
                         let action_row = |id: &'static str,
@@ -227,15 +227,15 @@ impl BrowserWindow {
                             let st = pop_state.clone();
                             ListItem::new(id)
                                 .w_full()
-                                .px(px(8.0))
-                                .py(px(5.0))
+                                .px(px(10.0))
+                                .py(px(8.0))
                                 .rounded(px(RADIUS_CONTROL))
                                 .cursor_pointer()
                                 .on_click(move |_, window, cx| {
                                     st.update(cx, |s, cx| s.dismiss(window, cx));
                                     window.dispatch_action(action_fn(), cx);
                                 })
-                                .child(div().text_xs().text_color(t.foreground).child(label))
+                                .child(div().text_size(px(13.)).text_color(t.foreground).child(label))
                         };
                         let mut col = v_flex()
                             .min_w(px(230.0))
@@ -281,8 +281,8 @@ impl BrowserWindow {
                             col = col.child(
                                 ListItem::new(("br-hist", ix))
                                     .w_full()
-                                    .px(px(8.0))
-                                    .py(px(5.0))
+                                    .px(px(10.0))
+                                    .py(px(8.0))
                                     .rounded(px(RADIUS_CONTROL))
                                     .cursor_pointer()
                                     .on_click(move |_, window, cx| {
@@ -291,7 +291,7 @@ impl BrowserWindow {
                                     })
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(13.))
                                             .text_color(t.foreground)
                                             .truncate()
                                             .child(label),
@@ -316,8 +316,8 @@ impl BrowserWindow {
                                 col = col.child(
                                     ListItem::new(("br-closed", ix))
                                         .w_full()
-                                        .px(px(8.0))
-                                        .py(px(5.0))
+                                        .px(px(10.0))
+                                        .py(px(8.0))
                                         .rounded(px(RADIUS_CONTROL))
                                         .cursor_pointer()
                                         .on_click(move |_, window, cx| {
@@ -328,7 +328,7 @@ impl BrowserWindow {
                                         })
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(13.))
                                                 .text_color(t.foreground)
                                                 .truncate()
                                                 .child(label),
@@ -337,7 +337,7 @@ impl BrowserWindow {
                             }
                         }
                         col.into_any_element()
-                    }),
+                    })),
             )
     }
 }

@@ -42,13 +42,14 @@ impl PillChip {
 }
 
 impl RenderOnce for PillChip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
         let bg = if self.elevated { t.secondary } else { t.muted };
         let hover_bg = t.accent;
-        let border = t.border;
         let fg = t.foreground;
         let muted = t.muted_foreground;
+        let (fill, on_hover) = crate::press::eased_hover(&self.id, Some(bg), hover_bg, window, cx);
+        let press = crate::press::press_bg();
 
         h_flex()
             .id(self.id)
@@ -57,11 +58,10 @@ impl RenderOnce for PillChip {
             .px(px(10.0))
             .py(px(5.0))
             .rounded(radius::PILL)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
+            .bg(fill)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .on_hover(on_hover)
+            .active(move |s| s.bg(press))
             .when_some(self.icon, |this, icon| {
                 this.child(div().text_color(fg).text_size(px(12.5)).child(icon))
             })

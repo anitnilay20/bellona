@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// What each finished discovery worker in `pid` found and who each task would go to,
-/// by worker: tasks already started as quests are left out.
+/// What each finished discovery worker in `pid` found, by worker: tasks already started as
+/// quests are left out. No Mate is picked for them here: when the user starts them, the
+/// Captain decides who takes each.
 pub(super) fn discovered_tasks(
     s: &Snapshot,
     ix: &Index,
@@ -12,10 +13,7 @@ pub(super) fn discovered_tasks(
     workers: &[bellona_core::WorkerRecord],
     pid: &str,
 ) -> HashMap<String, Vec<orchestrator_ui::orchestrator_core::model::ProposedTask>> {
-    use orchestrator_ui::orchestrator_core::{
-        coordinators::{self, Route},
-        model::ProposedTask,
-    };
+    use orchestrator_ui::orchestrator_core::{coordinators, model::ProposedTask};
     let norm = |t: &str| first_line(t).trim().to_lowercase();
     let started = |task: &str| {
         let a = norm(task);
@@ -46,16 +44,10 @@ pub(super) fn discovered_tasks(
         let tasks = orchestrator_ui::orchestrator_core::talk::discovered_tasks(&report)
             .into_iter()
             .filter(|t| !started(t))
-            .map(|text| {
-                let (coordinator, reason) = match coordinators::route(s, pid, &text, &[]) {
-                    Route::To(c, why) => (Some(c.id.clone()), Some(why.text())),
-                    _ => (None, None),
-                };
-                ProposedTask {
-                    text,
-                    coordinator,
-                    reason,
-                }
+            .map(|text| ProposedTask {
+                text,
+                coordinator: None,
+                reason: None,
             })
             .collect();
         out.insert(slug.clone(), tasks);
@@ -430,8 +422,8 @@ pub(super) fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRe
         .collect();
 
     // Workers, under their coordinator and quest, each named after its task. Names are
-    // given oldest first, so a repeated one keeps its number from reload to reload and a
-    // newer one never takes an older one's.
+    // given oldest first, so a newer one never takes an older one's, and saved once
+    // given, so removing an older one doesn't renumber the newer ones.
     let mut given: HashMap<String, String> = HashMap::new();
     // The id-like names workers started with, for lines that still use them.
     let mut renamed: HashMap<String, String> = HashMap::new();
@@ -473,8 +465,20 @@ pub(super) fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRe
             } else {
                 w.code.clone()
             };
+            if let Err(err) = store.set_worker_code(&w.task_id, &name) {
+                tracing::warn!(%err, "Couldn't save a worker's name");
+            }
             renamed.insert(old, name.clone());
             given.insert(w.task_id.clone(), name);
+        }
+        // Lines from before a worker had its name still use the one it started with.
+        for w in workers
+            .iter()
+            .filter(|w| !is_generated_worker_code(&w.code))
+        {
+            for old in [short(&w.task_id), format!("worker-{}", short(&w.task_id))] {
+                renamed.entry(old).or_insert_with(|| w.code.clone());
+            }
         }
     }
     for w in &workers {

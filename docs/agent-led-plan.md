@@ -186,17 +186,16 @@ agent reads and follows.
    agent once as the Captain (its skill, the turn's facts, the Captain tools, a 10-minute
    limit). It starts work with `start_task` and asks with `ask_user`; the Inbox answer
    comes back to it as a new turn. The setup handoff code (`split_setup`, waiting work in
-   `handoffs.json`) is gone. Still to do: keep the Captain's open questions across a
-   restart (phase 5), and the coordinator chat's own routing (phase 3).
+   `handoffs.json`) is gone. (Phase 5 keeps its open questions across a restart; phase 3
+   gave the coordinator chat its own Mate turns.)
 3. **Mates control Bots (done 2026-12-24):** each Mate runs as the project's agent with the
    Mate tools (`start_bot`, `message_bot`, `stop_bot`, `merge_bot`, `remove_bot`,
    `ask_user`). It gets a turn on every message in its chat (no more question-or-task
    guess), on each task the Captain's `start_task` hands it (a quest is opened for it
    first), and when one of its Bots finishes, when it decides to merge, clean up or ask.
    "Merge now" is gone: merging is the Mate's `merge_bot` under the merge rules. With no
-   agent to run the Mate, one Bot starts on the whole task. Still to do: a Bot that
-   *fails* still goes to the user's Inbox, not its Mate (phase 5), and the Captain hears
-   about Mates' work only through the feed (phase 4).
+   agent to run the Mate, one Bot starts on the whole task. (Phase 5 sends a Bot that
+   fails to its Mate; phase 4 brings Mates' work to the Captain through the feed.)
 4. **Feed (done 2026-12-24):** Bots' reports are gathered per Mate and handed to it every
    two minutes in one turn (with Bots quiet for 10 minutes noted once per quiet stretch;
    one such turn per Mate at a time). The Mate posts one card per task with `post_feed`,
@@ -213,8 +212,7 @@ agent reads and follows.
    Every answer message asks for a lesson (`remember`). A Bot that stops on an error goes
    to its Mate the same way. Open questions (the Captain's and Mates' Inbox items, and
    Mates' questions to the Captain) are kept in `.bellona/questions.json` across a
-   restart. Still to do: after a restart, a Bot's open question shows in the Inbox (not
-   back with its Mate), and an unanswered `ask_up` waits for the Captain's next turn.
+   restart. (Phase 9 hands them back to the agents after a restart.)
 6. **SSH readiness (done 2026-12-24):** `check_machine` (Captain and Mates) connects over
    SSH and reports, item by item, what Bots need on that machine: the connection, git, the
    agent installed and signed in (it reads only whether it is signed in, never the
@@ -237,10 +235,8 @@ agent reads and follows.
    Bot ends → Mate review post and "remove it?" → `remove_bot`; `check_machine`. The run
    found that Bots without a name of their own were numbered by their random task id, so
    after a restart a newer Bot could take an older one's name (and `remove_bot` could hit
-   the wrong one); they're now numbered oldest first. Still to do: discovery reports
-   still suggest a Mate per task by keywords (only for discovery coordinators made before
-   this change), and removing an older Bot still shifts the numbers of newer ones with
-   the same task on the next load (saving each name once given would fix it).
+   the wrong one); they're now numbered oldest first (phase 9 saves each name once
+   given).
 
 8. **Captain's crew and roll-ups (done 2026-12-24):** three Captain tools. `message_mate`
    gives a Mate a turn on the Captain's words. `remove_mate` asks the user in the Inbox,
@@ -270,6 +266,19 @@ agent reads and follows.
    open questions, so a restart doesn't lose them; a waiting setting is worked out again
    against the settings of the moment when the user says yes, so edits made meanwhile
    stay.
+
+9. **After a restart (done 2026-12-24):** about five seconds after start-up, what waited
+   with an agent goes back to it. A Bot's open question, and a Bot that stopped on an
+   error, go back to its Mate (the Inbox item waits with it again, and the Mate hears it
+   is still open from before the restart). The questions Mates passed up that the
+   Captain hadn't answered go back to the Captain in one turn; one it had already put in
+   the user's Inbox stays there and isn't asked again. With no agent to run the Mate,
+   the item stays with the user; with none to run the Captain, the Mates' questions go
+   to the user's Inbox. Each Bot's name is saved in the project's database the first
+   time it's given, so removing an older Bot no longer renumbers newer ones with the
+   same task. Discovery no longer picks a Mate for what it found by keywords: when the
+   user starts those tasks, the Captain decides who takes each, and the keyword and path
+   router behind the old suggestion (`coordinators::route` and its helpers) is gone.
 
 ## 12. Decisions (agreed 2026-12-24)
 

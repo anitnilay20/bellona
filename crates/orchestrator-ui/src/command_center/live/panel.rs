@@ -213,7 +213,7 @@ impl CommandCenter {
                                 } else {
                                     format!("Start these {n} tasks")
                                 })
-                                .tooltip("Give each task to the coordinator shown")
+                                .tooltip("The orchestrator hands each task to a coordinator")
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.start_tasks(tasks.clone(), cx)

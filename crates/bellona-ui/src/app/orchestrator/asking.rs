@@ -64,7 +64,7 @@ pub(crate) fn read_questions(root: &Path) -> OpenQuestions {
 }
 
 /// Changes `root`'s open questions and saves them.
-fn change_questions<T>(root: &Path, change: impl FnOnce(&mut OpenQuestions) -> T) -> T {
+pub(super) fn change_questions<T>(root: &Path, change: impl FnOnce(&mut OpenQuestions) -> T) -> T {
     let mut questions = read_questions(root);
     let out = change(&mut questions);
     let dir = root.join(".bellona");
@@ -79,7 +79,7 @@ fn change_questions<T>(root: &Path, change: impl FnOnce(&mut OpenQuestions) -> T
 }
 
 /// The first line of `text`, cut to a heading's length.
-fn heading_line(text: &str) -> String {
+pub(super) fn heading_line(text: &str) -> String {
     let line = text
         .lines()
         .find(|l| !l.trim().is_empty())

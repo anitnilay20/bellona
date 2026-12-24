@@ -206,6 +206,15 @@ impl StateStore {
         Ok(())
     }
 
+    /// Keeps the name `task_id`'s worker was given, so it keeps it for good.
+    pub fn set_worker_code(&self, task_id: &str, code: &str) -> Result<()> {
+        self.conn.lock().unwrap().execute(
+            "UPDATE workers SET code = ?2 WHERE task_id = ?1",
+            params![task_id, code],
+        )?;
+        Ok(())
+    }
+
     /// Keeps the whole task `task_id` was given.
     pub fn set_worker_prompt(&self, task_id: &str, prompt: &str) -> Result<()> {
         self.conn.lock().unwrap().execute(

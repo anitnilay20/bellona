@@ -149,6 +149,23 @@ fn a_discovery_report_is_offered_to_hand_out() {
     );
     assert!(line.contains("one thing"), "{line}");
     assert!(line.contains("\n• Fix the redirect → web"), "{line}");
+    // Found now: no Mate is guessed; the orchestrator decides when it starts.
+    let line = discovery_line(
+        "triage-open-bugs",
+        &[ProposedTask {
+            text: "Add a test for billing export".into(),
+            coordinator: None,
+            reason: None,
+        }],
+    );
+    assert!(
+        line.ends_with("\n• Add a test for billing export"),
+        "{line}"
+    );
+    assert!(
+        line.contains("hand each to the right coordinator"),
+        "{line}"
+    );
 }
 
 #[test]

@@ -19,8 +19,8 @@ pub fn discovered_tasks(report: &str) -> Vec<String> {
         .collect()
 }
 
-/// What the orchestrator says when discovery finishes: what it found, and who each
-/// task would go to.
+/// What the orchestrator says when discovery finishes: what it found, and who each task
+/// goes to (the orchestrator decides when it starts, unless one was named before).
 pub fn discovery_line(slug: &str, tasks: &[ProposedTask]) -> String {
     if tasks.is_empty() {
         return format!(
@@ -29,7 +29,8 @@ pub fn discovery_line(slug: &str, tasks: &[ProposedTask]) -> String {
         );
     }
     let mut out = format!(
-        "Discovery ({slug}) finished. It found {} to do; here's who I'd give each to:",
+        "Discovery ({slug}) finished. It found {} to do. Start them and I'll hand each to \
+         the right coordinator:",
         if tasks.len() == 1 {
             "one thing".to_string()
         } else {
@@ -37,11 +38,10 @@ pub fn discovery_line(slug: &str, tasks: &[ProposedTask]) -> String {
         }
     );
     for t in tasks {
-        let who = t
-            .coordinator
-            .as_deref()
-            .unwrap_or("you pick, or a new coordinator");
-        out.push_str(&format!("\n• {} → {who}", t.text));
+        match t.coordinator.as_deref() {
+            Some(who) => out.push_str(&format!("\n• {} → {who}", t.text)),
+            None => out.push_str(&format!("\n• {}", t.text)),
+        }
     }
     out
 }

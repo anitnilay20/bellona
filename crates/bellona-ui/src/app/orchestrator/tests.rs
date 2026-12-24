@@ -281,38 +281,6 @@ fn agent_ids() {
 }
 
 #[test]
-fn dispatch_goes_to_the_coordinator_it_names() {
-    let mut s = Snapshot::default();
-    for (id, title, project) in [
-        ("api", "API", "p1"),
-        ("web", "Web app", "p1"),
-        ("api-2", "API", "p2"),
-    ] {
-        s.coordinators.push(Coordinator {
-            id: id.into(),
-            title: title.into(),
-            project: project.into(),
-            ..Default::default()
-        });
-    }
-    use orchestrator_ui::orchestrator_core::coordinators::{Route, route};
-    let pick = |text| match route(&s, "p1", text, &[]) {
-        Route::To(c, _) => Some(c.id.as_str()),
-        _ => None,
-    };
-    assert_eq!(pick("Fix the login form in the web app"), Some("web"));
-    assert_eq!(pick("web: fix the login form"), Some("web"));
-    assert_eq!(pick("Add rate limits to the API"), Some("api"));
-    // "rapid" isn't "api": nothing says where it goes, so the user is asked.
-    assert_eq!(
-        route(&s, "p1", "Make the rapid tests faster", &[]),
-        Route::Ask
-    );
-    // A project without coordinators gets one for all of it.
-    assert!(matches!(route(&s, "p3", "anything", &[]), Route::Create(_)));
-}
-
-#[test]
 fn a_task_for_a_mate_needs_an_agent() {
     let dir = std::env::temp_dir().join(format!("bellona-orch-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -879,10 +847,17 @@ fn a_newer_bot_never_takes_an_older_ones_name() {
         }],
         ..Default::default()
     };
-    let (_, ix) = load(&[project], &[], 50);
-    let name = |task: &str| ix.workers.get(task).map(|(_, slug, _)| slug.clone());
-    assert_eq!(name("b-older").as_deref(), Some("add-rate-limits"));
-    assert_eq!(name("a-newer").as_deref(), Some("add-rate-limits-2"));
+    let (_, ix) = load(std::slice::from_ref(&project), &[], 50);
+    let name = |ix: &Index, task: &str| ix.workers.get(task).map(|(_, slug, _)| slug.clone());
+    assert_eq!(name(&ix, "b-older").as_deref(), Some("add-rate-limits"));
+    assert_eq!(name(&ix, "a-newer").as_deref(), Some("add-rate-limits-2"));
+    // Names are saved once given: removing the older one doesn't rename the newer one.
+    let store = StateStore::open(dir.join(".bellona").join("bellona.db")).unwrap();
+    store.delete_worker("b-older").unwrap();
+    drop(store);
+    let (_, ix) = load(&[project], &[], 60);
+    assert_eq!(name(&ix, "b-older"), None);
+    assert_eq!(name(&ix, "a-newer").as_deref(), Some("add-rate-limits-2"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

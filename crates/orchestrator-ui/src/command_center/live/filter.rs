@@ -380,8 +380,6 @@ impl CommandCenter {
                 h_flex()
                     .pt_2()
                     .items_center()
-                    .border_t_1()
-                    .border_color(theme.input)
                     .child(
                         div()
                             .flex_1()

@@ -286,6 +286,7 @@ impl CoreRuntime {
         *self.me.lock().unwrap_or_else(PoisonError::into_inner) = Arc::downgrade(self);
         self.start_digests();
         self.start_rollups();
+        self.start_resume();
     }
 
     /// This runtime, when it's shared and still alive.
@@ -586,6 +587,7 @@ mod loading;
 mod machines;
 mod mates;
 mod needs;
+mod resume;
 mod rollups;
 mod routing;
 mod runtime_impl;

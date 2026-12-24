@@ -127,7 +127,7 @@ impl CommandCenter {
                             } else {
                                 format!("Start these {n}")
                             })
-                            .tooltip("Give each task to the coordinator shown")
+                            .tooltip("The orchestrator hands each task to a coordinator")
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_tasks(tasks.clone(), cx)
@@ -360,8 +360,8 @@ impl CommandCenter {
         }
     }
 
-    /// Hands out what discovery found: each task to the coordinator named for it (or
-    /// routed as usual), as many as may run now. The rest stay offered.
+    /// Hands out what discovery found: each task to the coordinator named for it, or to
+    /// the orchestrator to place, as many as may run now. The rest stay offered.
     pub(super) fn start_tasks(&mut self, tasks: Vec<ProposedTask>, cx: &mut Context<Self>) {
         let mut started = 0;
         for t in &tasks {
@@ -560,7 +560,7 @@ impl CommandCenter {
                     } else {
                         format!("Start these {n} tasks")
                     })
-                    .tooltip("Give each task to the coordinator shown")
+                    .tooltip("The orchestrator hands each task to a coordinator")
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.start_tasks(tasks.clone(), cx)),
@@ -638,11 +638,13 @@ pub(super) fn proposal_rows(key: &str, tasks: &[ProposedTask], theme: &Theme) ->
         let who = t
             .coordinator
             .clone()
-            .unwrap_or_else(|| "you pick, or a new coordinator".into());
+            .unwrap_or_else(|| "the orchestrator picks".into());
         let rule = match (&t.coordinator, &t.reason) {
             (Some(c), Some(r)) => format!("Routing rule: {c}, because {r}"),
             (Some(c), None) => format!("Routing rule: {c} was picked when the task arrived"),
-            (None, _) => "No routing rule matched: you pick when it starts".to_string(),
+            (None, _) => {
+                "The orchestrator picks a coordinator, or makes one, when it starts".to_string()
+            }
         };
         list = list.child(
             h_flex()
@@ -679,7 +681,7 @@ pub(super) fn proposal_rows(key: &str, tasks: &[ProposedTask], theme: &Theme) ->
             .px_1p5()
             .text_xs()
             .text_color(theme.muted_foreground)
-            .child("Nothing starts until you press Start; each task then goes to the coordinator shown."),
+            .child("Nothing starts until you press Start."),
     )
 }
 

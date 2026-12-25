@@ -22,6 +22,121 @@ use gpui::{
 /// foreground, which the theme already keeps legible against that fill.
 const FOCUS_LINE_OPACITY: f32 = 0.6;
 
+/// Bellona: the scale a pressed button draws at (HANDOFF-BELLONA2 5.2).
+const PRESS_SCALE: f32 = 0.96;
+
+/// Bellona: the pressed style that draws a button at [`PRESS_SCALE`]. GPUI can't
+/// scale a box, so each edge moves in `(1 - s) / 2` of the button's size, the
+/// margin takes up that room so nothing around it moves, and the padding gives it
+/// back so the label stays put. A set width or height shrinks instead. `None` when
+/// the caller set a margin that isn't in px (`ml_auto`), which this would undo.
+fn bellona_press(
+    style: &StyleRefinement,
+    size: Size,
+    icon_only: bool,
+    compact: bool,
+    label_chars: usize,
+    has_icon: bool,
+) -> Option<StyleRefinement> {
+    use gpui::{AbsoluteLength, DefiniteLength, Length, px};
+    fn definite(l: DefiniteLength) -> Option<f32> {
+        match l {
+            DefiniteLength::Absolute(AbsoluteLength::Pixels(p)) => Some(f32::from(p)),
+            _ => None,
+        }
+    }
+    fn length(l: Option<Length>) -> Option<f32> {
+        match l? {
+            Length::Definite(d) => definite(d),
+            Length::Auto => None,
+        }
+    }
+    // What the render sets when the caller doesn't (see `render`).
+    let (def_w, def_h, def_pad, def_min_w): (Option<f32>, Option<f32>, f32, Option<f32>) =
+        if icon_only {
+            let s = match size {
+                Size::Size(p) => f32::from(p),
+                Size::XSmall => 20.,
+                Size::Small => 24.,
+                Size::Medium | Size::Large => 32.,
+            };
+            (Some(s), Some(s), 0., None)
+        } else {
+            match size {
+                Size::Size(p) => (None, None, f32::from(p) * 0.2, None),
+                Size::XSmall => (None, Some(20.), 4., compact.then_some(20.)),
+                Size::Small => (
+                    None,
+                    Some(24.),
+                    if compact { 6. } else { 8. },
+                    compact.then_some(24.),
+                ),
+                Size::Medium => (
+                    None,
+                    Some(32.),
+                    if compact { 8. } else { 10. },
+                    compact.then_some(32.),
+                ),
+                Size::Large => (
+                    None,
+                    Some(32.),
+                    if compact { 8. } else { 12. },
+                    compact.then_some(32.),
+                ),
+            }
+        };
+    let w = length(style.size.width).or(def_w);
+    let h = length(style.size.height).or(def_h);
+    let min_w = length(style.min_size.width).or(def_min_w);
+    let pad_l = style.padding.left.and_then(definite).unwrap_or(def_pad);
+    let pad_r = style.padding.right.and_then(definite).unwrap_or(def_pad);
+    let mut margin = [0f32; 4];
+    for (m, side) in margin.iter_mut().zip([
+        style.margin.left,
+        style.margin.right,
+        style.margin.top,
+        style.margin.bottom,
+    ]) {
+        if let Some(side) = side {
+            *m = length(Some(side))?;
+        }
+    }
+    // A labelled button is about as wide as its label; a guess only sets how far
+    // the edges move.
+    let guess_w = w.unwrap_or_else(|| {
+        let text = label_chars as f32 * 6.5 + if has_icon { 20. } else { 0. };
+        (text + pad_l + pad_r).max(min_w.unwrap_or(0.))
+    });
+    let k = (1. - PRESS_SCALE) / 2.;
+    // A width from the parent (`w_full`) would overflow with margins: keep it.
+    let relative_w = matches!(
+        style.size.width,
+        Some(Length::Definite(DefiniteLength::Fraction(_)))
+    );
+    let dx = match w {
+        _ if relative_w => 0.,
+        Some(_) => guess_w * k,
+        None => (guess_w * k).min(pad_l.min(pad_r)),
+    };
+    let dy = h.map_or(0., |h| h * k);
+    let mut press = StyleRefinement::default()
+        .ml(px(margin[0] + dx))
+        .mr(px(margin[1] + dx))
+        .mt(px(margin[2] + dy))
+        .mb(px(margin[3] + dy));
+    press = match w {
+        Some(w) => press.w(px(w - 2. * dx)),
+        None => press.pl(px(pad_l - dx)).pr(px(pad_r - dx)),
+    };
+    if let Some(min_w) = min_w {
+        press = press.min_w(px(min_w - 2. * dx));
+    }
+    if let Some(h) = h {
+        press = press.h(px(h - 2. * dy));
+    }
+    Some(press)
+}
+
 #[derive(Default, Clone, Copy)]
 pub enum ButtonRounded {
     None,
@@ -697,6 +812,19 @@ impl RenderOnce for Button {
             _ => self.size,
         });
         let has_content = self.icon.is_some() || self.label.is_some() || !children.is_empty();
+        // Bellona: on press a button scales to 0.96 (see `bellona_press`).
+        let press = (!style.no_padding())
+            .then(|| {
+                bellona_press(
+                    &instance_style,
+                    self.size,
+                    self.label.is_none() && children.is_empty(),
+                    self.compact,
+                    self.label.as_ref().map_or(0, |l| l.chars().count()),
+                    self.icon.is_some(),
+                )
+            })
+            .flatten();
         // Only borderless variants use this; the others tint their border.
         let focus_line = if style.no_padding() {
             FocusLine::Outside
@@ -804,6 +932,11 @@ impl RenderOnce for Button {
                             this.bg(active_style.bg)
                                 .border_color(active_style.border)
                                 .text_color(active_style.fg)
+                        };
+                        // Bellona: the press scale, under any caller press style.
+                        let this = match &press {
+                            Some(press) => this.refine_style(press),
+                            None => this,
                         };
                         match &self.active_style {
                             Some(caller_style) => this.refine_style(caller_style),

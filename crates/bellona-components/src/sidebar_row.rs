@@ -113,6 +113,7 @@ impl RenderOnce for SidebarRow {
             muted
         };
         let strong = self.strong;
+        let indent = f32::from(self.indent);
         ListItem::new(self.id)
             .w_full()
             .pl(px(8.0) + self.indent)
@@ -121,6 +122,10 @@ impl RenderOnce for SidebarRow {
             .rounded(radius::PILL)
             .selected(active)
             .cursor_pointer()
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| {
+                crate::scale::apply(s, &row_shape(8.0 + indent, 8.0), crate::scale::PRESS)
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -224,6 +229,7 @@ impl RenderOnce for DomainHeader {
             .rounded(radius::PILL)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .active(|s| crate::scale::apply(s, &row_shape(6.0, 6.0), crate::scale::PRESS))
             .child(
                 h_flex()
                     .gap(px(6.0))
@@ -255,4 +261,10 @@ impl RenderOnce for DomainHeader {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })
     }
+}
+
+/// A sidebar row for the press: it fills the sidebar (about 200 px) and is about
+/// 28 px tall, with 5 px padding above and below.
+fn row_shape(left: f32, right: f32) -> crate::scale::Shape {
+    crate::scale::Shape::padded((200.0, 28.0), [left, right, 5.0, 5.0]).stretch()
 }

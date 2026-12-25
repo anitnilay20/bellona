@@ -14,7 +14,11 @@ use gpui::{
     prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, MouseDownEvent, OwnedMenuItem, Point, Subscription};
+// Bellona: the menu's open motion.
+use crate::animation::ease_out_cubic;
+use gpui::{Animation, AnimationExt as _};
 use gpui_base::{LayoutDirection, LogicalStyledExt as _, TestSupportExt as _};
+use std::time::Duration;
 
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -1385,6 +1389,19 @@ impl PopupMenu {
             _ => (px(34.), options.radius),
         };
 
+        // Bellona: a pressed row scales to 0.96. GPUI can't scale a box, so its
+        // edges move in 2 % (of a row about 220 px wide), the margin takes up the
+        // room and the padding gives it back, so the label stays put.
+        let (dx, dy) = (
+            4.4f32.min(f32::from(INNER_PADDING)),
+            f32::from(item_height) * 0.02,
+        );
+        let press = gpui::StyleRefinement::default()
+            .mx(px(dx))
+            .my(px(dy))
+            .px(INNER_PADDING - px(dx))
+            .h(item_height - px(2. * dy));
+
         let this = MenuItemElement::new(ix)
             .relative()
             .text_size(px(13.))
@@ -1393,6 +1410,7 @@ impl PopupMenu {
             .rounded(radius)
             .items_center()
             .selected(selected)
+            .press_style(press)
             .on_hover(cx.listener(move |this, hovered, window, cx| {
                 // A disabled row is not an interaction target: selecting it
                 // would open its submenu and let the arrow keys enter it.
@@ -1739,6 +1757,8 @@ impl Render for PopupMenu {
         self.scroll_to_checked_item(cx);
 
         let view = cx.entity();
+        // Bellona: the size the menu had last frame, for its open motion.
+        let opened_size = self.bounds.size;
         let items_count = self.menu_items.len();
         // Separators and group labels stay out of the accessibility tree, so
         // the items are numbered without them.
@@ -1819,6 +1839,25 @@ impl Render for PopupMenu {
                                         this.position_in_set(position, set_size)
                                     })
                             }),
+                    )
+                    // Bellona: the menu opens from 0.94, 160 ms, ease-out, from its
+                    // top corner (HANDOFF-BELLONA2 5.3). GPUI can't scale a box, so
+                    // the rows pull the far edges in by the missing 6 % (negative
+                    // margins, from the size it had before) and the surface grows
+                    // to fit while they fade in.
+                    .with_animation(
+                        "bellona-menu-open",
+                        Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
+                        move |items, delta| {
+                            let grow = 0.06 * (1. - delta);
+                            items
+                                .opacity(delta)
+                                .when(opened_size.width > px(0.), |items| {
+                                    items
+                                        .mr(-opened_size.width * grow)
+                                        .mb(-opened_size.height * grow)
+                                })
+                        },
                     ),
             )
             // Measure on this element, not on the scrolling `items` container:

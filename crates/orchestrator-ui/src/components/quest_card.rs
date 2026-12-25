@@ -69,6 +69,10 @@ pub struct QuestCard {
     show_project: bool,
     slug: Option<String>,
     on_click: Option<Handler>,
+    /// The scale it draws at (faked, see `bellona_components::scale`).
+    scale: f32,
+    /// Lifted off the lane, with the floating shadow.
+    floating: bool,
 }
 
 impl QuestCard {
@@ -98,6 +102,8 @@ impl QuestCard {
             show_project: false,
             slug: None,
             on_click: None,
+            scale: 1.0,
+            floating: false,
         }
     }
 
@@ -116,6 +122,19 @@ impl QuestCard {
     /// The worker slugs under the title, for telling same-titled cards apart.
     pub fn slug(mut self, slug: Option<String>) -> Self {
         self.slug = slug;
+        self
+    }
+
+    /// Draws the card at scale `s`: 0.98 left behind while dragged, 1.04 → 1 as it
+    /// settles after a drop.
+    pub fn scale(mut self, s: f32) -> Self {
+        self.scale = s;
+        self
+    }
+
+    /// Lifts the card off the lane with the floating shadow.
+    pub fn floating(mut self, on: bool) -> Self {
+        self.floating = on;
         self
     }
 
@@ -156,6 +175,12 @@ impl RenderOnce for QuestCard {
         });
         let pip_key = SharedString::from(format!("{}-pip-{}", self.id, history.advanced));
         let animate_pip = motion && history.advanced > 0;
+        // The scale moves the card's edges by a share of its size, so it measures
+        // itself (a first frame uses a typical card).
+        let size = bellona_components::scale::last_size(&self.id).unwrap_or((220.0, 72.0));
+        let measure = bellona_components::scale::measure(self.id.clone());
+        let scale = self.scale;
+        let floating = self.floating;
         v_flex()
             .id(self.id)
             .gap_1p5()
@@ -266,5 +291,11 @@ impl RenderOnce for QuestCard {
                         .children(self.prs.into_iter().map(|(t, tone)| pill(t, tone, &theme))),
                 )
             })
+            .child(measure)
+            .when(scale != 1.0, |el| {
+                let shape = bellona_components::scale::Shape::padded(size, [14., 14., 12., 12.]);
+                bellona_components::scale::apply(el, &shape, scale)
+            })
+            .when(floating, |el| el.shadow_lg())
     }
 }

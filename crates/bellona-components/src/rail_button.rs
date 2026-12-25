@@ -74,7 +74,14 @@ impl RenderOnce for RailButton {
             .cursor_pointer()
             .bg(fill)
             .on_hover(on_hover)
-            .active(move |s| s.bg(press))
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| {
+                crate::scale::apply(
+                    s.bg(press),
+                    &crate::scale::Shape::fixed(36.0, 36.0),
+                    crate::scale::PRESS,
+                )
+            })
             .when_some(tip, |this, t| {
                 this.tooltip(move |_, cx| cx.new(|_| Tooltip::new(t.clone())).into())
             })

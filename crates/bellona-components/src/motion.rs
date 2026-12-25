@@ -292,10 +292,12 @@ pub fn thinking_dots(
         .into_any_element()
 }
 
-/// A menu opening: fades in and slides 6 px from the edge it opened from
-/// (from above when it drops down, from below when it opens upward), 160 ms,
-/// `e_out`. GPUI cannot scale an element, so the 0.94 scale of the spec is
-/// carried by the slide. No exit delay: a closed menu is simply gone.
+/// A menu opening: fades in and grows from 0.94 to full size, 160 ms, `e_out`, from
+/// the corner it opened from (the top when it drops down, the bottom when it opens
+/// upward). GPUI can't scale a box, so the surface grows instead: the content pulls
+/// its far edges in by the missing 6 % (negative margins, from its size last frame),
+/// so the popover around it starts smaller and grows to fit, while the content stays
+/// where it lands and fades in. No exit delay: a closed menu is simply gone.
 pub fn menu<E>(
     el: E,
     id: impl Into<gpui_kit::ElementId>,
@@ -303,10 +305,32 @@ pub fn menu<E>(
     cx: &App,
 ) -> gpui_kit::AnyElement
 where
-    E: gpui_kit::IntoElement + gpui_kit::Styled + 'static,
+    E: gpui_kit::IntoElement + gpui_kit::Styled + gpui_kit::ParentElement + 'static,
 {
-    let from = if upward { 6.0 } else { -6.0 };
-    move_in(el, id, (0.0, from), T_MENU, Duration::ZERO, e_out, cx)
+    use gpui_kit::{Animation, AnimationExt as _, IntoElement as _, px};
+    if !allowed(cx) {
+        return el.into_any_element();
+    }
+    let id: gpui_kit::ElementId = id.into();
+    let key = gpui_kit::SharedString::from(format!("menu-{id}"));
+    let size = crate::scale::last_size(&key);
+    el.child(crate::scale::measure(key))
+        .with_animation(id, Animation::new(T_MENU), move |el, d| {
+            let e = e_out(d);
+            let el = el.opacity(e.clamp(0.0, 1.0));
+            let Some((w, h)) = size else {
+                return el;
+            };
+            let s = crate::scale::MENU_FROM + (1.0 - crate::scale::MENU_FROM) * e;
+            let (gx, gy) = ((1.0 - s) * w, (1.0 - s) * h);
+            let el = el.mr(px(-gx));
+            if upward {
+                el.mt(px(-gy))
+            } else {
+                el.mb(px(-gy))
+            }
+        })
+        .into_any_element()
 }
 
 thread_local! {

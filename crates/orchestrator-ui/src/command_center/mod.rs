@@ -804,7 +804,9 @@ impl Render for CommandCenter {
                 bellona_components::motion::appear(el, "home-empty-first-task", cx)
             }
             Shown::Map => self.map_view(&s, now, gates, &theme, cx).into_any_element(),
-            Shown::Board => self.board(&s, gates, narrow, &theme, cx).into_any_element(),
+            Shown::Board => self
+                .board(&s, gates, narrow, &theme, window, cx)
+                .into_any_element(),
             Shown::Feed(filter) => self
                 .feed_view(&s, filter, back, &theme, cx)
                 .into_any_element(),

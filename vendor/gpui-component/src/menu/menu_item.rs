@@ -21,6 +21,8 @@ pub(crate) struct MenuItemElement {
     selected: bool,
     checked: Option<bool>,
     on_click: Option<Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>>,
+    /// Bellona: the style a pressed row draws with (its press scale).
+    press: Option<gpui::StyleRefinement>,
     on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     children: SmallVec<[AnyElement; 2]>,
 }
@@ -40,6 +42,7 @@ impl MenuItemElement {
             selected: false,
             checked: None,
             on_click: None,
+            press: None,
             on_hover: None,
             children: SmallVec::new(),
         }
@@ -92,6 +95,12 @@ impl MenuItemElement {
     }
 
     /// Set a handler for when the MenuItem is clicked.
+    /// Bellona: the style the row draws with while pressed.
+    pub(crate) fn press_style(mut self, style: gpui::StyleRefinement) -> Self {
+        self.press = Some(style);
+        self
+    }
+
     pub(crate) fn on_click(
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
@@ -180,6 +189,10 @@ impl RenderOnce for MenuItemElement {
                             cx.stop_propagation();
                         })
                         .on_click(on_click)
+                        // Bellona: a pressed row scales to 0.96.
+                        .when_some(self.press, |this, press| {
+                            this.active(move |s| s.refine_style(&press))
+                        })
                     })
             })
             .when(self.disabled, |this| {

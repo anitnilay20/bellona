@@ -50,6 +50,10 @@ impl RenderOnce for PillChip {
         let muted = t.muted_foreground;
         let (fill, on_hover) = crate::press::eased_hover(&self.id, Some(bg), hover_bg, window, cx);
         let press = crate::press::press_bg();
+        // About how wide the chip draws, for how far a press moves its edges.
+        let icons = self.icon.is_some() as u8 + self.trailing.is_some() as u8;
+        let guess_w = 20.0 + self.label.chars().count() as f32 * 6.5 + icons as f32 * 18.0;
+        let shape = crate::scale::Shape::padded((guess_w, 26.0), [10.0, 10.0, 5.0, 5.0]);
 
         h_flex()
             .id(self.id)
@@ -61,7 +65,8 @@ impl RenderOnce for PillChip {
             .bg(fill)
             .cursor_pointer()
             .on_hover(on_hover)
-            .active(move |s| s.bg(press))
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| crate::scale::apply(s.bg(press), &shape, crate::scale::PRESS))
             .when_some(self.icon, |this, icon| {
                 this.child(div().text_color(fg).text_size(px(12.5)).child(icon))
             })

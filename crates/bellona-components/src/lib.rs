@@ -11,6 +11,7 @@ pub mod outgoing;
 pub mod pill_chip;
 pub mod press;
 pub mod rail_button;
+pub mod scale;
 pub mod sidebar;
 pub mod sidebar_row;
 pub mod splash;

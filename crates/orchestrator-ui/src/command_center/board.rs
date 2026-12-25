@@ -91,8 +91,8 @@ pub(super) struct BoardDnd {
     /// Cards the user moved, shown in their new lane until the orchestrator moves the
     /// quest (or gives up): quest id → (lane, the stage it had when moved).
     moved: HashMap<String, (Lane, Stage)>,
-    /// Bumped on each move, to replay a card's settle.
-    settle: HashMap<String, u32>,
+    /// When each moved card started settling ([`motion::clock`]).
+    settle: HashMap<String, f32>,
     /// A focus handle per card, for `[` / `]` and Enter.
     focus: RefCell<HashMap<String, FocusHandle>>,
 }
@@ -120,6 +120,16 @@ enum Field {
     Project,
     Coordinator,
     Agent,
+}
+
+/// The settle's scale at progress `p`: 1.04 down to 0.995 at 60 %, then up to 1,
+/// on the soft spring.
+fn settle_scale(p: f32) -> f32 {
+    if p < 0.6 {
+        1.04 - 0.045 * motion::e_spring(p / 0.6)
+    } else {
+        0.995 + 0.005 * motion::e_out((p - 0.6) / 0.4)
+    }
 }
 
 impl CommandCenter {
@@ -161,7 +171,9 @@ impl CommandCenter {
             return;
         }
         self.board_dnd.moved.insert(id.to_string(), (lane, stage));
-        *self.board_dnd.settle.entry(id.to_string()).or_default() += 1;
+        self.board_dnd
+            .settle
+            .insert(id.to_string(), motion::clock());
         self.show_toast(
             format!("Moved to {}; the orchestrator is on it", lane.label()),
             cx,
@@ -199,7 +211,7 @@ impl CommandCenter {
                         this.board_dnd.moved.remove(&id);
                         let home = derive::lane(at);
                         if home != lane {
-                            *this.board_dnd.settle.entry(id.clone()).or_default() += 1;
+                            this.board_dnd.settle.insert(id.clone(), motion::clock());
                             let note = match refusal {
                                 Some(why) => format!("Back in {}: {why}", home.label()),
                                 None => format!("The orchestrator kept it in {}", home.label()),
@@ -225,6 +237,7 @@ impl CommandCenter {
         gates: Gates,
         narrow: bool,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         // Narrow windows fold Done into PR / CI: four lanes.
@@ -251,7 +264,6 @@ impl CommandCenter {
         let target = self.board_dnd.target.filter(|_| dragging.is_some());
         let ring = theme.ring;
         let lane_fill = theme.sidebar;
-        let motion_ok = motion::allowed(cx);
         let quests: Vec<&Quest> = s
             .quests
             .iter()
@@ -464,7 +476,7 @@ impl CommandCenter {
                                             lane,
                                             card,
                                             dragging.as_deref(),
-                                            motion_ok,
+                                            window,
                                             cx,
                                         )
                                     })
@@ -527,7 +539,7 @@ impl CommandCenter {
         lane: Lane,
         card: QuestCard,
         dragging: Option<&str>,
-        motion_ok: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = q.id.clone();
@@ -539,6 +551,20 @@ impl CommandCenter {
             .or_insert_with(|| cx.focus_handle().tab_stop(true))
             .clone();
         let picked = dragging == Some(id.as_str());
+        // Drop or keyboard move: the card starts at 1.04 with the floating shadow,
+        // dips to 0.995 at 60 %, and settles to 1 with no shadow (520 ms, `e-spring`).
+        let settling = self
+            .board_dnd
+            .settle
+            .get(&id)
+            .map(|&at| motion::once(window, cx, at, Duration::from_millis(520)))
+            .filter(|p| *p < 1.0);
+        let card = match settling {
+            Some(p) => card.scale(settle_scale(p)).floating(p < 0.6),
+            // Left behind while it is dragged: 35 % and 0.98.
+            None if picked => card.scale(bellona_components::scale::DRAGGED),
+            None => card,
+        };
         let drag = QuestDrag {
             id: id.clone(),
             title: q.title.clone(),
@@ -572,24 +598,7 @@ impl CommandCenter {
                 }
             }))
             .child(card);
-        let settle = self.board_dnd.settle.get(&id).copied().unwrap_or(0);
-        if settle == 0 || !motion_ok {
-            return el.into_any_element();
-        }
-        // Drop or keyboard move: the card starts lifted with the floating shadow,
-        // dips just past its place, and settles with no shadow (520 ms, soft spring).
-        el.with_animation(
-            SharedString::from(format!("board-settle-{id}-{settle}")),
-            Animation::new(Duration::from_millis(520)),
-            |el, d| {
-                let e = motion::e_spring(d);
-                let lift = 4.0 * (1.0 - e);
-                el.relative()
-                    .top(px(-lift))
-                    .when(d < 0.6, |el| el.shadow_lg())
-            },
-        )
-        .into_any_element()
+        el.into_any_element()
     }
 
     /// A dropdown: "<all label> ▾", or the chosen value, with a list to pick from.
@@ -663,5 +672,17 @@ impl CommandCenter {
                         }))
                 },
             ))
+    }
+}
+
+#[cfg(test)]
+mod settle_tests {
+    use super::settle_scale;
+
+    #[test]
+    fn a_dropped_card_starts_big_dips_and_lands_at_full_size() {
+        assert!((settle_scale(0.0) - 1.04).abs() < 1e-4);
+        assert!((settle_scale(0.6) - 0.995).abs() < 1e-3);
+        assert!((settle_scale(1.0) - 1.0).abs() < 1e-4);
     }
 }

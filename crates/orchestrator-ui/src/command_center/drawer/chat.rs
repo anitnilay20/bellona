@@ -105,12 +105,12 @@ impl CommandCenter {
             });
         }
         if matches!(who, Who::Captain) {
-            for p in s
-                .plans
-                .iter()
-                .filter(|p| p.status == orchestrator_core::plan::PlanStatus::Drafting)
-            {
-                rows.push(self.drafting_plan_card(s, p, theme, cx).into_any_element());
+            for p in s.plans.iter() {
+                if p.drafting_now(s) {
+                    rows.push(self.drafting_plan_card(s, p, theme, cx).into_any_element());
+                } else if p.draft_lost(s) {
+                    rows.push(self.lost_plan_card(p, theme, cx).into_any_element());
+                }
             }
         }
         if lines.is_empty() && rows.is_empty() {

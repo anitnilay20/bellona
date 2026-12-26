@@ -192,11 +192,7 @@ impl CommandCenter {
 
     /// A Mate speaks when it asks you something, answers in its own chat, or merges.
     fn mate_bubbles(&self, s: &Snapshot, now: UnixSecs, out: &mut Vec<Bubble>) {
-        for p in s
-            .plans
-            .iter()
-            .filter(|p| p.status == orchestrator_core::plan::PlanStatus::Drafting)
-        {
+        for p in s.plans.iter().filter(|p| p.drafting_now(s)) {
             let Some(plan_mate) = s.coordinators.iter().find(|c| {
                 orchestrator_core::coordinators::is_plan_id(&c.id)
                     && p.project.as_deref().is_none_or(|pr| pr == c.project)

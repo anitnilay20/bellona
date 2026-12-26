@@ -750,6 +750,15 @@ pub(super) fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRe
         }
     }
     s.talk.extend(said);
+    // Its plans: drafted, proposed, started or discarded.
+    s.plans.extend(
+        orchestrator_ui::orchestrator_core::plan::load_plans(&project.root)
+            .into_iter()
+            .map(|mut p| {
+                p.project = Some(pid.to_string());
+                p
+            }),
+    );
     // What its agents posted to the feed.
     s.feed.extend(
         orchestrator_ui::orchestrator_core::record::read_feed(&project.root)
@@ -841,6 +850,15 @@ pub(super) fn stage_from_workers(q: &mut Quest, coordinators: &[Coordinator]) {
 /// agent, pauses, when the user last looked) across a reload of `next` from disk.
 pub(crate) fn carry_over(prev: &Snapshot, next: &mut Snapshot) {
     talk::carry_talk(prev, next);
+    // Plans: the newer of the two copies (one may not have reached the file yet).
+    for o in &prev.plans {
+        match next.plans.iter_mut().find(|n| n.id == o.id) {
+            Some(n) if o.updated_at > n.updated_at => *n = o.clone(),
+            Some(_) => {}
+            None => next.plans.push(o.clone()),
+        }
+    }
+    next.plans.sort_by_key(|p| p.created_at);
     // A sign-in's item says where the sign-in is now, whatever was clicked on it before.
     let fresh: Vec<String> = signin::all()
         .into_iter()

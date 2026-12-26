@@ -27,6 +27,10 @@ use crate::components::{color, tip};
 
 /// How long the started tags stay before they fade (or until a click on the map).
 const TAGS_SECS: f32 = 20.0;
+/// About how wide and tall a tag over a Mate is, to keep two from overlapping.
+const TAG_W: f32 = 300.0;
+const TAG_H: f32 = 30.0;
+
 /// How long Undo is offered after Go.
 pub(super) const UNDO_SECS: f32 = 5.0;
 /// Tags rise in this far apart.
@@ -462,6 +466,107 @@ impl CommandCenter {
                     .text_color(theme.muted_foreground)
                     .child(format!("{} (read-only): {bot_activity}", words.bot)),
             )
+    }
+
+    /// A draft that never came back (its task closed, or its Bot failed or was stopped):
+    /// say so, and offer to ask again or put it away.
+    pub(super) fn lost_plan_card(
+        &self,
+        plan: &orchestrator_core::plan::Plan,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let words = crate::words::words();
+        let key = format!("plan-lost-{}", plan.id);
+        let again = plan.clone();
+        let dismiss = plan.clone();
+        v_flex()
+            .mt_1()
+            .p_3()
+            .gap_1p5()
+            .rounded(px(12.))
+            .bg(theme.popover)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(color(Token::Warn, theme))
+                    .child("The plan didn't come back"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(plan.title.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!(
+                        "Its {} stopped before handing a plan in.",
+                        words.bot
+                    )),
+            )
+            .child(
+                h_flex()
+                    .pt_1()
+                    .gap_1()
+                    .child(
+                        Button::new(SharedString::from(format!("{key}-again")))
+                            .xsmall()
+                            .label("Try again")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut put_away = again.clone();
+                                put_away.status = orchestrator_core::plan::PlanStatus::Discarded;
+                                let goal = if again.goal.trim().is_empty() {
+                                    again.title.clone()
+                                } else {
+                                    again.goal.clone()
+                                };
+                                let request = orchestrator_core::runtime::DispatchRequest {
+                                    text: format!(
+                                        "Make a plan for this (the last draft didn't come back): {goal}"
+                                    ),
+                                    attachments: Vec::new(),
+                                    source_kind: orchestrator_core::model::SourceKind::Text,
+                                    picks: Default::default(),
+                                };
+                                Self::put_away_draft(this, put_away, cx);
+                                let _ = this.run(cx, |rt| rt.ask(request));
+                            })),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("{key}-dismiss")))
+                            .xsmall()
+                            .quiet()
+                            .ghost()
+                            .label("Dismiss")
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let mut put_away = dismiss.clone();
+                                put_away.status = orchestrator_core::plan::PlanStatus::Discarded;
+                                Self::put_away_draft(this, put_away, cx);
+                            })),
+                    ),
+            )
+    }
+
+    /// Puts a draft that didn't come back away, and closes its planning task so its
+    /// read-only Mate leaves the map.
+    fn put_away_draft(
+        this: &mut Self,
+        plan: orchestrator_core::plan::Plan,
+        cx: &mut Context<Self>,
+    ) {
+        let quest = plan.drafting_quest.clone();
+        let _ = this.run(cx, |rt| rt.update_plan(plan));
+        // Quietly: the task may already be closed or gone, which is fine here.
+        if let Some(q) = quest
+            && let Some(rt) = Self::store(cx).and_then(|s| s.runtime())
+        {
+            let _ = rt.quest_command(&q, orchestrator_core::runtime::QuestCommand::Close);
+        }
     }
 
     /// The plan card in the drawer's chat: the parts, what holds until Go, then Go, Edit
@@ -976,6 +1081,8 @@ impl CommandCenter {
         let mut tags = Vec::new();
         let mut routes = Vec::new();
         let mut edge = 0;
+        // Tags already over the map (centre x, top): a tag that would cover one steps up.
+        let mut placed: Vec<(f32, f32)> = Vec::new();
         for (i, t) in l.tasks.iter().enumerate() {
             let on_map = t
                 .coordinator
@@ -986,37 +1093,58 @@ impl CommandCenter {
                 })
                 .and_then(|c| anchors.get(c.as_str()).map(|a| (c, a)));
             let key = format!("plan-tag-{}-{i}-{started}", l.id);
-            let (el, at) = match on_map {
+            // Where it goes, and what rises in there: the rise plays inside the pinned
+            // box, so a tag never takes room in the map's flow.
+            let (pos, content, at) = match on_map {
                 Some((c, a)) => {
                     let agent = s
                         .coordinator(c)
                         .map(|c| text::agent_name(&c.agent).to_string())
                         .unwrap_or_default();
+                    // "agent · effort" until Go (effort when the plan says), then the stage.
+                    let effort = s
+                        .plans
+                        .iter()
+                        .find(|p| p.line_id.as_deref() == Some(l.id.as_str()))
+                        .and_then(|p| p.steps.get(i))
+                        .and_then(|st| st.effort.clone())
+                        .filter(|e| !e.trim().is_empty());
                     let detail = if started {
                         self.part_stage(s, &l.id, Some(c))
                             .unwrap_or("planning")
                             .to_lowercase()
                     } else {
-                        agent
+                        match effort {
+                            Some(e) => format!("{agent} · {e}"),
+                            None => agent,
+                        }
                     };
-                    let (cx_, top) = (a.piece.center().0, a.piece.y - 30.0);
+                    let cx_ = a.piece.center().0;
+                    let mut top = a.piece.y - 30.0 - 26.0;
+                    while placed
+                        .iter()
+                        .any(|&(x, y)| (x - cx_).abs() < TAG_W && (y - top).abs() < TAG_H)
+                    {
+                        top -= TAG_H;
+                    }
+                    placed.push((cx_, top));
                     routes.push(Route {
                         from: tower.ground,
                         to: a.ground,
                         dashed: !started,
                     });
-                    let el = h_flex()
+                    let pos = h_flex()
                         .absolute()
                         .left(px(cx_ - 160.0))
-                        .top(px(top - 26.0))
+                        .top(px(top))
                         .w(px(320.))
-                        .justify_center()
-                        .child(tag(i + 1, &t.text, &detail, started, false, theme));
-                    (el, i)
+                        .justify_center();
+                    (pos, tag(i + 1, &t.text, &detail, started, false, theme), i)
                 }
                 None => {
-                    // Pinned to the right edge, near the tower, pointing out.
-                    let y = tower.ground.1 - 60.0 + edge as f32 * 34.0;
+                    // Pinned in a column down the map's top right corner, clear of the
+                    // tags over the Mates (which stand lower, over the table).
+                    let y = 12.0 + edge as f32 * 34.0;
                     edge += 1;
                     let reason = match &t.coordinator {
                         Some(_) if started => "waiting for the link".to_string(),
@@ -1029,28 +1157,27 @@ impl CommandCenter {
                         to: (view.0 - 300.0, y + 13.0),
                         dashed: true,
                     });
-                    let el = h_flex()
-                        .absolute()
-                        .right(px(12.))
-                        .top(px(y))
-                        .max_w(px(300.))
-                        .child(tag(i + 1, &t.text, &reason, started, true, theme));
-                    (el, i)
+                    let pos = h_flex().absolute().right(px(12.)).top(px(y)).max_w(px(300.));
+                    (pos, tag(i + 1, &t.text, &reason, started, true, theme), i)
                 }
             };
             let el = match fade {
-                Some(o) => el.opacity(o).into_any_element(),
+                Some(o) => pos.opacity(o).child(content).into_any_element(),
                 // Tags rise 8 px and fade in, 70 ms apart; Go cross-fades them.
-                None if started => motion::fade(el, SharedString::from(key), cx),
-                None => motion::arrive(
-                    el,
+                None if started => pos
+                    .child(motion::fade(content, SharedString::from(key), cx))
+                    .into_any_element(),
+                None => pos
+                    .child(motion::arrive(
+                    content,
                     SharedString::from(key),
                     8.0,
                     motion::T_ARRIVE,
                     Duration::from_millis(TAG_STAGGER_MS * at as u64),
                     motion::e_spring,
                     cx,
-                ),
+                ))
+                    .into_any_element(),
             };
             tags.push(el);
         }

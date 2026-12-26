@@ -5,7 +5,11 @@
 //! Captain publishes it with `propose_plan` (status [`PlanStatus::Proposed`]); pressing
 //! Go transitions it to [`PlanStatus::Started`] and tracks each step's quest stage.
 
+mod saved;
+
 use serde::{Deserialize, Serialize};
+
+pub use saved::{load_plans, plans_path, save_plan};
 
 use crate::model::{CoordinatorId, NeedId, ProjectId, ProposedTask, QuestId, UnixSecs};
 

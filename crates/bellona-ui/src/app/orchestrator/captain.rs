@@ -118,7 +118,7 @@ impl CoreRuntime {
                 created_at: now,
                 updated_at: now,
             };
-            let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
+            self.publish_plan(plan);
         }
         Ok(format!(
             "Handed to {mate} (task {quest}). It plans the work and starts its Bots; their \
@@ -140,6 +140,13 @@ impl CoreRuntime {
         }
         let now = now();
         let tasks = plan.to_proposed_tasks();
+        let mut drafting;
+        // The draft this plan finishes. The file is where plans are first written, so it
+        // has one the runtime's own copy may not show yet.
+        let saved = project
+            .and_then(|p| self.index().projects.get(p).map(|p| p.root.clone()))
+            .map(|root| orchestrator_ui::orchestrator_core::plan::load_plans(&root))
+            .unwrap_or_default();
         let line = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             for step in &plan.steps {
@@ -157,13 +164,21 @@ impl CoreRuntime {
                 }
             }
             // Reuse an existing drafting plan for this project when present.
-            if let Some(draft) = s.plans.iter().rev().find(|p| {
+            drafting = false;
+            // The file's copy of a plan is the latest; the runtime's fills in the rest.
+            let known = s
+                .plans
+                .iter()
+                .filter(|p| !saved.iter().any(|f| f.id == p.id))
+                .chain(saved.iter());
+            if let Some(draft) = known.rev().find(|p| {
                 p.status == orchestrator_ui::orchestrator_core::plan::PlanStatus::Drafting
                     && (project.is_none() || p.project.as_deref() == project)
             }) {
                 plan.id = draft.id.clone();
                 plan.drafting_quest = draft.drafting_quest.clone();
                 plan.created_at = draft.created_at;
+                drafting = true;
             }
             if let Some(pending) = s.talk.iter().rev().find(|l| {
                 l.from == TalkFrom::Orchestrator
@@ -199,8 +214,19 @@ impl CoreRuntime {
         }
         plan.updated_at = now;
         let n = plan.steps.len();
+        // The draft is in: its planning task is done (its Bot handed in and left).
+        let drafted = drafting.then(|| plan.drafting_quest.clone()).flatten();
         self.say(project, vec![line]);
-        let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
+        self.publish_plan(plan);
+        if let Some(q) = drafted
+            && let Err(err) = orchestrator_ui::orchestrator_core::runtime::Runtime::quest_command(
+                self,
+                &q,
+                orchestrator_ui::orchestrator_core::runtime::QuestCommand::Close,
+            )
+        {
+            tracing::warn!(%err, "Couldn't close the planning task");
+        }
         Ok(format!(
             "Proposed {n} step(s) on the map and in your reply. Wait for the user to press Go; \
              do not call start_task for them."
@@ -240,8 +266,23 @@ impl CoreRuntime {
         mut plan: orchestrator_ui::orchestrator_core::plan::Plan,
     ) -> anyhow::Result<()> {
         plan.updated_at = now();
-        let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
+        self.publish_plan(plan);
         Ok(())
+    }
+
+    /// Saves `plan` in its project's `.bellona/plans.jsonl` (so a restart or a reload
+    /// keeps it) and shows it.
+    fn publish_plan(&self, plan: orchestrator_ui::orchestrator_core::plan::Plan) {
+        let root = plan
+            .project
+            .as_deref()
+            .and_then(|p| self.index().projects.get(p).map(|p| p.root.clone()));
+        if let Some(root) = root
+            && let Err(err) = orchestrator_ui::orchestrator_core::plan::save_plan(&root, &plan)
+        {
+            tracing::warn!(%err, "Couldn't save a plan");
+        }
+        let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
     }
 
     /// `ask_user`: a question in the user's Inbox; the answer comes back to the Captain.

@@ -137,9 +137,11 @@ fn create(store: &Store, draft: orchestrator_core::coordinators::CoordinatorDraf
     let Some(runtime) = store.runtime() else {
         return ToolOutput::error("No project is open in the Command Center.");
     };
-    let scope = match draft.scope.is_empty() {
-        false => draft.scope.join(", "),
-        true => format!("tasks about {}", draft.guards.keywords.join(", ")),
+    // A read-only Mate (the plan Mate) owns no folders and no topic.
+    let scope = match (draft.scope.is_empty(), draft.guards.keywords.is_empty()) {
+        (false, _) => format!("owning {}", draft.scope.join(", ")),
+        (true, false) => format!("owning tasks about {}", draft.guards.keywords.join(", ")),
+        (true, true) => "owning no folders (it only reads)".to_string(),
     };
     match runtime.save_coordinator(draft) {
         Ok(id) => {
@@ -148,7 +150,7 @@ fn create(store: &Store, draft: orchestrator_core::coordinators::CoordinatorDraf
                 .coordinator(&id)
                 .map(|c| c.guards.clone())
                 .unwrap_or_default();
-            let mut out = format!("Created coordinator {id}, owning {scope}.");
+            let mut out = format!("Created coordinator {id}, {scope}.");
             if !guards.protected.is_empty() {
                 out.push_str(&format!(" Never changes: {}.", guards.protected.join(", ")));
             }

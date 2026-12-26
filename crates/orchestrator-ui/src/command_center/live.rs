@@ -290,7 +290,7 @@ impl CommandCenter {
         let placeholder = match (post.source, &post.worker, &post.coordinator) {
             (Source::Worker, Some(w), _) => format!("Message {w}…"),
             (Source::Coordinator, _, Some(c)) => format!("Ask {c}…"),
-            _ => "Ask the orchestrator…".to_string(),
+            _ => format!("Ask the {}…", crate::words::words().captain),
         };
         self.live.reply.update(cx, |input, cx| {
             input.set_value("", window, cx);

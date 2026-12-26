@@ -26,7 +26,11 @@ impl CommandCenter {
             column = column.child(bellona_components::motion::appear(
                 empty(
                     "Nothing has happened yet",
-                    "Updates appear here the moment a worker starts. Give the orchestrator a task from the Command Center.",
+                    &format!(
+                        "Updates appear here the moment {} starts. Give the {} a task from the Command Center.",
+                        crate::words::words().a_bot(),
+                        crate::words::words().captain
+                    ),
                     None,
                     theme,
                 ),
@@ -159,7 +163,7 @@ impl CommandCenter {
             }
             Source::Orchestrator => (
                 glyph(IconName::Sparkles, theme.foreground, theme),
-                vec![("orchestrator".into(), false)],
+                vec![(crate::words::words().captain, false)],
             ),
         };
         let mut header = h_flex().gap_2().items_center().min_w_0().child(glyph_el);

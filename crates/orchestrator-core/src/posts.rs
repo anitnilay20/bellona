@@ -536,9 +536,12 @@ fn worker_summary(
                 .map(|l| failure_line(&l.text))
                 .unwrap_or_else(|| "It stopped before finishing".into());
             let next = if need.is_some() {
-                " Its coordinator asks you what to do in the Inbox."
+                format!(
+                    " Its {} asks you what to do in the Inbox.",
+                    crate::agent::shown().mate
+                )
             } else {
-                ""
+                String::new()
             };
             (
                 if started {
@@ -622,7 +625,8 @@ pub fn chat_posts(s: &Snapshot) -> Vec<Post> {
             .iter()
             .filter(|l| l.coordinator.as_deref() == c && !l.pending)
             .count();
-        let name = c.unwrap_or("orchestrator");
+        let captain = crate::agent::shown().captain;
+        let name = c.unwrap_or(&captain);
         match n {
             0 => format!("{name} chat"),
             1 => format!("{name} chat · 1 message"),
@@ -673,9 +677,12 @@ pub fn chat_posts(s: &Snapshot) -> Vec<Post> {
                         "{}.{}",
                         sentence(&n.question),
                         if via {
-                            " Asked the orchestrator, which handed it to you."
+                            format!(
+                                " Asked the {}, which handed it to you.",
+                                crate::agent::shown().captain
+                            )
                         } else {
-                            " It waits for you in the Inbox."
+                            " It waits for you in the Inbox.".to_string()
                         }
                     ),
                     n.created_at,
@@ -691,12 +698,16 @@ pub fn chat_posts(s: &Snapshot) -> Vec<Post> {
                     .clone()
                     .or_else(|| a.option.and_then(|i| n.options.get(i).cloned()))
                     .unwrap_or_default();
-                let worker = n.asker.worker.clone().unwrap_or_else(|| "A worker".into());
+                let worker = n
+                    .asker
+                    .worker
+                    .clone()
+                    .unwrap_or_else(|| crate::agent::shown().a_bot().replacen('a', "A", 1));
                 let (verb, sentence) = if a.by.kind == ActorKind::Rule {
                     ("Decided.", format!("{}; under a rule.", sentence(&answer)))
                 } else {
                     (
-                        "Answered a worker.",
+                        "Answered.",
                         format!(
                             "{worker} asked {}; {c} said {}, without escalating.",
                             sentence(&n.question).to_lowercase(),
@@ -778,7 +789,7 @@ pub fn chat_posts(s: &Snapshot) -> Vec<Post> {
             .rev()
             .collect();
         let replied = !asked.is_empty();
-        let name = chat.map_or_else(|| "Orchestrator".to_string(), String::from);
+        let name = chat.map_or_else(|| crate::agent::shown().captain, String::from);
         let routed = l.text.starts_with("On it: I sent this to")
             || l.text.starts_with("No coordinator owned this");
         let verb = match (chat, routed, replied) {

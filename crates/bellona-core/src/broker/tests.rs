@@ -456,3 +456,35 @@ fn coordinator_rules_route_to_coderabbit_and_ssh_backends_and_decision_gates_rou
     assert_eq!(answered.answer.as_deref(), Some("JSON"));
     assert!(engine.store.list_open_decision_gates().unwrap().is_empty());
 }
+
+/// A slow git step (a big repo's checkout) runs off the async thread: on a one-thread
+/// runtime, other work (an agent's tool connection, say) still goes on meanwhile.
+#[test]
+fn slow_git_steps_leave_the_async_thread_free() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let root = std::env::temp_dir();
+    let (slow_done, other_done) = rt.block_on(async {
+        let start = std::time::Instant::now();
+        let slow = tokio::spawn(async move {
+            git_blocking(&root, |_| {
+                std::thread::sleep(std::time::Duration::from_millis(400))
+            })
+            .await
+            .unwrap();
+            start.elapsed()
+        });
+        let other = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            start.elapsed()
+        });
+        (slow.await.unwrap(), other.await.unwrap())
+    });
+    assert!(
+        other_done < std::time::Duration::from_millis(300),
+        "{other_done:?}"
+    );
+    assert!(slow_done >= std::time::Duration::from_millis(400));
+}

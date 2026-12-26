@@ -2,6 +2,7 @@
 //! here instead of starting work, and it says on its own when a task is sent or a worker
 //! finishes. Collapsed, it shows the latest line; expanded, the whole thread.
 
+use crate::words::words;
 use bellona_components::DesignButton as _;
 use bellona_components::DesignInput as _;
 use bellona_components::Pressable;
@@ -91,14 +92,14 @@ impl CommandCenter {
                         .size(px(7.))
                         .rounded_full()
                         .bg(color(tone, theme))
-                        .tooltip(tip(format!("Orchestrator · {state}"))),
+                        .tooltip(tip(format!("{} · {state}", words().captain))),
                 )
                 .child(
                     div()
                         .flex_none()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Orchestrator"),
+                        .child(words().captain),
                 )
                 .child(
                     div()
@@ -127,7 +128,11 @@ impl CommandCenter {
                             } else {
                                 format!("Start these {n}")
                             })
-                            .tooltip("The orchestrator hands each task to a coordinator")
+                            .tooltip(format!(
+                                "The {} hands each task to {}",
+                                words().captain,
+                                words().a_mate()
+                            ))
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.start_tasks(tasks.clone(), cx)
@@ -161,7 +166,19 @@ impl CommandCenter {
                             "Your questions, its answers, and what it reported"
                         })
                         .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_talk(cx))),
+                        // On the map, the conversation opens in the Captain's drawer.
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.shown(cx) == super::Shown::Map {
+                                this.show_drawer(
+                                    super::Who::Captain,
+                                    Some(super::drawer::DrawerTab::Chat),
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.toggle_talk(cx)
+                            }
+                        })),
                 ),
         )
     }
@@ -227,7 +244,12 @@ impl CommandCenter {
     }
 
     /// Every message in a Mate's chat goes to that Mate, which decides what it means.
-    fn message_coordinator(&mut self, id: &str, text: String, cx: &mut Context<Self>) -> bool {
+    pub(super) fn message_coordinator(
+        &mut self,
+        id: &str,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let request = DispatchRequest {
             text,
             attachments: Vec::new(),
@@ -269,9 +291,10 @@ impl CommandCenter {
                         .id("coord-chat-title")
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(tip(
-                            "Ask about its work, or give it a task: it starts a worker",
-                        ))
+                        .tooltip(tip(format!(
+                            "Ask about its work, or give it a task: it starts {}",
+                            words().a_bot()
+                        )))
                         .child(format!("Chat with {id}")),
                 )
                 .when(thinking, |el| {
@@ -281,14 +304,15 @@ impl CommandCenter {
                 }),
         );
         let body = if lines.is_empty() {
-            let suggest = |n: usize, label: &'static str, cx: &mut Context<Self>| {
+            let suggest = |n: usize, label: &str, cx: &mut Context<Self>| {
                 let target = id.to_string();
+                let label = label.to_string();
                 Button::new(SharedString::from(format!("coord-suggest-{n}")))
                     .sm()
-                    .label(label)
+                    .label(label.clone())
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.message_coordinator(&target, label.to_string(), cx);
+                        this.message_coordinator(&target, label.clone(), cx);
                     }))
             };
             v_flex()
@@ -306,7 +330,11 @@ impl CommandCenter {
                         .gap_1()
                         .items_start()
                         .child(suggest(0, "What are you working on?", cx))
-                        .child(suggest(1, "What did your last worker find?", cx))
+                        .child(suggest(
+                            1,
+                            &format!("What did your last {} find?", words().bot),
+                            cx,
+                        ))
                         .child(suggest(2, "Which folders do you look after?", cx)),
                 )
                 .into_any_element()
@@ -336,7 +364,10 @@ impl CommandCenter {
     /// Asks the orchestrator what `coordinator` is doing and what its workers found.
     pub(super) fn ask_about(&mut self, coordinator: &str, cx: &mut Context<Self>) {
         let request = DispatchRequest {
-            text: format!("What is {coordinator} working on, and what did its workers find?"),
+            text: format!(
+                "What is {coordinator} working on, and what did its {} find?",
+                words().bots()
+            ),
             attachments: Vec::new(),
             source_kind: SourceKind::Text,
             picks: Default::default(),
@@ -348,7 +379,7 @@ impl CommandCenter {
     }
 
     /// Asks the Captain to start what was asked as work after all.
-    fn send_as_task(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(super) fn send_as_task(&mut self, text: String, cx: &mut Context<Self>) {
         let request = DispatchRequest {
             text: format!("Start this as a task: {text}"),
             attachments: Vec::new(),
@@ -363,8 +394,23 @@ impl CommandCenter {
     /// Hands out what discovery found: each task to the coordinator named for it, or to
     /// the orchestrator to place, as many as may run now. The rest stay offered.
     pub(super) fn start_tasks(&mut self, tasks: Vec<ProposedTask>, cx: &mut Context<Self>) {
+        let (started, left) = self.hand_out(&tasks, cx);
+        let toast = match (started, left) {
+            (0, _) => return,
+            (n, 0) => format!("Started {n} task{}", if n == 1 { "" } else { "s" }),
+            (n, l) => format!("Started {n}; {l} left to start when there's room"),
+        };
+        self.show_toast(toast, cx);
+    }
+
+    /// Hands each task out in turn until one is refused: how many went, how many didn't.
+    pub(super) fn hand_out(
+        &mut self,
+        tasks: &[ProposedTask],
+        cx: &mut Context<Self>,
+    ) -> (usize, usize) {
         let mut started = 0;
-        for t in &tasks {
+        for t in tasks {
             let request = DispatchRequest {
                 text: t.text.clone(),
                 attachments: Vec::new(),
@@ -384,13 +430,7 @@ impl CommandCenter {
             }
             started += 1;
         }
-        let left = tasks.len() - started;
-        let toast = match (started, left) {
-            (0, _) => return,
-            (n, 0) => format!("Started {n} task{}", if n == 1 { "" } else { "s" }),
-            (n, l) => format!("Started {n}; {l} left to start when there's room"),
-        };
-        self.show_toast(toast, cx);
+        (started, tasks.len() - started)
     }
 
     fn talk_panel(
@@ -414,7 +454,7 @@ impl CommandCenter {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
-                    .child("Orchestrator"),
+                    .child(words().captain),
             )
             .when(last.pending, |el| {
                 el.child(div().id("talk-thinking").tooltip(tip("Thinking")).child(
@@ -483,6 +523,17 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> Div {
         if l.from == TalkFrom::User {
+            if let Some(note) = talk::internal_note(&l.text) {
+                return h_flex()
+                    .justify_center()
+                    .py_0p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(note),
+                    );
+            }
             return h_flex().justify_end().child(
                 // It shrinks to fit a narrow chat (a Mate's), and its text wraps.
                 div()
@@ -560,7 +611,11 @@ impl CommandCenter {
                     } else {
                         format!("Start these {n} tasks")
                     })
-                    .tooltip("The orchestrator hands each task to a coordinator")
+                    .tooltip(format!(
+                        "The {} hands each task to {}",
+                        words().captain,
+                        words().a_mate()
+                    ))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.start_tasks(tasks.clone(), cx)),
@@ -580,7 +635,7 @@ impl CommandCenter {
                     .quiet()
                     .ghost()
                     .label("Send as a task instead")
-                    .tooltip("Hand the question to a coordinator as work")
+                    .tooltip(format!("Hand the question to {} as work", words().a_mate()))
                     .cursor_pointer()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.send_as_task(asked.clone(), cx)),
@@ -638,12 +693,17 @@ pub(super) fn proposal_rows(key: &str, tasks: &[ProposedTask], theme: &Theme) ->
         let who = t
             .coordinator
             .clone()
-            .unwrap_or_else(|| "the orchestrator picks".into());
+            .unwrap_or_else(|| format!("the {} picks", words().captain));
         let rule = match (&t.coordinator, &t.reason) {
             (Some(c), Some(r)) => format!("Routing rule: {c}, because {r}"),
             (Some(c), None) => format!("Routing rule: {c} was picked when the task arrived"),
             (None, _) => {
-                "The orchestrator picks a coordinator, or makes one, when it starts".to_string()
+                let w = words();
+                format!(
+                    "The {} picks {}, or makes one, when it starts",
+                    w.captain,
+                    w.a_mate()
+                )
             }
         };
         list = list.child(

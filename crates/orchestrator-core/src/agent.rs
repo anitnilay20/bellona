@@ -68,6 +68,11 @@ pub enum Command {
         caller: Caller,
         task: TaskDraft,
     },
+    /// A proposed plan for the user to approve with Go before starting work (Captain).
+    ProposePlan {
+        caller: Caller,
+        tasks: Vec<crate::model::ProposedTask>,
+    },
     /// A question for the user's Inbox; the answer comes back to `caller`.
     AskUser {
         caller: Caller,
@@ -186,6 +191,7 @@ impl Command {
             | Self::ReadFeed { caller, .. }
             | Self::Remember { caller, .. }
             | Self::StartTask { caller, .. }
+            | Self::ProposePlan { caller, .. }
             | Self::AskUser { caller, .. }
             | Self::Bot { caller, .. }
             | Self::AskUp { caller, .. }
@@ -498,6 +504,47 @@ pub mod tools {
                     quest: string("quest").ok(),
                 },
             }),
+            "propose_plan" => {
+                let raw = arguments
+                    .get("tasks")
+                    .and_then(|v| v.as_array())
+                    .ok_or_else(|| "tasks must be an array of {text, mate?, reason?}.".to_string())?;
+                let mut tasks = Vec::new();
+                for item in raw {
+                    let text = item
+                        .get("text")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| "Each task needs a non-empty text.".to_string())?
+                        .to_string();
+                    let coordinator = item
+                        .get("mate")
+                        .or_else(|| item.get("coordinator"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    let reason = item
+                        .get("reason")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                    tasks.push(crate::model::ProposedTask {
+                        text,
+                        coordinator,
+                        reason,
+                    });
+                }
+                if tasks.is_empty() {
+                    return Err("propose_plan needs at least one task.".to_string());
+                }
+                Ok(Command::ProposePlan {
+                    caller: Caller::default(),
+                    tasks,
+                })
+            }
             "ask_user" => Ok(Command::AskUser {
                 caller: Caller::default(),
                 question: QuestionDraft {
@@ -614,6 +661,29 @@ pub mod tools {
                     "machine": { "type": "string", "description": "Where its Bot runs, by its name in list_environments, when the user said so. Leave out for the machine the user picked, else the Mate's own." },
                     "quest": { "type": "string", "description": "When the work spans several Mates: the task id start_task gave for the first Mate's share, so this Mate's share joins that task. Leave out for a task of its own." },
                 }, "required": ["text", "mate"], "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "propose_plan",
+                "title": "Propose a plan",
+                "description": "Captain only: when the user explicitly asks for a plan before starting work, draws these tasks on the map and waits for them to press Go. Do NOT call start_task for them. For normal work requests (when they didn't ask for a plan), call start_task directly.",
+                "inputSchema": { "type": "object", "properties": {
+                    "tasks": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string", "description": "Short task description for this part." },
+                                "mate": { "type": "string", "description": "The Mate's id from list_mates, if known." },
+                                "reason": { "type": "string", "description": "Why this Mate owns this part." },
+                            },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        },
+                        "description": "The parts of the plan in order."
+                    }
+                }, "required": ["tasks"], "additionalProperties": false },
                 "annotations": writes,
             },
             {
@@ -791,6 +861,7 @@ pub fn answer(s: &Snapshot, now: UnixSecs, command: &Command) -> ToolOutput {
         | Command::ReadFeed { .. }
         | Command::Remember { .. }
         | Command::StartTask { .. }
+        | Command::ProposePlan { .. }
         | Command::AskUser { .. }
         | Command::Bot { .. }
         | Command::AskUp { .. }

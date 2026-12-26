@@ -31,8 +31,10 @@ use orchestrator_core::{
     text,
 };
 
-use super::{MapState, dashes, line_color};
+use super::{Anchor, MapState, dashes, dim, line_color};
 use crate::command_center::CommandCenter;
+use crate::command_center::Who;
+use crate::command_center::bubbles::Rect;
 use crate::components::{Gates, agent_color, bar, color, identity, tip};
 
 mod palette;
@@ -488,7 +490,10 @@ impl CommandCenter {
                                     .dim()
                                     .ghost()
                                     .icon(IconName::Plus)
-                                    .tooltip(format!("New coordinator in {}", project.name))
+                                    .tooltip(format!(
+                                        "New {} in {}",
+                                        project.names.mate, project.name
+                                    ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.new_coordinator(&pid, window, cx)
@@ -524,7 +529,13 @@ impl CommandCenter {
 
         let mut pieces: Vec<Placed> = Vec::new();
         let mut pulsing = false;
-        let selected = self.map.selected.clone();
+        // The open drawer's Mate is the selected piece (the drawer replaced the card).
+        let selected = self
+            .drawer
+            .as_ref()
+            .and_then(|d| d.who.mate().map(str::to_string));
+        let focus = self.map.focus.clone();
+        self.map.anchors.clear();
         let hovered = self.map.hovered.clone();
         let this = cx.entity().downgrade();
         // Hovering a piece rings it and brightens its plate.
@@ -579,16 +590,31 @@ impl CommandCenter {
         }
         let size = 92.0 * sz;
         let logo = crate::logo(cx);
+        self.map.anchors.insert(
+            "orchestrator".into(),
+            Anchor {
+                piece: Rect::new(center.0 - size / 2.0, center.1 - size * FEET, size, size),
+                ground: center,
+                ring: (30.0 * sz * 1.3, 30.0 * sz * 0.65),
+            },
+        );
+        let tower = figure("piece-orchestrator", image, size)
+            .tooltip(tip(format!(
+                "{} · click to talk",
+                crate::words::words().captain
+            )))
+            .on_hover(hover("orchestrator".into()))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_drawer(Who::Captain, window, cx)),
+            );
+        let tower = self.piece_keys(tower, Who::Captain, cx);
         pieces.push(Placed {
             depth: center.1,
             el: div()
                 .absolute()
                 .left(px(center.0))
                 .top(px(center.1))
-                .child(
-                    figure("piece-orchestrator", image, size)
-                        .on_hover(hover("orchestrator".into())),
-                )
+                .child(tower)
                 .into_any_element(),
         });
         labels.push(
@@ -608,7 +634,7 @@ impl CommandCenter {
                         .when_some(logo, |el, logo| {
                             el.child(img(logo).size(px(14.)).rounded(px(3.)))
                         })
-                        .child("Orchestrator"),
+                        .child(crate::words::words().captain),
                 ))
                 .into_any_element(),
         );
@@ -696,17 +722,21 @@ impl CommandCenter {
                 .and_then(|path| from_file(&mut self.map.pieces, path))
                 .unwrap_or_else(|| builtin(&mut self.map.pieces, Role::Coordinator, accent));
             let size = 62.0 * sz;
+            self.map.anchors.insert(
+                id.clone(),
+                Anchor {
+                    piece: Rect::new(at.0 - size / 2.0, at.1 - size * FEET, size, size),
+                    ground: at,
+                    ring: (21.0 * sz * 1.45, 21.0 * sz * 0.72),
+                },
+            );
+            // A click opens its drawer; a second click closes it.
             let on_click = {
                 let this = this.clone();
                 let id = id.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |this, cx| {
-                        this.map.selected = if this.map.selected.as_deref() == Some(id.as_str()) {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
-                        cx.notify();
+                        this.toggle_drawer(Who::Mate(id.clone()), window, cx)
                     });
                 }
             };
@@ -714,32 +744,36 @@ impl CommandCenter {
             // Shown while idle ("Show inactive coordinators"): dimmed.
             let idle = !derive::is_active(s, c);
             let workers = c.workers.len();
+            let piece = figure(SharedString::from(format!("piece-{id}")), image, size)
+                .cursor_pointer()
+                .when(is_hovered, |el| el.top(px(-size * FEET - 3.0)))
+                .tooltip(tip(format!("{} · click for details", c.id)))
+                .on_hover(hover(id.clone()))
+                .on_click(on_click);
+            let piece = self.piece_keys(piece, Who::Mate(id.clone()), cx);
             pieces.push(Placed {
                 depth: at.1,
-                el: div()
-                    .absolute()
-                    .left(px(at.0))
-                    .top(px(at.1))
-                    .when(idle, |el| el.opacity(0.55))
-                    .child(
-                        figure(SharedString::from(format!("piece-{id}")), image, size)
-                            .cursor_pointer()
-                            .when(is_hovered, |el| el.top(px(-size * FEET - 3.0)))
-                            .tooltip(tip(format!("{} · click for details", c.id)))
-                            .on_hover(hover(id.clone()))
-                            .on_click(on_click),
-                    )
-                    .child(marker(
-                        SharedString::from(format!("marker-{id}")),
-                        emote,
-                        health,
-                        size * FEET + 6.0,
-                        gates,
-                        theme,
-                    ))
-                    .into_any_element(),
+                el: dim(
+                    div()
+                        .absolute()
+                        .left(px(at.0))
+                        .top(px(at.1))
+                        .when(idle, |el| el.opacity(0.55))
+                        .child(piece)
+                        .child(marker(
+                            SharedString::from(format!("marker-{id}")),
+                            emote,
+                            health,
+                            size * FEET + 6.0,
+                            gates,
+                            theme,
+                        )),
+                    id,
+                    &focus,
+                    cx,
+                ),
             });
-            labels.push(
+            labels.push(dim(
                 div()
                     .absolute()
                     .left(px(at.0))
@@ -771,9 +805,11 @@ impl CommandCenter {
                                         .child(format!("· {workers}")),
                                 )
                             }),
-                    ))
-                    .into_any_element(),
-            );
+                    )),
+                id,
+                &focus,
+                cx,
+            ));
 
             // Workers stand in rings around it, on the same tile.
             for (w, off) in c.workers.iter().zip(worker_spots(c.workers.len())) {
@@ -812,57 +848,72 @@ impl CommandCenter {
                     });
                 let size = 30.0 * sz;
                 let finished = matches!(status, WorkerStatus::Terminated | WorkerStatus::Failed);
+                self.map.anchors.insert(
+                    key.clone(),
+                    Anchor {
+                        piece: Rect::new(at.0 - size / 2.0, at.1 - size * FEET, size, size),
+                        ground: at,
+                        ring: (10.0 * sz * 1.6, 10.0 * sz * 0.8),
+                    },
+                );
+                let who = Who::Bot {
+                    mate: c.id.clone(),
+                    bot: w.slug.clone(),
+                };
+                let unit = figure(
+                    SharedString::from(format!("unit-{}-{}", c.id, w.slug)),
+                    image,
+                    size,
+                )
+                .cursor_pointer()
+                .when(w_hovered, |el| el.top(px(-size * FEET - 2.0)))
+                .tooltip(tip(format!(
+                    "{}\nClick to open its chat",
+                    text::worker_tooltip(s, c, w)
+                )))
+                .on_hover(hover(key.clone()))
+                .on_click({
+                    let this = this.clone();
+                    let who = who.clone();
+                    move |_, window, cx| {
+                        let _ =
+                            this.update(cx, |this, cx| this.toggle_drawer(who.clone(), window, cx));
+                    }
+                });
+                let unit = self.piece_keys(unit, who, cx);
                 pieces.push(Placed {
                     depth: at.1,
-                    el: div()
-                        .absolute()
-                        .left(px(at.0))
-                        .top(px(at.1))
-                        .when(finished, |el| el.opacity(0.55))
-                        .child(
-                            figure(
-                                SharedString::from(format!("unit-{}-{}", c.id, w.slug)),
-                                image,
-                                size,
-                            )
-                            .cursor_pointer()
-                            .when(w_hovered, |el| el.top(px(-size * FEET - 2.0)))
-                            .tooltip(tip(format!(
-                                "{}\nClick to open its chat",
-                                text::worker_tooltip(s, c, w)
-                            )))
-                            .on_hover(hover(key.clone()))
-                            .on_click({
-                                let this = this.clone();
-                                let (cid, slug) = (c.id.clone(), w.slug.clone());
-                                move |_, _, cx| {
-                                    let _ = this.update(cx, |this, cx| {
-                                        this.open_worker(cid.clone(), slug.clone(), cx)
-                                    });
-                                }
+                    el: dim(
+                        div()
+                            .absolute()
+                            .left(px(at.0))
+                            .top(px(at.1))
+                            .when(finished, |el| el.opacity(0.55))
+                            .child(unit)
+                            .when(status.is_waiting(), |el| {
+                                el.child(bubble("!", color(Token::Warn, theme), size * FEET + 4.0))
+                            })
+                            .when(status == WorkerStatus::Failed, |el| {
+                                el.child(bubble("✕", color(Token::Bad, theme), size * FEET + 4.0))
+                            })
+                            .when(show_slugs, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-45.))
+                                        .top(px(5.0 * sz + 4.0))
+                                        .w(px(90.))
+                                        .text_center()
+                                        .text_size(px(9.))
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(w.slug.clone()),
+                                )
                             }),
-                        )
-                        .when(status.is_waiting(), |el| {
-                            el.child(bubble("!", color(Token::Warn, theme), size * FEET + 4.0))
-                        })
-                        .when(status == WorkerStatus::Failed, |el| {
-                            el.child(bubble("✕", color(Token::Bad, theme), size * FEET + 4.0))
-                        })
-                        .when(show_slugs, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(px(-45.))
-                                    .top(px(5.0 * sz + 4.0))
-                                    .w(px(90.))
-                                    .text_center()
-                                    .text_size(px(9.))
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(w.slug.clone()),
-                            )
-                        })
-                        .into_any_element(),
+                        &c.id,
+                        &focus,
+                        cx,
+                    ),
                 });
             }
         }

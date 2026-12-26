@@ -164,8 +164,13 @@ impl CommandCenter {
         let (agents, working, needs, failing, spend, paused) = h;
         if let Some(mode) = paused {
             let label = match mode {
-                PauseMode::All => format!("Paused · {agents} workers holding"),
-                PauseMode::Dispatch => "Dispatch paused · running workers finish".to_string(),
+                PauseMode::All => {
+                    format!("Paused · {} holding", crate::words::words().n_bots(agents))
+                }
+                PauseMode::Dispatch => format!(
+                    "Dispatch paused · running {} finish",
+                    crate::words::words().bots()
+                ),
             };
             return row
                 .child(

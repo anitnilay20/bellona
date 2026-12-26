@@ -144,9 +144,13 @@ impl RenderOnce for HealthLine {
                     .text_color(theme.muted_foreground)
                     .child(div().size(px(6.)).rounded_full().bg(theme.success))
                     .child(if self.routing > 0 {
-                        format!("Orchestrator · free · dispatcher routing {}", self.routing)
+                        format!(
+                            "{} · free · dispatcher routing {}",
+                            crate::words::words().captain,
+                            self.routing
+                        )
                     } else {
-                        "Orchestrator · free".to_string()
+                        format!("{} · free", crate::words::words().captain)
                     }),
             )
     }

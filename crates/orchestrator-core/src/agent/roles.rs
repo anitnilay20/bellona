@@ -102,6 +102,153 @@ pub const NAME_SETS: &[NameSet] = &[
     },
 ];
 
+/// The names the user sees for the three roles in a project: its name set from Project
+/// Onboarding, else Captain · Mate · Bot. Agents, tools and skills keep the internal
+/// names; only what is shown or said to the user uses these.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleWords {
+    pub captain: String,
+    pub mate: String,
+    pub bot: String,
+}
+
+impl Default for RoleWords {
+    fn default() -> Self {
+        let [captain, mate, bot] = NAME_SETS[0].names.map(String::from);
+        Self { captain, mate, bot }
+    }
+}
+
+impl RoleWords {
+    /// From a project's saved names (orchestrator, coordinator, worker). A blank name
+    /// keeps the default; so do the old defaults Orchestrator · Coordinator · Worker.
+    pub fn from_names(names: [&str; 3]) -> Self {
+        let names = names.map(str::trim);
+        if names == ["Orchestrator", "Coordinator", "Worker"] {
+            return Self::default();
+        }
+        let d = Self::default();
+        let pick = |n: &str, d: String| if n.is_empty() { d } else { n.to_string() };
+        Self {
+            captain: pick(names[0], d.captain),
+            mate: pick(names[1], d.mate),
+            bot: pick(names[2], d.bot),
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn name(&self, role: Role) -> &str {
+        match role {
+            Role::Orchestrator => &self.captain,
+            Role::Coordinator => &self.mate,
+            Role::Worker => &self.bot,
+        }
+    }
+
+    /// "Mates", "Overseers".
+    pub fn mates(&self) -> String {
+        plural(&self.mate)
+    }
+
+    /// "Bots", "Thralls".
+    pub fn bots(&self) -> String {
+        plural(&self.bot)
+    }
+
+    /// "a Mate", "an Overseer".
+    pub fn a_mate(&self) -> String {
+        with_article(&self.mate)
+    }
+
+    /// "a Bot", "an Apex".
+    pub fn a_bot(&self) -> String {
+        with_article(&self.bot)
+    }
+
+    /// `n` Mates: "1 Mate", "3 Mates".
+    pub fn n_mates(&self, n: usize) -> String {
+        count(n, &self.mate)
+    }
+
+    /// `n` Bots: "1 Bot", "3 Bots".
+    pub fn n_bots(&self, n: usize) -> String {
+        count(n, &self.bot)
+    }
+
+    /// For an agent's briefing: which names to use with the user. `None` with the default
+    /// names, which the skills already use.
+    pub fn briefing_line(&self) -> Option<String> {
+        (!self.is_default()).then(|| {
+            format!(
+                "Names: this project calls the Captain \"{}\", a Mate \"{}\" and a Bot \"{}\". \
+                 Always use these names with the user (also when passing on what a tool said); \
+                 tools and ids keep Captain, Mate and Bot.",
+                self.captain, self.mate, self.bot
+            )
+        })
+    }
+}
+
+thread_local! {
+    static SHOWN: std::cell::RefCell<RoleWords> = std::cell::RefCell::new(RoleWords::default());
+}
+
+/// The names the app shows right now (the UI thread's; the Command Center sets them
+/// each frame). Text built for the user reads them; agents' text keeps the internal names.
+pub fn shown() -> RoleWords {
+    SHOWN.with(|c| c.borrow().clone())
+}
+
+/// Shows `w` from now on, on this thread.
+pub fn show(w: RoleWords) {
+    SHOWN.with(|c| {
+        if *c.borrow() != w {
+            *c.borrow_mut() = w;
+        }
+    });
+}
+
+/// A role name's plural: "Bots", "Apexes", "Sentries".
+pub fn plural(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    let consonant_y = lower.ends_with('y')
+        && !lower
+            .chars()
+            .rev()
+            .nth(1)
+            .is_some_and(|c| "aeiou".contains(c));
+    if consonant_y {
+        format!("{}ies", &name[..name.len() - 1])
+    } else if ["s", "x", "z", "ch", "sh"]
+        .iter()
+        .any(|e| lower.ends_with(e))
+    {
+        format!("{name}es")
+    } else {
+        format!("{name}s")
+    }
+}
+
+/// "a Mate", "an Elder".
+pub fn with_article(name: &str) -> String {
+    let vowel = name
+        .chars()
+        .next()
+        .is_some_and(|c| "aeiouAEIOU".contains(c));
+    format!("{} {name}", if vowel { "an" } else { "a" })
+}
+
+fn count(n: usize, name: &str) -> String {
+    if n == 1 {
+        format!("1 {name}")
+    } else {
+        format!("{n} {}", plural(name))
+    }
+}
+
 /// Everything: the Captain can do anything, and its skill tells it to delegate.
 pub const ORCHESTRATOR_TOOLS: &[&str] = &[
     "list_needs",
@@ -113,6 +260,7 @@ pub const ORCHESTRATOR_TOOLS: &[&str] = &[
     "add_environment",
     "check_machine",
     "start_task",
+    "propose_plan",
     "ask_user",
     "answer_mate",
     "message_mate",
@@ -242,5 +390,31 @@ mod tests {
         );
         assert_eq!(Caller::worker("sso", "T3").who(), "sso/T3");
         assert_eq!(Caller::orchestrator(None).who(), "captain");
+    }
+
+    #[test]
+    fn role_words_name_plural_and_article() {
+        let d = RoleWords::default();
+        assert_eq!(
+            (d.mates(), d.a_bot(), d.n_bots(1)),
+            ("Mates".into(), "a Bot".into(), "1 Bot".into())
+        );
+        assert!(RoleWords::from_names(["Orchestrator", "Coordinator", "Worker"]).is_default());
+        let w = RoleWords::from_names(["Elder", "Overseer", "Thrall"]);
+        assert_eq!(w.name(Role::Coordinator), "Overseer");
+        assert_eq!(
+            (w.a_mate(), w.bots(), w.n_mates(3)),
+            ("an Overseer".into(), "Thralls".into(), "3 Overseers".into())
+        );
+        assert_eq!(
+            (plural("Apex"), plural("Sentry"), plural("Envoy")),
+            ("Apexes".into(), "Sentries".into(), "Envoys".into())
+        );
+        assert_eq!(
+            RoleWords::from_names([" ", "Warden", ""]).captain,
+            "Captain"
+        );
+        assert!(d.briefing_line().is_none());
+        assert!(w.briefing_line().unwrap().contains("a Mate \"Overseer\""));
     }
 }

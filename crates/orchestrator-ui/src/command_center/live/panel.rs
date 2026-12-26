@@ -2,6 +2,7 @@
 //! its messages and tool rows.
 
 use super::*;
+use crate::words::words;
 use bellona_components::DesignButton as _;
 use bellona_components::DesignInput as _;
 
@@ -29,13 +30,15 @@ impl CommandCenter {
                     w,
                     true,
                     format!(
-                        "{c} › worker · {} updates · {}",
+                        "{c} › {} · {} updates · {}",
+                        words().bot,
                         lines.map_or(0, Vec::len),
                         text::minutes(took)
                     ),
-                    "Open worker",
+                    format!("Open {}", words().bot),
                     format!(
-                        "You are stepping in below the coordinator; {c} sees this too. Worker questions go to {c}, not to you."
+                        "You are stepping in below {c}; it sees this too. {} questions go to {c}, not to you.",
+                        words().bot
                     ),
                 )
             }
@@ -43,10 +46,10 @@ impl CommandCenter {
                 let c = p.coordinator.clone().unwrap_or_default();
                 (
                     glyph(IconName::ShieldCheck, identity(&c, theme), theme),
-                    format!("{c} coordinator"),
+                    format!("{c} {}", words().mate),
                     false,
                     format!("{} › {c} · {}", project_name(s, &p.project), p.place),
-                    "Open full",
+                    "Open full".to_string(),
                     format!(
                         "{c} answers here and in its own chat; what it can't decide comes to your Inbox."
                     ),
@@ -54,11 +57,16 @@ impl CommandCenter {
             }
             Source::Orchestrator => (
                 glyph(IconName::Sparkles, theme.foreground, theme),
-                "Orchestrator".into(),
+                words().captain,
                 false,
                 p.place.clone(),
-                "Open orchestrator chat",
-                "The orchestrator answers and routes; coordinators' workers do the work.".into(),
+                format!("Open {} chat", words().captain),
+                format!(
+                    "The {} answers and routes; {}' {} do the work.",
+                    words().captain,
+                    words().mates(),
+                    words().bots()
+                ),
             ),
         };
         let header = h_flex()
@@ -213,18 +221,19 @@ impl CommandCenter {
                                 } else {
                                     format!("Start these {n} tasks")
                                 })
-                                .tooltip("The orchestrator hands each task to a coordinator")
+                                .tooltip(format!(
+                                    "The {} hands each task to {}",
+                                    words().captain,
+                                    words().a_mate()
+                                ))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.start_tasks(tasks.clone(), cx)
                                 })),
                         )
                 });
-        let agent = p
-            .agent
-            .as_deref()
-            .map(text::agent_name)
-            .unwrap_or("Orchestrator");
+        let captain = words().captain;
+        let agent = p.agent.as_deref().map(text::agent_name).unwrap_or(&captain);
         let composer = v_flex()
             .p_3()
             .gap_1p5()
@@ -333,7 +342,7 @@ impl CommandCenter {
             .unwrap_or_else(|| "Its task".into());
         let start = lines.first().map_or(p.started_at, |l| l.at);
         col = col.child(bubble(
-            &format!("from {c} coordinator"),
+            &format!("from {c} {}", words().mate),
             start,
             &task,
             true,

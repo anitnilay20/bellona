@@ -7,11 +7,13 @@
 
 mod answering;
 mod board;
+mod bubbles;
 mod chrome;
 mod composer;
 mod controls;
 mod coordinator;
 mod dock;
+mod drawer;
 mod empty;
 mod feed;
 mod frame;
@@ -23,9 +25,11 @@ mod navigation;
 mod needs_view;
 mod new_coordinator;
 mod notices;
+mod plan;
 mod quest;
 mod recap;
 mod roster;
+mod spotlight;
 mod talk;
 mod worker;
 
@@ -48,7 +52,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
     derive,
-    model::{Actor, Need, NeedAnswer, PauseMode, Snapshot, UnixSecs, WorkerLine},
+    model::{Actor, Need, NeedAnswer, PauseMode, Snapshot, TalkFrom, UnixSecs, WorkerLine},
     notify::{Seen, ToastAction},
     runtime::PauseScope,
     screens::{CoordinatorTab, InboxFilter},
@@ -67,6 +71,7 @@ use crate::{
 pub use board::BoardFilter;
 pub use chrome::{SidebarCoordinator, SidebarSummary, coordinator_mark};
 pub use composer::{AgentChoice, ModelChoice, set_agent_choices};
+pub use drawer::Who;
 pub use map::MapState;
 
 /// The inset of what floats over the canvas (the decision card, the dock).
@@ -185,7 +190,7 @@ impl Screen {
             Self::Worker { worker, .. } => worker.clone(),
             Self::Recap => "Daily recap".into(),
             Self::Live => "Live feed".into(),
-            Self::NewCoordinator { .. } => "Coordinator".into(),
+            Self::NewCoordinator { .. } => crate::words::words().mate,
         }
     }
 }
@@ -230,6 +235,8 @@ pub struct CommandCenter {
     left_at: Option<(Instant, UnixSecs)>,
     /// The count last reported with [`CommandCenterEvent::NeedsCountChanged`].
     reported_needs: Option<usize>,
+    /// The role names the inputs' placeholders were last written with.
+    placeholder_words: Option<orchestrator_core::agent::RoleWords>,
     /// Draws its own title bar (a window of its own) rather than sitting in a host's pane.
     standalone: bool,
     /// With the view setting "Map and board": the map (else the board).
@@ -327,9 +334,40 @@ pub struct CommandCenter {
     reassign_filter: Entity<InputState>,
     /// The New coordinator form, while it's open.
     form: Option<new_coordinator::CoordinatorForm>,
+    /// The side drawer beside the map, and the one closing.
+    drawer: Option<drawer::Drawer>,
+    drawer_closing: Option<(drawer::Drawer, f32)>,
+    /// Each one's last tab, for the session.
+    drawer_tabs: HashMap<drawer::Who, drawer::DrawerTab>,
+    /// A drawer to open at the next frame (asked for without a window: a sidebar row).
+    pending_drawer: Option<drawer::Who>,
+    /// What's typed to a Mate or a Bot in the drawer (the Captain's is the dock's).
+    drawer_input: Entity<TextareaState>,
+    drawer_input_for: Option<drawer::Who>,
+    drawer_scroll: ScrollHandle,
+    drawer_seen: std::cell::Cell<usize>,
+    /// The drawer's tabs: focus moves here when it opens.
+    drawer_focus: FocusHandle,
+    /// The speech bubbles on the map.
+    bubbles: bubbles::BubbleState,
+    /// The Captain's plans: the one drawn on the map, the started and the discarded.
+    plans: plan::Plans,
+    /// The message just sent from the dock, shown over it until the answer comes.
+    sent: Option<Sent>,
+    sent_seq: u64,
     _subscriptions: Vec<Subscription>,
     #[cfg(feature = "fixtures")]
     simulate: Option<Simulation>,
+}
+
+/// The message just sent from the dock.
+struct Sent {
+    text: String,
+    /// Bumped per message, so each pill rises in.
+    seq: u64,
+    /// The Captain's lines when it was sent: the answer is one after them.
+    lines_before: usize,
+    at: Instant,
 }
 
 #[cfg(feature = "fixtures")]
@@ -439,6 +477,25 @@ impl CommandCenter {
                 }
             },
         );
+        // The drawer's composer for a Mate or a Bot: grows to six lines; Enter sends.
+        let drawer_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("Message… (⇧Enter for a new line)")
+        });
+        let drawer_events = cx.subscribe_in(
+            &drawer_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter {
+                    shift: false,
+                    secondary: false,
+                } => this.send_drawer_message(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            },
+        );
         let (live, live_subs) = live::LiveState::new(window, cx);
         let reassign_filter =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search coordinators…"));
@@ -459,6 +516,7 @@ impl CommandCenter {
             digest_since: None,
             left_at: None,
             reported_needs: None,
+            placeholder_words: None,
             standalone,
             showing_map: true,
             view_switch: Default::default(),
@@ -512,8 +570,22 @@ impl CommandCenter {
             worker_input,
             form: None,
             reassign_filter,
+            drawer: None,
+            drawer_closing: None,
+            drawer_tabs: HashMap::new(),
+            pending_drawer: None,
+            drawer_input,
+            drawer_input_for: None,
+            drawer_scroll: ScrollHandle::new(),
+            drawer_seen: std::cell::Cell::new(0),
+            drawer_focus: cx.focus_handle(),
+            bubbles: Default::default(),
+            plans: Default::default(),
+            sent: None,
+            sent_seq: 0,
             _subscriptions: [
                 activation,
+                drawer_events,
                 coord_events,
                 enter,
                 reply_events,
@@ -562,6 +634,27 @@ impl CommandCenter {
         {
             self.show_digest(since, cx);
         }
+    }
+
+    /// The inputs' placeholders, in the project's role names.
+    fn set_placeholders(
+        &mut self,
+        w: &orchestrator_core::agent::RoleWords,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dock = format!(
+            "Ask the {}, or paste a ticket or link…  (⇧Enter for a new line)",
+            w.captain
+        );
+        self.dock
+            .update(cx, |i, cx| i.set_placeholder(dock, window, cx));
+        let worker = format!("Message this {}… (enter sends)", w.bot);
+        self.worker_input
+            .update(cx, |i, cx| i.set_placeholder(worker, window, cx));
+        let mates = format!("Search {}…", w.mates());
+        self.reassign_filter
+            .update(cx, |i, cx| i.set_placeholder(mates, window, cx));
     }
 
     fn store(cx: &App) -> Option<Store> {
@@ -671,10 +764,20 @@ impl Render for CommandCenter {
         let gates = Gates::get(cx);
         let settings = OrchestratorSettings::get(cx).clone();
         self.map.show_inactive = settings.show_inactive;
+        // A drawer asked for from outside (a sidebar row) opens here, with a window.
+        if let Some(who) = self.pending_drawer.take() {
+            self.show_drawer(who, None, window, cx);
+        }
         let store = Self::store(cx)
             .unwrap_or_else(|| Store::new(Snapshot::default(), crate::store::Clock::System));
         let s = store.read();
         let now = store.now();
+        let words = s.words(None);
+        if self.placeholder_words.as_ref() != Some(&words) {
+            self.set_placeholders(&words, window, cx);
+            self.placeholder_words = Some(words.clone());
+        }
+        crate::words::set(words);
         // Keep the selection on a card that still exists, and tell the host the count.
         let count = derive::open_needs(&s, now).len();
         let nav = self.nav_needs(&s, now).len();
@@ -700,6 +803,22 @@ impl Render for CommandCenter {
         // While the reply field has focus, the list drops its single-key shortcuts.
         self.replying = self.reply.focus_handle(cx).is_focused(window);
         self.check_notices(&s, now, cx);
+        self.update_plans(&s);
+        // The sent pill leaves when the answer comes (or after a minute, whatever).
+        if let Some(sent) = &self.sent {
+            let in_chat =
+                |l: &&orchestrator_core::model::TalkLine| orchestrator_core::talk::in_chat(l, None);
+            let captain = s.talk.iter().filter(in_chat).count();
+            let answered = captain > sent.lines_before
+                && s.talk
+                    .iter()
+                    .rev()
+                    .find(in_chat)
+                    .is_some_and(|l| l.from == TalkFrom::Orchestrator && !l.pending);
+            if answered || sent.at.elapsed() > Duration::from_secs(60) {
+                self.sent = None;
+            }
+        }
 
         let this = cx.entity().downgrade();
         let handler =
@@ -803,7 +922,9 @@ impl Render for CommandCenter {
                 let el = self.first_task(&s, &theme, window, cx);
                 bellona_components::motion::appear(el, "home-empty-first-task", cx)
             }
-            Shown::Map => self.map_view(&s, now, gates, &theme, cx).into_any_element(),
+            Shown::Map => self
+                .map_view(&s, now, gates, &theme, window, cx)
+                .into_any_element(),
             Shown::Board => self
                 .board(&s, gates, narrow, &theme, window, cx)
                 .into_any_element(),
@@ -861,9 +982,16 @@ impl Render for CommandCenter {
         } else {
             px(FLOAT_INSET)
         };
+        // The drawer beside the map; on its Chat tab the dock's input moves into it.
+        let drawer = if shown == Shown::Map {
+            self.drawer_panel(&s, now, gates, &theme, window, cx)
+        } else {
+            None
+        };
+        let on_chat = self.drawer_on_chat(cx);
         // The dock arrives like the card, 80 ms later, `e_out`: up 8 px and in.
         let dock_motion = bellona_components::motion::allowed(cx);
-        let dock = (input == InputPlacement::Dock).then(|| {
+        let dock = (input == InputPlacement::Dock && !on_chat).then(|| {
             let bar = self.dock_bar(&s, dock_right, gates.motion, &theme, cx);
             if !dock_motion {
                 return bar.into_any_element();
@@ -883,6 +1011,11 @@ impl Render for CommandCenter {
         // Lists under the dock stop above it (the map runs under it, the board leaves
         // its own room).
         let dock_room = dock.is_some() && matches!(shown, Shown::Feed(_) | Shown::Roster);
+        // What you just sent, over the dock until the answer comes.
+        let sent = dock.as_ref().and_then(|_| {
+            let h = bellona_components::scale::last_size("cc-dock").map_or(64.0, |s| s.1);
+            self.sent_pill(FLOAT_INSET + h + 8.0, &theme, cx)
+        });
         let cmdk = (input == InputPlacement::Cmdk && self.cmdk_open)
             .then(|| self.cmdk_bar(&s, &theme, cx));
         let toast = self.toast_element(&theme, cx);
@@ -922,6 +1055,7 @@ impl Render for CommandCenter {
                                     .min_h_0()
                                     .when(dock_room, |el| el.pb(px(DOCK_ROOM)))
                                     .child(content)
+                                    .children(sent)
                                     .children(dock)
                                     .children(floating)
                                     .children(cmdk)
@@ -929,6 +1063,7 @@ impl Render for CommandCenter {
                             )
                             .children(access),
                     )
+                    .children(drawer)
                     .when(right_island, |el| {
                         let spacer = rail.is_none();
                         el.child(

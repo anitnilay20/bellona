@@ -321,7 +321,7 @@ impl CommandCenter {
                     ))
                     .child(self.filter_menu(
                         Field::Coordinator,
-                        "Coordinator",
+                        &crate::words::words().mate,
                         f.coordinator.clone(),
                         coordinators,
                         cx,
@@ -605,15 +605,16 @@ impl CommandCenter {
     fn filter_menu(
         &self,
         field: Field,
-        all: &'static str,
+        all: &str,
         current: Option<String>,
         options: Vec<(String, String)>,
         cx: &mut Context<Self>,
     ) -> Popover {
+        let all = all.to_string();
         let label = current
             .as_ref()
             .and_then(|id| options.iter().find(|(o, _)| o == id))
-            .map_or(all.to_string(), |(_, name)| name.clone());
+            .map_or(all.clone(), |(_, name)| name.clone());
         let this = cx.entity().downgrade();
         let key = match field {
             Field::Project => "project",

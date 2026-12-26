@@ -314,6 +314,14 @@ pub(super) fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRe
         linked: false,
         paused: false,
         icons: role_icons(&project.root, cfg.as_ref()),
+        names: cfg.as_ref().map_or_else(Default::default, |c| {
+            let r = &c.roles;
+            orchestrator_ui::orchestrator_core::agent::RoleWords::from_names([
+                &r.orchestrator,
+                &r.coordinator,
+                &r.worker,
+            ])
+        }),
     });
     s.rules.extend(rules::project_rules(project, cfg.as_ref()));
     s.policies

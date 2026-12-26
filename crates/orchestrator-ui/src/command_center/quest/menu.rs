@@ -52,9 +52,12 @@ impl CommandCenter {
                     })
                     .label(if paused { "Resume" } else { "Pause" })
                     .tooltip(if paused {
-                        "Resume this quest's workers"
+                        format!("Resume this quest's {}", crate::words::words().bots())
                     } else {
-                        "Hold this quest's workers where they are"
+                        format!(
+                            "Hold this quest's {} where they are",
+                            crate::words::words().bots()
+                        )
                     })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -176,7 +179,7 @@ impl CommandCenter {
                         .child(div().text_sm().truncate().child(label))
                 };
                 // A row that switches what the menu shows.
-                let go = |id: &'static str, label: &'static str, to: MoreMenu, tint: Option<Hsla>| {
+                let go = |id: &'static str, label: SharedString, to: MoreMenu, tint: Option<Hsla>| {
                     let mode = mode.clone();
                     ListItem::new(id)
                         .cursor_pointer()
@@ -210,14 +213,14 @@ impl CommandCenter {
                         ))
                         .child(go(
                             "quest-reassign",
-                            "Reassign coordinator…",
+                            format!("Reassign {}…", crate::words::words().mate).into(),
                             MoreMenu::Reassign,
                             None,
                         ))
-                        .child(go("quest-cancel", "Cancel quest…", MoreMenu::Cancel, Some(bad))),
+                        .child(go("quest-cancel", "Cancel quest…".into(), MoreMenu::Cancel, Some(bad))),
                     MoreMenu::Reassign => v_flex()
                         .w(px(280.))
-                        .child(go("quest-more-back", "‹ Back", MoreMenu::List, Some(muted)))
+                        .child(go("quest-more-back", "‹ Back".into(), MoreMenu::List, Some(muted)))
                         .when(unassigned, |el| {
                             el.child(div().p_2().text_sm().text_color(muted).child(
                                 "No coordinator has this yet. Pick one under \u{201c}Waiting for you\u{201d} \
@@ -283,14 +286,15 @@ impl CommandCenter {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child("Cancel this quest?"),
                             )
-                            .child(div().text_xs().text_color(muted).child(
-                                "Its workers stop and its open PRs close. Merged work stays.",
-                            ))
+                            .child(div().text_xs().text_color(muted).child(format!(
+                                "Its {} stop and its open PRs close. Merged work stays.",
+                                crate::words::words().bots()
+                            )))
                             .child(
                                 h_flex()
                                     .gap_1()
                                     .justify_end()
-                                    .child(go("quest-cancel-back", "Keep it", MoreMenu::List, None))
+                                    .child(go("quest-cancel-back", "Keep it".into(), MoreMenu::List, None))
                                     .child(
                                         Button::new("quest-cancel-confirm").sm()
                                             .danger()

@@ -37,6 +37,30 @@ const STATUS_PHRASES: &[&str] = &[
     "what did",
 ];
 
+/// A short muted label when a `TalkFrom::User` line is actually an internal instruction
+/// Bellona sent to the Captain (board moves, roll-ups, Inbox answers, restart resumes).
+/// Returns `None` for normal user messages.
+pub fn internal_note(text: &str) -> Option<String> {
+    let t = text.trim();
+    if let Some(rest) = t.strip_prefix("The user moved the quest \"")
+        && let Some((title, after_title)) = rest.split_once("\" (")
+        && let Some((_, after_id)) = after_title.split_once(") from ")
+        && let Some((lanes, _)) = after_id.split_once(" on the board.")
+    {
+        return Some(format!("Moved \"{title}\" from {lanes}"));
+    }
+    if t.starts_with("(Roll-up)") {
+        return Some("Rolled up shared task updates".to_string());
+    }
+    if t.starts_with("(Answer from the Inbox)") {
+        return Some("Answered from the Inbox".to_string());
+    }
+    if t.starts_with("(Still open from before Bellona restarted.)") {
+        return Some("Resumed after restart".to_string());
+    }
+    None
+}
+
 /// Whether `text` asks how things stand ("status of…", "what's going on"), which the
 /// orchestrator can answer from what Bellona tracks.
 pub fn is_status(text: &str) -> bool {

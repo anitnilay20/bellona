@@ -72,13 +72,8 @@ impl CommandCenter {
                                     .text_color(theme.muted_foreground)
                                     .truncate()
                                     .child(format!(
-                                        "{agent} · {} {}",
-                                        workers.len(),
-                                        if workers.len() == 1 {
-                                            "worker"
-                                        } else {
-                                            "workers"
-                                        }
+                                        "{agent} · {}",
+                                        crate::words::words().n_bots(workers.len())
                                     )),
                             ),
                     )
@@ -87,7 +82,7 @@ impl CommandCenter {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("other orchestrator"),
+                                .child(format!("other {}", crate::words::words().captain)),
                         )
                     })
                     .when(coordinator.is_some() && !linked, |el| {
@@ -96,7 +91,7 @@ impl CommandCenter {
                                 .sm()
                                 .quiet()
                                 .ghost()
-                                .label("Open coordinator")
+                                .label(format!("Open {}", crate::words::words().mate))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_coordinator(id.clone(), cx)
@@ -259,11 +254,16 @@ impl CommandCenter {
         }
         if coordinators.is_empty() {
             let why = if screens::quest_need(s, q, now).is_some() {
-                "No agent is on this yet: it starts when you answer above."
+                "No agent is on this yet: it starts when you answer above.".to_string()
             } else if q.stage <= Stage::Planning {
-                "No agent is on this yet. The orchestrator is still picking a coordinator."
+                let w = crate::words::words();
+                format!(
+                    "No agent is on this yet. The {} is still picking {}.",
+                    w.captain,
+                    w.a_mate()
+                )
             } else {
-                "No agent worked on this."
+                "No agent worked on this.".to_string()
             };
             return vec![
                 div()

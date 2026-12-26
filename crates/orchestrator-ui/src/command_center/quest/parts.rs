@@ -216,7 +216,7 @@ pub(super) fn dispatch_log(s: &Snapshot, q: &Quest, theme: &Theme) -> Div {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Orchestrator · dispatch log"),
+                .child(format!("{} · dispatch log", crate::words::words().captain)),
         )
         .child(event_list(s, &events, theme))
 }
@@ -256,7 +256,10 @@ pub(super) fn pr_list(q: &Quest, theme: &Theme) -> Div {
                             .p_1()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("None yet. They show here once a worker opens one."),
+                            .child(format!(
+                                "None yet. They show here once {} opens one.",
+                                crate::words::words().a_bot()
+                            )),
                     )
                 })
                 .children(rows.into_iter().map(|r| {

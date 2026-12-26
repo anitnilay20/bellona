@@ -89,7 +89,7 @@ impl CommandCenter {
                         Self::store(cx).map_or(100, |s| center.read(cx).map.zoom_pct(&s.read()));
                     let tabletop = settings.map_style == crate::settings::MapStyle::Tabletop;
                     let paused = Self::store(cx).and_then(|s| s.read().workspace.paused);
-                    let text = |title: &'static str, detail: &'static str| {
+                    let text = |title: SharedString, detail: SharedString| {
                         v_flex()
                             .flex_1()
                             .min_w_0()
@@ -111,8 +111,8 @@ impl CommandCenter {
                     let switch_row =
                         |id: &'static str,
                          name: IconName,
-                         title: &'static str,
-                         detail: &'static str,
+                         title: SharedString,
+                         detail: SharedString,
                          on: bool,
                          flip: Rc<dyn Fn(&mut App)>| {
                             let popover = popover.clone();
@@ -147,7 +147,8 @@ impl CommandCenter {
                                         ),
                                 )
                         };
-                    let heading = |label: &'static str| {
+                    let w = crate::words::words();
+                    let heading = |label: SharedString| {
                         div()
                             .px_2()
                             .pt_2()
@@ -160,8 +161,8 @@ impl CommandCenter {
                     // A row that acts and closes the menu (pausing and resuming).
                     let action_row = |id: &'static str,
                                       name: IconName,
-                                      title: &'static str,
-                                      detail: &'static str,
+                                      title: SharedString,
+                                      detail: SharedString,
                                       act: Pausing| {
                         let popover = popover.clone();
                         let center = center.downgrade();
@@ -210,12 +211,12 @@ impl CommandCenter {
                         .when(map, |el| {
                             let inactive = weak.clone();
                             let style = weak.clone();
-                            el.child(heading("Map"))
+                            el.child(heading("Map".into()))
                                 .child(switch_row(
                                     "view-inactive",
                                     IconName::Eye,
-                                    "Show inactive coordinators",
-                                    "Coordinators with nothing to do",
+                                    format!("Show inactive {}", w.mates()).into(),
+                                    format!("{} with nothing to do", w.mates()).into(),
                                     show_inactive,
                                     Rc::new(move |cx| {
                                         let _ = inactive
@@ -225,8 +226,8 @@ impl CommandCenter {
                                 .child(switch_row(
                                     "view-tabletop",
                                     IconName::Sparkles,
-                                    "Tabletop",
-                                    "Show the map as a 2.5D tabletop",
+                                    "Tabletop".into(),
+                                    "Show the map as a 2.5D tabletop".into(),
                                     tabletop,
                                     Rc::new(move |cx| {
                                         // The camera fits the new style.
@@ -249,7 +250,10 @@ impl CommandCenter {
                                             .gap_2()
                                             .items_center()
                                             .child(icon(IconName::Search))
-                                            .child(text("Zoom", "Click the percentage to fit"))
+                                            .child(text(
+                                                "Zoom".into(),
+                                                "Click the percentage to fit".into(),
+                                            ))
                                             .child(
                                                 h_flex()
                                                     .flex_none()
@@ -292,26 +296,26 @@ impl CommandCenter {
                         .child(switch_row(
                             "view-sound",
                             IconName::Bell,
-                            "Sound",
-                            "A chime when something needs you",
+                            "Sound".into(),
+                            "A chime when something needs you".into(),
                             settings.sound,
                             Rc::new(|cx| update_settings(cx, |s| s.sound = !s.sound)),
                         ))
                         .child(divider())
-                        .child(heading("Workers"))
+                        .child(heading(w.bots().into()))
                         .when(paused.is_none(), |el| {
                             el.child(action_row(
                                 "controls-stop-dispatches",
                                 IconName::Clock,
-                                "Stop new dispatches",
-                                "Running workers finish; nothing new starts",
+                                "Stop new dispatches".into(),
+                                format!("Running {} finish; nothing new starts", w.bots()).into(),
                                 Pausing::StopDispatches,
                             ))
                             .child(action_row(
                                 "controls-pause-all",
                                 IconName::Pause,
-                                "Pause all workers now",
-                                "Every running worker holds where it is",
+                                format!("Pause all {} now", w.bots()).into(),
+                                format!("Every running {} holds where it is", w.bot).into(),
                                 Pausing::PauseAll,
                             ))
                         })
@@ -319,10 +323,10 @@ impl CommandCenter {
                             el.child(action_row(
                                 "controls-resume",
                                 IconName::Play,
-                                "Resume",
+                                "Resume".into(),
                                 match mode {
-                                    PauseMode::Dispatch => "New dispatches are stopped",
-                                    PauseMode::All => "Every worker is paused",
+                                    PauseMode::Dispatch => "New dispatches are stopped".into(),
+                                    PauseMode::All => format!("Every {} is paused", w.bot).into(),
                                 },
                                 Pausing::Resume,
                             ))

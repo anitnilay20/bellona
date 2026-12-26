@@ -19,7 +19,9 @@ pub fn socket_path(root: &std::path::Path) -> PathBuf {
     root.join(".bellona").join("mcp.sock")
 }
 
-/// The tokio runtime the socket's listener runs on (GPUI has its own executor).
+/// The tokio runtime agent work runs on: the Command Center's engines, Bots' runs and
+/// merges (GPUI has its own executor). Bellona's MCP sockets don't: see
+/// [`socket_runtime`].
 pub(super) fn runtime() -> Option<&'static tokio::runtime::Runtime> {
     static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
     RUNTIME
@@ -30,6 +32,25 @@ pub(super) fn runtime() -> Option<&'static tokio::runtime::Runtime> {
                 .enable_all()
                 .build()
                 .map_err(|err| tracing::error!(%err, "Could not start the MCP runtime"))
+                .ok()
+        })
+        .as_ref()
+}
+
+/// The tokio runtime Bellona's MCP sockets are served on, apart from [`runtime`]: however
+/// busy agent work keeps that one (a Bot's worktree checking out a big repo, say), an
+/// agent connecting for its tools is still answered right away. Tool calls run on its
+/// blocking threads.
+pub(crate) fn socket_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RUNTIME: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("bellona-mcp-socket")
+                .enable_all()
+                .build()
+                .map_err(|err| tracing::error!(%err, "Could not start the MCP socket runtime"))
                 .ok()
         })
         .as_ref()
@@ -104,7 +125,9 @@ impl App {
         self.mcp_socket = None;
         self.mcp_root = root.clone();
         let Some(root) = root else { return };
-        let Some(runtime) = runtime() else { return };
+        if runtime().is_none() {
+            return;
+        }
 
         // The Command Center's runtime holds each project's engine, so both see its bus,
         // and creates the coordinators agents ask for: it's installed before the server.
@@ -154,7 +177,10 @@ impl App {
             server = server.with_instructions(instructions.join("\n\n"));
         }
         let path = socket_path(&root);
-        let _entered = runtime.enter();
+        let Some(sockets) = socket_runtime() else {
+            return;
+        };
+        let _entered = sockets.enter();
         match Arc::new(server).serve_unix_socket(&path) {
             Ok(handle) => {
                 tracing::info!(socket = %path.display(), "Unified MCP server listening");
@@ -164,5 +190,26 @@ impl App {
                 tracing::error!(socket = %path.display(), %err, "Could not start the MCP socket")
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// However busy agent work keeps its runtime (both threads held, as by a big repo's
+    /// checkout), the sockets' runtime still answers at once.
+    #[test]
+    fn sockets_answer_while_agent_work_holds_its_threads() {
+        let (work, sockets) = (runtime().unwrap(), socket_runtime().unwrap());
+        for _ in 0..4 {
+            work.spawn(async { std::thread::sleep(Duration::from_millis(600)) });
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        let answered = sockets
+            .block_on(async { sockets.spawn(async move { start.elapsed() }).await.unwrap() });
+        assert!(answered < Duration::from_millis(200), "{answered:?}");
     }
 }

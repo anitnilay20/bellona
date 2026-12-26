@@ -95,6 +95,7 @@ pub const BUILTIN_SKILLS: &[(&str, &str)] = &[
         "coordinators",
         include_str!("../skills/coordinators/SKILL.md"),
     ),
+    ("plan", include_str!("../skills/plan/SKILL.md")),
     (
         "bellona-captain",
         include_str!("../skills/bellona-captain/SKILL.md"),

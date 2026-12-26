@@ -9,12 +9,14 @@
 //! [`MapStyle::Tabletop`] draws the same layout as a 2.5D board instead ([`tabletop`]).
 
 mod detail;
+mod focus;
 mod layers;
 mod overlays;
 mod tabletop;
 
 use bellona_components::DesignButton as _;
-pub(super) use detail::stat_bars;
+pub(super) use detail::{guard_pills, stat_bars};
+pub(super) use focus::{Anchor, dim, spotlight_canvas};
 use overlays::{legend, minimap};
 
 use bellona_components::Pressable;
@@ -35,15 +37,11 @@ use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, LineColor, Token},
     layout::{self, MapLayout},
-    model::{Coordinator, Snapshot, UnixSecs, WorkerStatus},
-    text,
+    model::{Snapshot, UnixSecs},
 };
 
 use super::CommandCenter;
-use crate::components::{
-    CoordinatorAvatar, CoordinatorNode, Gates, WorkerUnit, agent_color, bar, color, identity,
-    mono_chip, pill, tip,
-};
+use crate::components::{CoordinatorNode, Gates, WorkerUnit, bar, color, identity, pill, tip};
 use crate::iso::{IsoGridCanvas, PlateSprites};
 use crate::settings::{MapStyle, OrchestratorSettings, update_settings};
 
@@ -159,6 +157,13 @@ pub struct MapState {
     tabletop: bool,
     /// The tabletop's piece pictures, by role and color or by file.
     pieces: HashMap<String, Arc<Image>>,
+    /// Where each piece stood this frame, by its key (for bubbles, tags and the
+    /// spotlight).
+    pub(super) anchors: HashMap<String, Anchor>,
+    /// What's lit this frame; the rest dims.
+    pub(super) focus: super::spotlight::Focus,
+    /// Each piece's place in the Tab order.
+    piece_focus: HashMap<String, FocusHandle>,
 }
 
 impl Default for MapState {
@@ -175,6 +180,9 @@ impl Default for MapState {
             sprites: None,
             tabletop: false,
             pieces: HashMap::new(),
+            anchors: HashMap::new(),
+            focus: Default::default(),
+            piece_focus: HashMap::new(),
         }
     }
 }
@@ -264,11 +272,26 @@ impl CommandCenter {
         now: UnixSecs,
         gates: Gates,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.map.tabletop = OrchestratorSettings::get(cx).map_style == MapStyle::Tabletop;
         let l = self.map.layout(s);
-        let layers = if self.map.tabletop {
+        // Who speaks this frame. While a drawer is open the bubbles step aside; the
+        // ones about whoever it shows were read there and don't come back.
+        let candidates = self.bubble_candidates(s, now);
+        let open = self.drawer.as_ref().map(|d| d.who.clone());
+        let shown = match &open {
+            Some(who) => {
+                for b in candidates.iter().filter(|b| &b.who == who) {
+                    self.bubbles.dismissed.insert(b.key.clone());
+                }
+                Vec::new()
+            }
+            None => super::bubbles::pick(candidates),
+        };
+        self.map.focus = self.map_focus(s, &shown, open.is_some());
+        let mut layers = if self.map.tabletop {
             self.tabletop_layers(s, &l, now, gates, theme, cx)
         } else {
             self.flat_layers(s, &l, now, gates, theme, cx)
@@ -279,6 +302,71 @@ impl CommandCenter {
         let float = bellona_components::motion::allowed(cx)
             && self.left_at.is_none()
             && s.workspace.paused.is_none();
+        // The plan's tags and routes, and the spotlight on the table under the pieces.
+        let view = self.map.size.get();
+        let (tags, routes) = self.plan_overlay(s, &self.map.anchors, view, theme, cx);
+        if self.plans.fading() {
+            window.request_animation_frame();
+        }
+        let dashed = routes.iter().any(|r| r.dashed);
+        let moving = float && (dashed || !self.map.focus.ring.is_empty());
+        if let Some(spot) = spotlight_canvas(
+            &self.map.focus,
+            routes,
+            &self.map.anchors,
+            theme.primary,
+            moving,
+        ) {
+            // The ring breathes and the dashes flow: a redraw each frame while they do.
+            let spot = if moving {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .child(spot)
+                    .with_animation(
+                        "map-spotlight",
+                        Animation::new(Duration::from_secs(1)).repeat(),
+                        |el, _| el,
+                    )
+                    .into_any_element()
+            } else {
+                spot
+            };
+            layers.insert(1.min(layers.len()), spot);
+        }
+        // Bubbles keep inside the map, off the dock and the decision card.
+        let (w, h) = view;
+        let mut avoid = Vec::new();
+        if self.map.bottom > 0.0 {
+            let dock_h = bellona_components::scale::last_size("cc-dock").map_or(64.0, |s| s.1);
+            avoid.push(super::bubbles::Rect::new(
+                0.0,
+                h - super::FLOAT_INSET - dock_h,
+                w,
+                dock_h + super::FLOAT_INSET,
+            ));
+        }
+        if let Some((cw, ch)) = bellona_components::scale::last_size("cc-floating-card")
+            && !derive::open_needs(s, now).is_empty()
+        {
+            avoid.push(super::bubbles::Rect::new(
+                w - cw - 2.0 * super::FLOAT_INSET,
+                h - ch - 2.0 * super::FLOAT_INSET,
+                cw + 2.0 * super::FLOAT_INSET,
+                ch + 2.0 * super::FLOAT_INSET,
+            ));
+        }
+        let anchors = self.map.anchors.clone();
+        let bubbles = self.bubble_layer(
+            shown,
+            &anchors,
+            super::bubbles::Rect::new(8.0, 8.0, (w - 16.0).max(0.0), (h - 16.0).max(0.0)),
+            avoid,
+            theme,
+            window,
+            cx,
+        );
         let layers: Vec<AnyElement> = if float {
             let mut it = layers.into_iter();
             let back = if tabletop { None } else { it.next() };
@@ -321,8 +409,12 @@ impl CommandCenter {
             .when(dragging, |el| el.cursor_grabbing())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     this.map.drag = Some((ev.position, this.map.pan));
+                    // A click on the map puts a started plan's tags away.
+                    if this.plans.clicked_map() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -401,12 +493,7 @@ impl CommandCenter {
                     minimap(&l, cam, self.map.size.get(), theme).bottom(px(12.0 + self.map.bottom)),
                 )
             })
-            .when_some(
-                self.map
-                    .selected
-                    .as_deref()
-                    .and_then(|id| s.coordinator(id)),
-                |el, c| el.child(self.detail_card(s, c, gates, theme, cx)),
-            )
+            .children(tags)
+            .children(bubbles)
     }
 }

@@ -4,6 +4,17 @@
 use super::*;
 
 impl CoreRuntime {
+    /// The role names `project` shows the user.
+    pub(super) fn words(
+        &self,
+        project: &str,
+    ) -> orchestrator_ui::orchestrator_core::agent::RoleWords {
+        self.snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .words(Some(project))
+    }
+
     /// Where `coordinator`'s workers run when `text` doesn't say: the environment set on
     /// it, else this computer.
     pub(super) fn coordinator_place(
@@ -110,7 +121,8 @@ impl CoreRuntime {
             && mode > allowed
         {
             past.push(format!(
-                "{title}'s workers may go as far as {}, and you picked {}",
+                "{title}'s {} may go as far as {}, and you picked {}",
+                self.words(project).bots(),
                 allowed.label(),
                 mode.label()
             ));
@@ -200,21 +212,24 @@ impl CoreRuntime {
                 format!("Run this task the way you picked? {}.", past.join("; ")),
                 vec![
                     "Run it as I picked".into(),
-                    "Use the coordinator's settings".into(),
+                    format!("Use the {}'s settings", self.words(project).mate),
                     "Cancel the task".into(),
                 ],
                 at,
             );
-            need.why.text = Some(
-                "What you picked in the input goes past this coordinator's rules, so it waits for your yes."
-                    .into(),
-            );
+            need.why.text = Some(format!(
+                "What you picked in the input goes past this {}'s rules, so it waits for your yes.",
+                self.words(project).mate
+            ));
             let engine = self.engine(project)?;
             let note = save_note(
                 &engine.store,
                 &held.epic,
                 "Waiting for you",
-                "What you picked goes past its coordinator's rules. Confirm it in the Inbox.",
+                &format!(
+                    "What you picked goes past its {}'s rules. Confirm it in the Inbox.",
+                    self.words(project).mate
+                ),
                 None,
                 at,
             );

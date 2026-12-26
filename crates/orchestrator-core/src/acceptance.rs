@@ -153,7 +153,7 @@ fn stop_new_dispatches_keeps_workers_running() {
     assert_eq!(h.working, 17);
     assert_eq!(
         h.paused_text().as_deref(),
-        Some("New dispatches paused by you · 17 workers still running · nothing new starts")
+        Some("New dispatches paused by you · 17 Bots still running · nothing new starts")
     );
     let lines = map_lines(&s, NOW);
     assert_eq!(count(&lines, |k| *k == LineKind::Dispatch), 0);

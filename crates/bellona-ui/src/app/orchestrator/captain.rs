@@ -99,6 +99,57 @@ impl CoreRuntime {
         ))
     }
 
+    /// `propose_plan`: attaches proposed tasks to the Captain's active pending reply (or
+    /// starts a new line) so the map shows the plan waiting for Go.
+    pub(super) fn propose_plan_for(
+        &self,
+        project: Option<&str>,
+        tasks: Vec<orchestrator_ui::orchestrator_core::model::ProposedTask>,
+    ) -> anyhow::Result<String> {
+        if tasks.is_empty() {
+            bail!("propose_plan needs at least one task.");
+        }
+        let line = {
+            let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+            for t in &tasks {
+                if let Some(mate) = t.coordinator.as_deref()
+                    && s.coordinator(mate).is_none_or(|c| {
+                        project.is_some_and(|p| c.project != p)
+                    })
+                {
+                    bail!(
+                        "There's no Mate {mate} in this project. list_mates shows them; \
+                         leave mate out if you want to pick later."
+                    );
+                }
+            }
+            if let Some(pending) = s.talk.iter().rev().find(|l| {
+                l.from == TalkFrom::Orchestrator
+                    && l.coordinator.is_none()
+                    && l.pending
+                    && (project.is_none() || l.project.as_deref() == project)
+            }) {
+                let mut updated = pending.clone();
+                updated.tasks = tasks.clone();
+                updated
+            } else {
+                let mut line = super::talk::orchestrator_line(
+                    project,
+                    format!("Proposed {} part(s).", tasks.len()),
+                    now(),
+                );
+                line.tasks = tasks.clone();
+                line
+            }
+        };
+        let n = tasks.len();
+        self.say(project, vec![line]);
+        Ok(format!(
+            "Proposed {n} part(s) on the map and in your reply. Wait for the user to press Go; \
+             do not call start_task for them."
+        ))
+    }
+
     /// `ask_user`: a question in the user's Inbox; the answer comes back to the Captain.
     pub(super) fn ask_user_for(
         &self,

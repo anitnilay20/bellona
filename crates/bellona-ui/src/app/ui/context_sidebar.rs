@@ -86,7 +86,11 @@ impl App {
                         div()
                             .text_size(px(10.5))
                             .text_color(cx.theme().muted_foreground)
-                            .child(format!("Orchestrator · {}", summary.orchestrator)),
+                            .child(format!(
+                                "{} · {}",
+                                orchestrator_ui::orchestrator_core::agent::shown().captain,
+                                summary.orchestrator
+                            )),
                     ),
             );
         }
@@ -372,15 +376,10 @@ impl App {
                             )
                             .strong(true)
                             .when(!rows.is_empty(), |row| {
-                                row.trailing(format!(
-                                    "{} {}",
-                                    rows.len(),
-                                    if rows.len() == 1 {
-                                        "coordinator"
-                                    } else {
-                                        "coordinators"
-                                    }
-                                ))
+                                row.trailing(
+                                    orchestrator_ui::orchestrator_core::agent::shown()
+                                        .n_mates(rows.len()),
+                                )
                             })
                             .on_click(move |_, _, cx| {
                                 app.update(cx, |this, cx| {
@@ -401,7 +400,10 @@ impl App {
                                     .py(px(4.0))
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("No coordinators yet"),
+                                    .child(format!(
+                                        "No {} yet",
+                                        orchestrator_ui::orchestrator_core::agent::shown().mates()
+                                    )),
                             );
                         }
                         let idle = rows.iter().filter(|c| c.idle).count();
@@ -470,7 +472,10 @@ impl App {
                                 SidebarRow::new(
                                     ("sb-cc-new-coord", pix),
                                     IconName::Plus,
-                                    "New coordinator",
+                                    format!(
+                                        "New {}",
+                                        orchestrator_ui::orchestrator_core::agent::shown().mate
+                                    ),
                                 )
                                 .indent(px(18.0))
                                 .muted(true)

@@ -34,6 +34,15 @@ pub fn dispatch(cx: &App) -> Option<Dispatch> {
                 }
                 None => ToolOutput::error("No project is open in the Command Center."),
             },
+            Command::ProposePlan { caller, tasks } => match store.runtime() {
+                Some(runtime) => {
+                    let project = caller.project_in(&store.read());
+                    runtime
+                        .propose_plan(project.as_deref(), tasks)
+                        .map_or_else(|e| ToolOutput::error(e.to_string()), ToolOutput::text)
+                }
+                None => ToolOutput::error("No project is open in the Command Center."),
+            },
             Command::AskUser { caller, question } => match store.runtime() {
                 Some(runtime) => {
                     let project = caller.project_in(&store.read());

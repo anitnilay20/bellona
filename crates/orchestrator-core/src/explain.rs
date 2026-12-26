@@ -25,10 +25,11 @@ pub struct Explanation {
 pub fn explain(s: &Snapshot, need: &Need) -> Explanation {
     let coordinator = need.asker.coordinator.as_str();
     let worker = need.asker.worker.as_deref();
+    let names = s.words(Some(need.asker.project.as_str()));
     let who = match worker {
-        Some(w) => format!("{w}, a worker of the {coordinator} coordinator,"),
-        None if coordinator.is_empty() => "The orchestrator".to_string(),
-        None => format!("The {coordinator} coordinator"),
+        Some(w) => format!("{w}, {} of the {coordinator} {},", names.a_bot(), names.mate),
+        None if coordinator.is_empty() => format!("The {}", names.captain),
+        None => format!("The {coordinator} {}", names.mate),
     };
     let quest = s.quest(&need.quest);
     let quest_name = quest.map(|q| q.title.clone());
@@ -66,7 +67,9 @@ pub fn explain(s: &Snapshot, need: &Need) -> Explanation {
     if let Some(via) = &need.escalated_via {
         context.push(format!(
             "Passed up by {}",
-            via.id.as_deref().unwrap_or("the orchestrator")
+            via.id
+                .clone()
+                .unwrap_or_else(|| format!("the {}", names.captain))
         ));
     }
 
@@ -94,19 +97,19 @@ pub fn explain(s: &Snapshot, need: &Need) -> Explanation {
                     .map(|q| format!(" of \"{q}\""))
                     .unwrap_or_default()
             ),
-            "The worker stays parked with its work unmerged; other workers on the quest don't see its changes yet.".to_string(),
+            format!("The {} stays parked with its work unmerged; other {} on the quest don't see its changes yet.", names.bot, names.bots()),
             Some(format!(
                 "To let {coordinator} merge without asking, turn off \"Ask before merge\" in its Boundaries, or change the merge rule in Project rules."
             )),
         ),
         NeedKind::Approval => (
             format!("{who} wants to do something its autonomy level doesn't allow without asking: {}", need.question),
-            "The worker is paused at that step until you answer.".to_string(),
-            Some("Raise the coordinator's autonomy in its Boundaries, or add an Autonomy rule in Project rules, to let it go ahead next time.".to_string()),
+            format!("The {} is paused at that step until you answer.", names.bot),
+            Some(format!("Raise the {}'s autonomy in its Boundaries, or add an Autonomy rule in Project rules, to let it go ahead next time.", names.mate)),
         ),
         NeedKind::Sandbox => (
             format!("{who} tried something the sandbox blocked: {}", need.question),
-            "The worker is stopped at that step; the rest of its work waits.".to_string(),
+            format!("The {} is stopped at that step; the rest of its work waits.", names.bot),
             Some("Sandbox settings live in Project rules.".to_string()),
         ),
         NeedKind::Conflict => (
@@ -121,7 +124,7 @@ pub fn explain(s: &Snapshot, need: &Need) -> Explanation {
         ),
         NeedKind::Budget => (
             format!("The project hit its daily spending cap. {}", need.question),
-            "Paused workers stay paused until tomorrow (local midnight) or until you raise the cap.".to_string(),
+            format!("Paused {} stay paused until tomorrow (local midnight) or until you raise the cap.", names.bots()),
             Some("Change the daily budget in Project rules.".to_string()),
         ),
         NeedKind::Access => (
@@ -157,9 +160,9 @@ pub fn explain(s: &Snapshot, need: &Need) -> Explanation {
             format!(
                 "Answer in your own words instead: {} reads it and acts on it.",
                 if coordinator.is_empty() {
-                    "the orchestrator"
+                    format!("the {}", names.captain)
                 } else {
-                    coordinator
+                    coordinator.to_string()
                 }
             ),
         )))
@@ -192,7 +195,9 @@ fn sentence(t: &str) -> String {
 /// What picking `option` does, from its words and the item's kind.
 fn effect(kind: NeedKind, option: &str, coordinator: &str, worker: Option<&str>) -> String {
     let o = option.to_lowercase();
-    let worker = worker.unwrap_or("the worker");
+    let names = crate::agent::shown();
+    let the_bot = format!("the {}", names.bot);
+    let worker = worker.unwrap_or(&the_bot);
     let has = |w: &str| o.contains(w);
     match kind {
         NeedKind::Pr if has("merge") => format!(
@@ -225,9 +230,9 @@ fn effect(kind: NeedKind, option: &str, coordinator: &str, worker: Option<&str>)
         _ => format!(
             "Tells {} \"{option}\", and it carries on from there.",
             if coordinator.is_empty() {
-                "the orchestrator"
+                format!("the {}", names.captain)
             } else {
-                coordinator
+                coordinator.to_string()
             }
         ),
     }

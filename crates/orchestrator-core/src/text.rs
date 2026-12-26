@@ -99,6 +99,30 @@ pub fn local_day(at: UnixSecs) -> i64 {
     (at + UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed)).div_euclid(86_400)
 }
 
+/// A chat's day separator: "Today", "Yesterday", else the month and day ("Dec 23").
+pub fn day_label(at: UnixSecs, now: UnixSecs) -> String {
+    let day = local_day(at);
+    match local_day(now) - day {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => {
+            // Days since 1970 to a civil date (Howard Hinnant's days_from_civil, reversed).
+            let z = day + 719_468;
+            let era = z.div_euclid(146_097);
+            let doe = z - era * 146_097;
+            let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+            let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+            let mp = (5 * doy + 2) / 153;
+            let d = doy - (153 * mp + 2) / 5 + 1;
+            let m = if mp < 10 { mp + 3 } else { mp - 9 };
+            const MONTHS: [&str; 12] = [
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+            ];
+            format!("{} {d}", MONTHS[(m - 1) as usize])
+        }
+    }
+}
+
 pub fn clock(at: UnixSecs) -> String {
     let secs = (at + UTC_OFFSET.load(std::sync::atomic::Ordering::Relaxed)).rem_euclid(86_400);
     format!("{:02}:{:02}", secs / 3600, secs % 3600 / 60)
@@ -365,7 +389,7 @@ pub fn pr_text(pr: &PullRequest) -> String {
 /// The pill under a node: `auth · 2 workers` (plus `· Lv 3` when levels are shown).
 pub fn coordinator_label(c: &Coordinator, show_level: bool) -> String {
     let n = c.workers.len();
-    let workers = format!("{n} {}", if n == 1 { "worker" } else { "workers" });
+    let workers = crate::agent::shown().n_bots(n);
     if show_level {
         format!(
             "{} · {workers} · Lv {}",
@@ -402,14 +426,21 @@ pub fn worker_tooltip(s: &Snapshot, c: &Coordinator, w: &Worker) -> String {
 }
 
 /// What the emote means, for its tooltip.
-pub fn emote_label(e: Emote) -> &'static str {
+pub fn emote_label(e: Emote) -> String {
     match e {
-        Emote::NeedsYou => "Waiting on you",
-        Emote::Failing => "CI failing",
-        Emote::Waiting => "A worker is waiting on it",
-        Emote::Working => "Working",
-        Emote::Done => "Merged today",
-        Emote::Idle => "Idle",
+        Emote::NeedsYou => "Waiting on you".into(),
+        Emote::Failing => "CI failing".into(),
+        Emote::Waiting => {
+            let a_bot = crate::agent::shown().a_bot();
+            format!(
+                "{}{} is waiting on it",
+                a_bot[..1].to_uppercase(),
+                &a_bot[1..]
+            )
+        }
+        Emote::Working => "Working".into(),
+        Emote::Done => "Merged today".into(),
+        Emote::Idle => "Idle".into(),
     }
 }
 
@@ -545,7 +576,7 @@ pub fn event_tone(e: &QuestEvent) -> Token {
 pub fn actor_text(s: &Snapshot, a: &Actor) -> String {
     let who = match (a.kind, a.id.as_deref()) {
         (ActorKind::User, _) => "you".to_string(),
-        (ActorKind::Orchestrator, _) | (_, None) => "orchestrator".to_string(),
+        (ActorKind::Orchestrator, _) | (_, None) => crate::agent::shown().captain,
         (ActorKind::Dispatcher, _) => "dispatcher".to_string(),
         (ActorKind::Rule, Some(id)) => s.rule(id).map_or_else(
             || format!("rule {id}"),
@@ -643,6 +674,16 @@ pub fn is_generated_worker_code(code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn day_labels_read_as_today_yesterday_or_the_date() {
+        // Noon UTC, so the user's offset (under ±12 h) keeps the same days.
+        let now = 1_798_200_000; // 2026-12-25 12:00 UTC
+        assert_eq!(super::day_label(now - 3_600, now), "Today");
+        assert_eq!(super::day_label(now - 86_400, now), "Yesterday");
+        assert_eq!(super::day_label(1_798_027_200, now), "Dec 23");
+        assert_eq!(super::day_label(1_709_208_000, now), "Feb 29");
+    }
+
     #[test]
     fn agent_lines_read_plainly() {
         assert_eq!(

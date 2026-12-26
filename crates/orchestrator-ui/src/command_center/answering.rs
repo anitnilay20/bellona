@@ -182,6 +182,16 @@ impl CommandCenter {
         if self.screen() == Screen::Live && self.live_escape(window, cx) {
             return;
         }
+        // On the map, Esc closes the drawer first, then the newest bubble.
+        if self.screen() == Screen::Home {
+            if self.drawer.is_some() {
+                self.close_drawer(window, cx);
+                return;
+            }
+            if self.dismiss_newest_bubble(cx) {
+                return;
+            }
+        }
         if !self.screens.is_empty() {
             self.back(cx);
         }

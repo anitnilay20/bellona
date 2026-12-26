@@ -89,6 +89,15 @@ pub trait Runtime: Send + Sync {
         let _ = (project, task);
         anyhow::bail!("This runtime can't start tasks yet.")
     }
+    /// The Captain proposes a plan on the map and waits for the user to press Go.
+    fn propose_plan(
+        &self,
+        project: Option<&str>,
+        tasks: Vec<crate::model::ProposedTask>,
+    ) -> anyhow::Result<String> {
+        let _ = (project, tasks);
+        anyhow::bail!("This runtime can't propose plans yet.")
+    }
     /// Puts `question` in the user's Inbox for `caller`; the answer comes back to it.
     fn ask_user(
         &self,
@@ -429,7 +438,14 @@ impl Snapshot {
                 }
             }
             Event::Said(line) => {
-                upsert(&mut self.talk, *line, |a, b| a.id == b.id);
+                let mut line = *line;
+                if line.tasks.is_empty()
+                    && let Some(old) = self.talk.iter().find(|l| l.id == line.id)
+                    && !old.tasks.is_empty()
+                {
+                    line.tasks = old.tasks.clone();
+                }
+                upsert(&mut self.talk, line, |a, b| a.id == b.id);
                 self.talk.sort_by_key(|l| l.at);
             }
             Event::QuestUpdated(quest) => {

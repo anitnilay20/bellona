@@ -286,7 +286,7 @@ fn button(id: &str, label: impl Into<SharedString>, f: Option<Handler>) -> Butto
 }
 
 /// One ⋯ menu for a card's secondary actions: (label, action, destructive).
-fn more_menu(id: SharedString, items: Vec<(&'static str, Handler, bool)>) -> Popover {
+fn more_menu(id: SharedString, items: Vec<(SharedString, Handler, bool)>) -> Popover {
     let items = Rc::new(items);
     Popover::new(id.clone())
         .p(px(4.))
@@ -323,7 +323,7 @@ fn more_menu(id: SharedString, items: Vec<(&'static str, Handler, bool)>) -> Pop
                                 div()
                                     .text_sm()
                                     .when(*bad, |el| el.text_color(color(Token::Bad, &theme)))
-                                    .child(*label),
+                                    .child(label.clone()),
                             )
                     }))
             },
@@ -565,12 +565,16 @@ impl NeedCard {
                 .child(div().flex_1())
                 .map(|el| {
                     // Snooze and Let the orchestrator decide live in the card's ⋯ menu.
-                    let mut items: Vec<(&'static str, Handler, bool)> = Vec::new();
+                    let mut items: Vec<(SharedString, Handler, bool)> = Vec::new();
                     if let Some(f) = self.on_snooze.clone() {
-                        items.push(("Snooze 1 h", f, false));
+                        items.push(("Snooze 1 h".into(), f, false));
                     }
                     if let Some(f) = self.on_delegate.clone().filter(|_| !offer) {
-                        items.push(("Let the orchestrator decide", f, false));
+                        items.push((
+                            format!("Let the {} decide", crate::words::words().captain).into(),
+                            f,
+                            false,
+                        ));
                     }
                     if items.is_empty() {
                         el
@@ -758,19 +762,23 @@ impl NeedCard {
             })
             .child({
                 // Snooze, Delegate and the shortcuts live in one ⋯ menu.
-                let mut items: Vec<(&'static str, Handler, bool)> = Vec::new();
+                let mut items: Vec<(SharedString, Handler, bool)> = Vec::new();
                 if let Some(f) = self.on_snooze.clone() {
-                    items.push(("Snooze 1 h", f, false));
+                    items.push(("Snooze 1 h".into(), f, false));
                 }
                 if let Some(f) = self.on_delegate.clone().filter(|_| !offer) {
-                    items.push(("Let the orchestrator decide", f, false));
+                    items.push((
+                        format!("Let the {} decide", crate::words::words().captain).into(),
+                        f,
+                        false,
+                    ));
                 }
                 if let Some(f) = self.on_keys.clone() {
                     items.push((
                         if self.keys_open {
-                            "Hide keyboard shortcuts"
+                            "Hide keyboard shortcuts".into()
                         } else {
-                            "Keyboard shortcuts"
+                            "Keyboard shortcuts".into()
                         },
                         f,
                         false,

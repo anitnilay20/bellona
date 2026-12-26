@@ -50,9 +50,30 @@ impl CommandCenter {
             // What the pickers say, for the orchestrator and the worker.
             picks: self.picks.clone(),
         };
+        // The sent pill rises over the dock (not when it's typed in the drawer's chat,
+        // which shows the message itself).
+        let pill = (!self.drawer_on_chat(cx)).then(|| {
+            let lines_before = Self::store(cx).map_or(0, |s| {
+                s.read()
+                    .talk
+                    .iter()
+                    .filter(|l| orchestrator_core::talk::in_chat(l, None))
+                    .count()
+            });
+            (request.text.clone(), lines_before)
+        });
         // Every message goes to the Captain: it decides whether it's a question, work
         // to start, setup to do first, or something to ask about.
         if self.run(cx, |rt| rt.ask(request)) {
+            if let Some((text, lines_before)) = pill {
+                self.sent_seq += 1;
+                self.sent = Some(super::Sent {
+                    text,
+                    seq: self.sent_seq,
+                    lines_before,
+                    at: std::time::Instant::now(),
+                });
+            }
             self.dock
                 .update(cx, |input, cx| input.set_value("", window, cx));
             self.dock_files.clear();
@@ -174,7 +195,10 @@ impl CommandCenter {
                     .primary()
                     .icon(IconName::ArrowUp)
                     .disabled(!can_send)
-                    .tooltip("Send to the orchestrator (Enter)")
+                    .tooltip(format!(
+                        "Send to the {} (Enter)",
+                        crate::words::words().captain
+                    ))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| this.send_dispatch(window, cx))),
             );
@@ -198,7 +222,7 @@ impl CommandCenter {
             .child(
                 Textarea::new(&self.dock)
                     .appearance(false)
-                    .aria_label("Ask the orchestrator")
+                    .aria_label(format!("Ask the {}", crate::words::words().captain))
                     .on_paste(move |item: &ClipboardItem, _, cx| {
                         let images: Vec<Image> = item
                             .entries()
@@ -260,7 +284,10 @@ impl CommandCenter {
                 .icon(IconName::ArrowUp)
                 .with_size(px(30.))
                 .disabled(!can_send)
-                .tooltip("Send to the orchestrator (Enter)")
+                .tooltip(format!(
+                    "Send to the {} (Enter)",
+                    crate::words::words().captain
+                ))
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, window, cx| this.send_dispatch(window, cx)));
             return v_flex()
@@ -322,14 +349,27 @@ impl CommandCenter {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let conversation = self
-            .dock_conversation(s, theme, cx)
+        // On the map the conversation is the Captain's drawer, not a panel over it.
+        let on_map = self.shown(cx) == super::Shown::Map;
+        let conversation = (!on_map)
+            .then(|| self.dock_conversation(s, theme, cx))
+            .flatten()
             .map(|c| super::chrome::fade_in(c, "talk-fade", motion));
-        // The reply fades in again with each new line.
-        let reply = self.reply_line(s, theme, cx).map(|r| {
-            let seen = self.talk_seen.get();
-            super::chrome::fade_in(r, ("reply-fade", seen), motion)
-        });
+        // The reply fades in again with each new line. On the map, a Captain bubble
+        // says the same, so the line steps aside while one is up.
+        let bubbled = on_map
+            && self
+                .bubbles
+                .shown
+                .iter()
+                .any(|(b, _)| b.who == super::Who::Captain);
+        let reply = (!bubbled)
+            .then(|| self.reply_line(s, theme, cx))
+            .flatten()
+            .map(|r| {
+                let seen = self.talk_seen.get();
+                super::chrome::fade_in(r, ("reply-fade", seen), motion)
+            });
         div()
             .absolute()
             .left(px(super::FLOAT_INSET))
@@ -338,8 +378,10 @@ impl CommandCenter {
             .child(
                 v_flex()
                     .id("orchestrator-dock")
+                    .relative()
                     // Scrolling the conversation or the input doesn't move the map under it.
                     .occlude()
+                    .child(bellona_components::scale::measure("cc-dock"))
                     .w_full()
                     .rounded(px(14.))
                     .bg(theme.sidebar)

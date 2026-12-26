@@ -183,8 +183,11 @@ impl App {
             };
             let tip = match c.workers {
                 0 => c.title.clone(),
-                1 => format!("{} · 1 worker", c.title),
-                n => format!("{} · {n} workers", c.title),
+                n => format!(
+                    "{} · {}",
+                    c.title,
+                    orchestrator_ui::orchestrator_core::agent::shown().n_bots(n)
+                ),
             };
             col = col.child(
                 div()

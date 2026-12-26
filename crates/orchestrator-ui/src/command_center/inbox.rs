@@ -42,7 +42,7 @@ const SHORTCUTS: [(&str, &str); 10] = [
     ("Enter", "Send"),
     ("r", "Reply in your own words"),
     ("s", "Snooze 1 h"),
-    ("d", "Let the orchestrator decide"),
+    ("d", "Let the {captain} decide"),
     ("a", "Always do this"),
     ("e", "Explain this"),
     ("⌘Z", "Undo"),
@@ -516,6 +516,7 @@ fn shortcuts_menu() -> Popover {
                     .min_w(px(260.))
                     .gap_1()
                     .children(SHORTCUTS.iter().map(|(key, what)| {
+                        let what = what.replace("{captain}", &crate::words::words().captain);
                         h_flex()
                             .gap_3()
                             .text_sm()
@@ -528,7 +529,7 @@ fn shortcuts_menu() -> Popover {
                                     .text_color(theme.muted_foreground)
                                     .child(*key),
                             )
-                            .child(*what)
+                            .child(what)
                     }))
             },
         ))

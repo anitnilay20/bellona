@@ -220,6 +220,7 @@ fn projects() -> Vec<Project> {
         linked,
         paused: false,
         icons: Default::default(),
+        names: Default::default(),
     };
     vec![
         p("acme-platform", "Rust + TS", false),

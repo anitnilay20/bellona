@@ -84,13 +84,17 @@ pub(crate) fn worker_globs(c: &Coordinator) -> Vec<String> {
     globs
 }
 
-/// `task` with what `c`'s workers should know about its area: only when it has guards or
-/// a brief.
+/// `task` with what `c`'s workers should know: its area (the folders it owns, or its
+/// topic), what it skips, what they may never change, and its brief. Just `task` when
+/// the coordinator has none of these.
 pub(crate) fn worker_prompt(task: &str, c: &Coordinator) -> String {
     let g = &c.guards;
     let brief = c.memory.brief.trim();
-    let topic = orchestrator_ui::orchestrator_core::coordinators::is_topic(c);
-    if !g.any() && brief.is_empty() && !topic {
+    // A topic Mate (no folder) has an area only once it has words for it.
+    let topic =
+        orchestrator_ui::orchestrator_core::coordinators::is_topic(c) && !g.keywords.is_empty();
+    let has_area = topic || !c.scope.is_empty();
+    if !has_area && g.exclude.is_empty() && g.protected.is_empty() && brief.is_empty() {
         return task.to_string();
     }
     let mut out = format!("{task}\n\nFrom the {} coordinator:\n", c.title);
@@ -100,7 +104,7 @@ pub(crate) fn worker_prompt(task: &str, c: &Coordinator) -> String {
              it.\n",
             orchestrator_ui::orchestrator_core::coordinators::area(c)
         ));
-    } else {
+    } else if has_area {
         out.push_str(&format!("- Your area: {}.\n", c.scope.join(", ")));
     }
     if !g.exclude.is_empty() {

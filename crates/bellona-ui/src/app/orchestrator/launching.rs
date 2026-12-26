@@ -39,7 +39,8 @@ impl CoreRuntime {
             }
         }
         let path = engine.repo_root.join(".bellona").join("workers.sock");
-        let _entered = tokio.enter();
+        // On the sockets' own runtime, so busy agent work can't keep Bots from their tools.
+        let _entered = crate::app::mcp::socket_runtime().unwrap_or(tokio).enter();
         match Arc::new(server).serve_unix_socket(&path) {
             Ok(handle) => {
                 sockets.insert(project.into(), handle);
@@ -93,6 +94,7 @@ impl CoreRuntime {
         );
         self.show_started(quest, coordinator);
         let mcp = self.worker_socket(project, &engine);
+        let bot_word = self.words(project).bot;
         let events = self.events.clone();
         let coordinator_id = coordinator.to_string();
         let (epic, quest) = (epic.to_string(), quest.to_string());
@@ -223,7 +225,7 @@ impl CoreRuntime {
                 let mut said = talk::orchestrator_line(
                     Some(&talk_project),
                     format!(
-                        "{coordinator_id}'s worker stopped on this: {}. {}",
+                        "{coordinator_id}'s {bot_word} stopped on this: {}. {}",
                         text.lines()
                             .next()
                             .unwrap_or("it stopped")
@@ -276,11 +278,18 @@ impl CoreRuntime {
     ) -> (Vec<String>, Vec<String>, String) {
         let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
         match s.coordinator(coordinator) {
-            Some(c) => (
-                coordinators::worker_globs(c),
-                c.guards.protected.clone(),
-                coordinators::worker_prompt(prompt, c),
-            ),
+            Some(c) => {
+                let mut text = coordinators::worker_prompt(prompt, c);
+                // So a Bot that talks to the user uses the project's names too.
+                if let Some(names) = s.words(Some(&c.project)).briefing_line() {
+                    text.push_str(&format!("\n\n{names}\n"));
+                }
+                (
+                    coordinators::worker_globs(c),
+                    c.guards.protected.clone(),
+                    text,
+                )
+            }
             None => (Vec::new(), Vec::new(), prompt.to_string()),
         }
     }

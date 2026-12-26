@@ -116,7 +116,10 @@ pub fn menus(app_name: &str) -> Vec<Menu> {
             "Agents",
             vec![
                 MenuItem::action("Inbox", OpenInbox),
-                MenuItem::action("Ask the Orchestrator…", FocusOrchestratorInput),
+                MenuItem::action(
+                    format!("Ask the {}…", crate::words::words().captain),
+                    FocusOrchestratorInput,
+                ),
                 MenuItem::separator(),
                 MenuItem::action("Stop New Dispatches", StopNewDispatches),
                 MenuItem::action("Pause All", PauseAll),

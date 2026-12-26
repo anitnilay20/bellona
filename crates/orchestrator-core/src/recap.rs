@@ -131,7 +131,10 @@ pub fn recap(s: &Snapshot, now: UnixSecs, utc_offset: i64) -> Recap {
         ("PRs opened".into(), opened.to_string()),
         ("Answered by you".into(), by_you.to_string()),
         ("Handled without you".into(), by_agents.to_string()),
-        ("Workers ran".into(), workers_today.to_string()),
+        (
+            format!("{} ran", crate::agent::shown().bots()),
+            workers_today.to_string(),
+        ),
         ("Spent".into(), format!("${:.2}", s.spend_today_usd)),
     ];
 

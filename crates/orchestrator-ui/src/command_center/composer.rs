@@ -67,8 +67,8 @@ fn agent_choices(cx: &App) -> Vec<AgentChoice> {
 const MODES: [(Option<Autonomy>, &str, &str); 5] = [
     (
         None,
-        "Coordinator's setting",
-        "As the coordinator and project rules say",
+        "{mate}'s setting",
+        "As the {mate} and project rules say",
     ),
     (
         Some(Autonomy::AskOnWrite),
@@ -92,11 +92,16 @@ const MODES: [(Option<Autonomy>, &str, &str); 5] = [
     ),
 ];
 
-fn mode_label(mode: Option<Autonomy>) -> &'static str {
+fn mode_label(mode: Option<Autonomy>) -> String {
     MODES
         .iter()
         .find(|(m, _, _)| *m == mode)
-        .map_or("Ask permissions", |(_, label, _)| label)
+        .map_or("Ask permissions".into(), |(_, label, _)| named(label))
+}
+
+/// A mode's words with the project's name for a Mate.
+fn named(text: &str) -> String {
+    text.replace("{mate}", &crate::words::words().mate)
 }
 
 /// One row of a picker.
@@ -498,8 +503,11 @@ fn agent_picker(
                         right = right.child(heading("Default".into())).child(
                             picker_row(
                                 "dock-agent-default-use",
-                                "Use the coordinator's agent".into(),
-                                Some("As the coordinator and routing say".into()),
+                                format!("Use the {}'s agent", crate::words::words().mate),
+                                Some(format!(
+                                    "As the {} and routing say",
+                                    crate::words::words().mate
+                                )),
                                 None,
                                 picks.agent.is_none(),
                                 None,
@@ -675,11 +683,14 @@ impl CommandCenter {
                     .label(mode_label(picks.mode))
                     .text_color(mode_color)
                     .dropdown_caret(true)
-                    .tooltip("How far the next task's worker may go without asking"),
+                    .tooltip(format!(
+                        "How far the next task's {} may go without asking",
+                        crate::words::words().bot
+                    )),
                 280.0,
                 MODES
                     .iter()
-                    .map(|(_, label, d)| Choice::new(*label).description(*d))
+                    .map(|(_, label, d)| Choice::new(named(label)).description(named(d)))
                     .collect(),
                 MODES.iter().position(|(m, _, _)| *m == picks.mode),
                 Rc::new(move |ix, _, cx| {
@@ -712,7 +723,7 @@ impl CommandCenter {
         let label = match (agent_name, model_name) {
             (Some(a), Some(m)) => format!("{a} · {m}"),
             (Some(a), None) => format!("{a} · Default"),
-            _ => "Coordinator's agent".to_string(),
+            _ => format!("{}'s agent", crate::words::words().mate),
         };
         let efforts: Vec<String> = picks
             .agent
@@ -732,7 +743,10 @@ impl CommandCenter {
                 .icon(IconName::Bot)
                 .label(label)
                 .dropdown_caret(true)
-                .tooltip("The agent and model the next task's worker runs"),
+                .tooltip(format!(
+                    "The agent and model the next task's {} runs",
+                    crate::words::words().bot
+                )),
             agents,
             weak.clone(),
         );
@@ -802,7 +816,7 @@ impl CommandCenter {
             }
             let (icon, kind) = match e.kind {
                 RunEnvironmentKind::Ssh => (IconName::Server, "SSH"),
-                _ => (IconName::Cloud, "Cloud (not yet for workers)"),
+                _ => (IconName::Cloud, "Cloud (not yet)"),
             };
             rows.push((
                 Some(e.id.clone()),
@@ -843,7 +857,10 @@ impl CommandCenter {
                 .icon(icon)
                 .label(label)
                 .dropdown_caret(true)
-                .tooltip("Where the next task's worker runs"),
+                .tooltip(format!(
+                    "Where the next task's {} runs",
+                    crate::words::words().bot
+                )),
             240.0,
             rows.into_iter().map(|(_, c)| c).collect(),
             selected,
@@ -863,7 +880,7 @@ mod tests {
     fn modes_read_like_the_chat_box() {
         assert_eq!(mode_label(Some(Autonomy::AskOnWrite)), "Ask permissions");
         assert_eq!(mode_label(Some(Autonomy::FullAccess)), "Bypass permissions");
-        assert_eq!(mode_label(None), "Coordinator's setting");
+        assert_eq!(mode_label(None), "Mate's setting");
         assert_eq!(capitalize("medium"), "Medium");
     }
 }

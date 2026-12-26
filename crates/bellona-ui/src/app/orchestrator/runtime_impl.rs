@@ -22,6 +22,14 @@ impl Runtime for CoreRuntime {
         self.start_task_for(task)
     }
 
+    fn propose_plan(
+        &self,
+        project: Option<&str>,
+        tasks: Vec<orchestrator_ui::orchestrator_core::model::ProposedTask>,
+    ) -> anyhow::Result<String> {
+        self.propose_plan_for(project, tasks)
+    }
+
     fn ask_user(
         &self,
         caller: &orchestrator_ui::orchestrator_core::agent::Caller,
@@ -237,6 +245,11 @@ impl Runtime for CoreRuntime {
             .pick_project("")
             .ok_or_else(|| anyhow!("Onboard a project first."))?;
         let at = now();
+        let words = self
+            .snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .words(Some(&project));
         let target = match draft.user.as_str() {
             "" => draft.host.clone(),
             user => format!("{user}@{}", draft.host),
@@ -248,15 +261,19 @@ impl Runtime for CoreRuntime {
             "",
             "",
             format!(
-                "Add {} ({target}, port {}) to your environments, so workers can run there?",
-                draft.name, draft.port
+                "Add {} ({target}, port {}) to your environments, so {} can run there?",
+                draft.name,
+                draft.port,
+                words.bots()
             ),
             vec!["Add it".into(), "Don't add it".into()],
             at,
         );
         need.asker.coordinator = "setup".into();
-        need.why.text =
-            Some("A setup worker asked for it. Workers you send there run over SSH as you.".into());
+        need.why.text = Some(format!(
+            "Asked for during setup. {} you send there run over SSH as you.",
+            words.bots()
+        ));
         self.keep_asked(&project, &need, |q| {
             q.adding.push(super::asking::Kept {
                 need: need.id.clone(),
@@ -434,7 +451,7 @@ impl Runtime for CoreRuntime {
                 kind: EventKind::Decision,
                 verb: verb.into(),
                 text: if verb == "Cancelled" {
-                    "workers stopped".into()
+                    "its agents stopped".into()
                 } else if verb == "Closed" {
                     "nothing more to do".into()
                 } else {

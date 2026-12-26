@@ -135,6 +135,19 @@ impl Snapshot {
         self.projects.iter().find(|p| p.id == id)
     }
 
+    /// The role names to show for `project`; for no project, the names every local project
+    /// shares, else the default ones.
+    pub fn words(&self, project: Option<&str>) -> crate::agent::RoleWords {
+        if let Some(p) = project.and_then(|p| self.project(p)) {
+            return p.names.clone();
+        }
+        let mut local = self.projects.iter().filter(|p| !p.linked).map(|p| &p.names);
+        match local.next() {
+            Some(first) if local.all(|n| n == first) => first.clone(),
+            _ => Default::default(),
+        }
+    }
+
     pub fn coordinator(&self, id: &str) -> Option<&Coordinator> {
         self.coordinators.iter().find(|c| c.id == id)
     }
@@ -221,6 +234,9 @@ pub struct Project {
     /// The SVG pieces the project picked for its tabletop map.
     #[serde(default)]
     pub icons: RoleIcons,
+    /// The names the user sees for its roles.
+    #[serde(default)]
+    pub names: crate::agent::RoleWords,
 }
 
 /// A project's own SVG pieces for the tabletop map, one per role. `None`: the built-in

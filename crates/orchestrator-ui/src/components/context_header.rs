@@ -218,7 +218,7 @@ impl RenderOnce for WorkerHeader {
             .child(
                 Button::new("ask-coordinator")
                     .sm()
-                    .label("Ask coordinator")
+                    .label(format!("Ask {}", crate::words::words().mate))
                     .cursor_pointer()
                     .when_some(self.on_ask, |b, f| b.on_click(move |_, w, cx| f(w, cx))),
             )

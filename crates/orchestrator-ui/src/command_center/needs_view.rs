@@ -248,6 +248,8 @@ impl CommandCenter {
                 .right(px(FLOAT_INSET))
                 .bottom(px(FLOAT_INSET))
                 .w(width)
+                // Its size, so bubbles on the map keep clear of it.
+                .child(bellona_components::scale::measure("cc-floating-card"))
                 // Scrolls and clicks on the card stay off the map under it.
                 .occlude()
                 .on_mouse_down(
@@ -302,6 +304,9 @@ pub(super) fn all_clear(theme: &Theme) -> Div {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Nothing needs you. The coordinators will ask when something does."),
+                .child(format!(
+                    "Nothing needs you. The {} will ask when something does.",
+                    crate::words::words().mates()
+                )),
         )
 }

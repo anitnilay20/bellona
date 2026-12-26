@@ -345,9 +345,10 @@ impl RulesView {
             )
         };
         let base = MODES.iter().position(|m| *m == policy.approval);
+        let w = crate::words::words();
         let overrides: Vec<String> = [
-            ("coordinators", policy.coordinator_approval),
-            ("workers", policy.worker_approval),
+            (w.mates(), policy.coordinator_approval),
+            (w.bots(), policy.worker_approval),
         ]
         .into_iter()
         .filter_map(|(who, m)| m.map(|m| format!("{who} {}", m.label())))
@@ -364,12 +365,12 @@ impl RulesView {
                     }
                 })),
             )
-            .child(row("Coordinators", theme).child(role(
+            .child(row(w.mates(), theme).child(role(
                 "approval-coordinator",
                 policy.coordinator_approval,
                 |p, m| p.coordinator_approval = m,
             )))
-            .child(row("Workers", theme).child(role(
+            .child(row(w.bots(), theme).child(role(
                 "approval-worker",
                 policy.worker_approval,
                 |p, m| p.worker_approval = m,

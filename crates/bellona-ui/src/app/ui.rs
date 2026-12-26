@@ -44,9 +44,15 @@ impl Render for App {
             Route::Settings(_) => "settings".into(),
             other => format!("{other:?}").into(),
         };
-        // A narrow window shows the Command Center's sidebar as a column of icons.
+        // A narrow window shows the Command Center's sidebar as a column of icons; so
+        // does one under 1280 px while a drawer is open beside the map.
+        let width = window.viewport_size().width;
+        let drawer_open = self
+            .command_center
+            .as_ref()
+            .is_some_and(|c| c.read(cx).drawer_open(cx));
         let cc_narrow = active == Route::Orchestrator
-            && window.viewport_size().width < px(super::cc_rail::NARROW);
+            && (width < px(super::cc_rail::NARROW) || (drawer_open && width < px(1280.)));
         let border_color = cx.theme().border;
 
         // The chat, IDE, and Command Center fill the island edge to edge.

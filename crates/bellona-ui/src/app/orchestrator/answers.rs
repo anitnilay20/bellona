@@ -313,12 +313,18 @@ impl CoreRuntime {
             .ok_or_else(|| anyhow!("Bellona's settings can't be changed from here."))?;
         sink.send(entry)
             .map_err(|_| anyhow!("Bellona's settings can't be changed from here."))?;
+        let bots = self
+            .snapshot
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .words(Some(&project))
+            .bots();
         self.say(
             Some(&project),
             vec![talk::orchestrator_line(
                 Some(&project),
                 format!(
-                    "Added {} ({}) to your environments. Say \"on {}\" in a task to run its worker there. You can check the connection in Settings → Environments.",
+                    "Added {} ({}) to your environments. Say \"on {}\" in a task to run its {bots} there. You can check the connection in Settings → Environments.",
                     draft.name, draft.host, draft.name
                 ),
                 at,

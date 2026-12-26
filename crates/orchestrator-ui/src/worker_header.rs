@@ -44,7 +44,11 @@ pub fn thread_label(coordinator: &str, at: UnixSecs, cx: &App) -> Div {
                 .text_color(identity(coordinator, &theme))
                 .child(coordinator.to_string()),
         )
-        .child(format!("coordinator · {}", text::clock(at)))
+        .child(format!(
+            "{} · {}",
+            crate::words::words().mate,
+            text::clock(at)
+        ))
 }
 
 /// The note above the composer when the user writes to a worker directly.
@@ -55,7 +59,10 @@ pub fn composer_note(cx: &App) -> Div {
         .py_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .child("You are stepping in below the coordinator; it will see this message too.")
+        .child(format!(
+            "You are stepping in below the {}; it will see this message too.",
+            crate::words::words().mate
+        ))
 }
 
 /// A question the worker asked its coordinator, in the thread: bordered `info`, with
@@ -97,8 +104,9 @@ impl RenderOnce for WorkerQuestion {
             .border_color(info.opacity(0.6))
             .bg(info.opacity(0.06))
             .child(div().text_xs().text_color(info).child(format!(
-                "asked the {} coordinator · not sent to you",
-                self.coordinator
+                "asked the {} {} · not sent to you",
+                self.coordinator,
+                crate::words::words().mate
             )))
             .child(div().text_sm().child(self.question))
             .when_some(self.answer, |el, answer| {
@@ -187,7 +195,11 @@ impl RenderOnce for WorkerList {
                     .pb_1()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}'s workers", self.coordinator)),
+                    .child(format!(
+                        "{}'s {}",
+                        self.coordinator,
+                        crate::words::words().bots()
+                    )),
             )
             .children(rows.into_iter().map(|(slug, style, status)| {
                 let selected = self.selected.as_deref() == Some(slug.as_str());

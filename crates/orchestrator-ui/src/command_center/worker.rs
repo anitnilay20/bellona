@@ -30,7 +30,10 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(header) = worker_header(coordinator, worker, cx) else {
-            return missing("This worker is gone.", theme);
+            return missing(
+                format!("This {} is gone.", crate::words::words().bot),
+                theme,
+            );
         };
         let found = s
             .coordinator(coordinator)
@@ -56,7 +59,7 @@ impl CommandCenter {
                             .items_center()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Latest from this worker")
+                            .child(format!("Latest from this {}", crate::words::words().bot))
                             .when_some(w.last_activity_at, |el, at| {
                                 el.child(screens::ago(at, now))
                             }),

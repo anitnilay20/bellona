@@ -179,10 +179,13 @@ fn layout_page() -> SettingPage {
                 )
                 .item(
                     SettingItem::new(
-                        "Orchestrator input",
+                        format!("{} input", crate::words::words().captain),
                         choice(|s| s.input, |s, v: InputPlacement| s.input = v),
                     )
-                    .description("Where you hand work to the orchestrator and ask it questions."),
+                    .description(format!(
+                        "Where you hand work to the {} and ask it questions.",
+                        crate::words::words().captain
+                    )),
                 )
                 .item(
                     SettingItem::new(

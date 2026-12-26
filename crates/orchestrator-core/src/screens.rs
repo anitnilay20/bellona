@@ -114,15 +114,18 @@ pub fn receipt(need: &Need) -> String {
                 need.coordinator
             )
         }
-        NeedState::Delegated => "Handed to the orchestrator · it will ping you".into(),
+        NeedState::Delegated => format!(
+            "Handed to the {} · it will ping you",
+            crate::agent::shown().captain
+        ),
         NeedState::Answered => {
             let Some(answer) = &need.answer else {
                 return "Answered".into();
             };
             let who = match answer.by.kind {
-                ActorKind::User => "",
-                ActorKind::Rule => "A rule ",
-                _ => "The orchestrator ",
+                ActorKind::User => String::new(),
+                ActorKind::Rule => "A rule ".to_string(),
+                _ => format!("The {} ", crate::agent::shown().captain),
             };
             let verb = if who.is_empty() {
                 "Answered"

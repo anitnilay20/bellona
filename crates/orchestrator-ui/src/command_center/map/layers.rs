@@ -1,6 +1,8 @@
 //! The map's flat layers: project pills, coordinators and workers.
 
 use super::*;
+use crate::command_center::Who;
+use crate::command_center::bubbles::Rect;
 use bellona_components::DesignButton as _;
 
 impl CommandCenter {
@@ -90,7 +92,38 @@ impl CommandCenter {
             lines_canvas(lines, pedestals, sprites, size, 0.0).into_any_element()
         };
 
-        let selected = self.map.selected.clone();
+        // The open drawer's Mate is the selected node.
+        let selected = self
+            .drawer
+            .as_ref()
+            .and_then(|d| d.who.mate().map(str::to_string));
+        let focus = self.map.focus.clone();
+        // Where each piece stands, for bubbles, plan tags and the spotlight.
+        self.map.anchors.clear();
+        let node = layout::NODE_SIZE;
+        for (id, p) in &l.coordinators {
+            let (x, y) = cam.at(*p);
+            self.map.anchors.insert(
+                id.clone(),
+                Anchor {
+                    piece: Rect::new(x - node / 2.0, y - node / 2.0, node, node),
+                    ground: (x, y),
+                    ring: (node * 0.75, node * 0.75),
+                },
+            );
+        }
+        {
+            let (ox, oy) = cam.at(layout::Point::default());
+            let o = layout::ORCHESTRATOR_SIZE;
+            self.map.anchors.insert(
+                "orchestrator".into(),
+                Anchor {
+                    piece: Rect::new(ox - o / 2.0, oy - o / 2.0, o, o),
+                    ground: (ox, oy),
+                    ring: (o * 0.7, o * 0.7),
+                },
+            );
+        }
         let this = cx.entity().downgrade();
         let show_units = zoom > 0.6;
         let show_slugs = zoom >= 1.4;
@@ -162,15 +195,9 @@ impl CommandCenter {
                 let on_click = {
                     let this = this.clone();
                     let id = id.clone();
-                    Rc::new(move |_: &mut Window, cx: &mut App| {
+                    Rc::new(move |window: &mut Window, cx: &mut App| {
                         let _ = this.update(cx, |this, cx| {
-                            this.map.selected = if this.map.selected.as_deref() == Some(id.as_str())
-                            {
-                                None
-                            } else {
-                                Some(id.clone())
-                            };
-                            cx.notify();
+                            this.toggle_drawer(Who::Mate(id.clone()), window, cx)
                         });
                     })
                 };
@@ -229,7 +256,7 @@ impl CommandCenter {
                         // 560 ms, coordinators 60 ms apart in list order.
                         .map(|el| {
                             if !drop_in {
-                                return el.into_any_element();
+                                return dim(el, id, &focus, cx);
                             }
                             let delay = 60.0 * ix.min(12) as f32;
                             let total = 560.0 + delay;
@@ -269,6 +296,11 @@ impl CommandCenter {
                     .gap_1()
                     .child(
                         div()
+                            .id("flat-orchestrator")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_drawer(Who::Captain, window, cx)
+                            }))
                             .size(px(layout::ORCHESTRATOR_SIZE))
                             .rounded_full()
                             .bg(theme.popover)
@@ -298,7 +330,7 @@ impl CommandCenter {
                             .border_color(theme.border)
                             .text_xs()
                             .whitespace_nowrap()
-                            .child(format!("Orchestrator {workspace}")),
+                            .child(format!("{} {workspace}", crate::words::words().captain)),
                     ),
             );
         let dispatcher = div()
@@ -390,14 +422,11 @@ impl CommandCenter {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(project.name.clone()),
                         )
-                        .child(div().text_color(theme.muted_foreground).child(format!(
-                            "· {coordinators} {}",
-                            if coordinators == 1 {
-                                "coordinator"
-                            } else {
-                                "coordinators"
-                            }
-                        )))
+                        .child(
+                            div()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("· {}", project.names.n_mates(coordinators))),
+                        )
                         .when(project.linked, |el| {
                             el.child(pill("linked", Token::MutedForeground, theme))
                         })
@@ -411,7 +440,10 @@ impl CommandCenter {
                                     .dim()
                                     .ghost()
                                     .icon(IconName::Plus)
-                                    .tooltip(format!("New coordinator in {}", project.name))
+                                    .tooltip(format!(
+                                        "New {} in {}",
+                                        project.names.mate, project.name
+                                    ))
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.new_coordinator(&pid, window, cx)

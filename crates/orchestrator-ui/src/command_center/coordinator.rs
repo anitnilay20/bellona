@@ -3,6 +3,7 @@
 //! island holds the host's side chat with it. Status in its lists is a dot (its words on
 //! hover); explanations are tooltips on the labels they explain.
 
+use crate::words::words;
 use bellona_components::DesignButton as _;
 use bellona_components::Pressable;
 use gpui_kit::component::{
@@ -37,7 +38,7 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(c) = s.coordinator(id) else {
-            return missing("This coordinator is gone.", theme);
+            return missing(format!("This {} is gone.", words().mate), theme);
         };
         let tab = self.coordinator_tab;
         let body = match tab {
@@ -159,7 +160,10 @@ impl CommandCenter {
             .gap_4()
             .when(quests.is_empty(), |el| {
                 el.child(empty(
-                    "No active quest. It's idle until the orchestrator routes one here.",
+                    &format!(
+                        "No active quest. It's idle until the {} routes one here.",
+                        words().captain
+                    ),
                     theme,
                 ))
             })
@@ -199,9 +203,12 @@ impl CommandCenter {
                                     .ghost()
                                     .label(q.title.clone())
                                     .tooltip(if live.is_some() {
-                                        "Open the worker's chat: what it's doing now"
+                                        format!(
+                                            "Open the {}'s chat: what it's doing now",
+                                            words().bot
+                                        )
                                     } else {
-                                        "Open the quest"
+                                        "Open the quest".to_string()
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, _, cx| match &live {
@@ -288,7 +295,9 @@ impl CommandCenter {
                         ]
                         .into_iter()
                         .enumerate()
-                        .map(|(ix, h)| cell(ix).child(h)),
+                        .map(|(ix, h)| {
+                            cell(ix).child(if ix == 0 { words().bot } else { h.to_string() })
+                        }),
                     ),
             )
             .children(workers.iter().map(|w| {
@@ -399,7 +408,7 @@ impl CommandCenter {
                                 .quiet()
                                 .ghost()
                                 .label("Chat")
-                                .tooltip("Open this worker's chat")
+                                .tooltip(format!("Open this {}'s chat", words().bot))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_worker(coordinator.clone(), worker.clone(), cx)
@@ -457,12 +466,15 @@ impl CommandCenter {
             .gap_4()
             .child(
                 section(
-                    "Pending from its workers",
-                    "Answered by the coordinator; they reach you only when a rule says so.",
+                    &format!("Pending from its {}", words().bots()),
+                    &format!(
+                        "Answered by the {}; they reach you only when a rule says so.",
+                        words().mate
+                    ),
                     theme,
                 )
                 .when(waiting.is_empty(), |el| {
-                    el.child(empty("No worker is waiting.", theme))
+                    el.child(empty(&format!("No {} is waiting.", words().bot), theme))
                 })
                 .children(waiting.into_iter().map(|w| {
                     let status = derive::effective_status(s, c, w);
@@ -485,7 +497,11 @@ impl CommandCenter {
             .child(
                 section(
                     "Passed up to you",
-                    "Escalated by this coordinator through the orchestrator.",
+                    &format!(
+                        "Escalated by this {} through the {}.",
+                        words().mate,
+                        words().captain
+                    ),
                     theme,
                 )
                 .when(passed.is_empty(), |el| {
@@ -553,7 +569,7 @@ impl CommandCenter {
             .child(
                 section(
                     "Contracts",
-                    "Interfaces agreed with other coordinators.",
+                    &format!("Interfaces agreed with other {}.", words().mates()),
                     theme,
                 )
                 .when(contracts.is_empty(), |el| el.child(empty("None.", theme)))
@@ -579,7 +595,11 @@ impl CommandCenter {
             .child(
                 section(
                     "File leases",
-                    "Paths only this coordinator's workers write.",
+                    &format!(
+                        "Paths only this {}'s {} write.",
+                        words().mate,
+                        words().bots()
+                    ),
                     theme,
                 )
                 .child(
@@ -592,7 +612,7 @@ impl CommandCenter {
             .child(
                 section(
                     "Shared quests",
-                    "Work split with other coordinators.",
+                    &format!("Work split with other {}.", words().mates()),
                     theme,
                 )
                 .when(shared.is_empty(), |el| el.child(empty("None.", theme)))
@@ -783,7 +803,8 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
                         .id("coordinator-worktrees")
                         .text_color(theme.muted_foreground)
                         .tooltip(tip(format!(
-                            "Its workers' worktrees take {} on disk",
+                            "Its {}' worktrees take {} on disk",
+                            words().bots(),
                             text::bytes(wt_bytes)
                         )))
                         .child(format!(
@@ -892,7 +913,10 @@ fn memory_tab(s: &Snapshot, c: &Coordinator, now: UnixSecs, theme: &Theme) -> Di
         .child(
             section(
                 "Brief",
-                "Sent to the orchestrator with every quest it routes here.",
+                &format!(
+                    "Sent to the {} with every quest it routes here.",
+                    words().captain
+                ),
                 theme,
             )
             .when(memory.brief.is_empty(), |el| {

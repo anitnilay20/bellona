@@ -86,7 +86,7 @@ impl CommandCenter {
                             Button::new("empty-link")
                                 .sm()
                                 .icon(IconName::ExternalLink)
-                                .label("Link another orchestrator")
+                                .label(format!("Link another {}", crate::words::words().captain))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::LinkOrchestrator)
@@ -125,15 +125,16 @@ impl CommandCenter {
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("No coordinators yet"),
+                        .child(format!("No {} yet", crate::words::words().mates())),
                 )
                 .child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(format!(
-                            "Scan {name} to find its parts, and Bellona suggests a coordinator \
-                     for each. Or add one yourself."
+                            "Scan {name} to find its parts, and Bellona suggests {} \
+                     for each. Or add one yourself.",
+                            crate::words::words().a_mate()
                         )),
                 )
                 .child(
@@ -157,7 +158,7 @@ impl CommandCenter {
                             Button::new("empty-add-coordinator")
                                 .sm()
                                 .icon(IconName::Plus)
-                                .label("Add a coordinator")
+                                .label(format!("Add {}", crate::words::words().a_mate()))
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.new_coordinator(&id, window, cx)
@@ -194,12 +195,21 @@ impl CommandCenter {
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Give the orchestrator its first task"),
+                        .child(format!(
+                            "Give the {} its first task",
+                            crate::words::words().captain
+                        )),
                 )
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Describe the work, or paste a ticket or link. It picks the coordinators \
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Describe the work, or paste a ticket or link. It picks the {} \
                      and asks you only what it must.",
-                ))
+                            crate::words::words().mates()
+                        )),
+                )
                 .child(
                     v_flex()
                         .gap_1()
@@ -220,7 +230,10 @@ impl CommandCenter {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Press ⌘K anywhere to hand the orchestrator a task."),
+                        .child(format!(
+                            "Press ⌘K anywhere to hand the {} a task.",
+                            crate::words::words().captain
+                        )),
                 )
                 .when(!s.coordinators.is_empty(), |el| {
                     el.child(h_flex().flex_wrap().gap_2().children(sleepers))

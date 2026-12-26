@@ -142,8 +142,8 @@ impl Health<'_> {
         self.paused.map(|mode| match mode {
             PauseMode::All => format!("Paused by you · {} agents holding", self.agents),
             PauseMode::Dispatch => format!(
-                "New dispatches paused by you · {} workers still running · nothing new starts",
-                self.working
+                "New dispatches paused by you · {} still running · nothing new starts",
+                crate::agent::shown().n_bots(self.working)
             ),
         })
     }

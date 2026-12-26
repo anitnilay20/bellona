@@ -154,8 +154,11 @@ impl CoordinatorForm {
                 protected: lines(&self.protected.read(cx).value()),
                 autonomy_cap: self.autonomy,
                 budget_usd: number(&self.budget, "The daily spending cap")?,
-                max_workers: number(&self.max_workers, "Workers at once")?
-                    .map(|n| n.clamp(0, 32) as u8),
+                max_workers: number(
+                    &self.max_workers,
+                    &format!("{} at once", crate::words::words().bots()),
+                )?
+                .map(|n| n.clamp(0, 32) as u8),
                 ask_before_merge: self.ask_before_merge,
                 keywords: lines(&self.keywords.read(cx).value()),
                 agent: self.agent.clone(),
@@ -219,7 +222,7 @@ impl CommandCenter {
                 if editing {
                     format!("Saved {title}")
                 } else {
-                    format!("Created coordinator {title}")
+                    format!("Created {} {title}", crate::words::words().mate)
                 },
                 cx,
             );
@@ -248,7 +251,7 @@ impl CommandCenter {
             a.dedup();
             a
         };
-        let label = |text: &'static str, hint: &'static str| {
+        let label = |text: SharedString, hint: SharedString| {
             v_flex()
                 .gap_0p5()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(text))
@@ -348,9 +351,9 @@ impl CommandCenter {
                             .gap_1()
                             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(
                                 if editing {
-                                    "Coordinator settings"
+                                    format!("{} settings", crate::words::words().mate)
                                 } else {
-                                    "New coordinator"
+                                    format!("New {}", crate::words::words().mate)
                                 },
                             ))
                             .child(div().text_sm().text_color(theme.muted_foreground).child(
@@ -362,35 +365,43 @@ impl CommandCenter {
                             )),
                     )
                     .child(field(
-                        label("Name", "Short, after the area."),
+                        label("Name".into(), "Short, after the area.".into()),
                         Input::new(&form.name).field().into_any_element(),
                     ))
                     .child(field(
                         label(
-                            "Folders it owns",
-                            "One glob per line, relative to the project.",
+                            "Folders it owns".into(),
+                            "One glob per line, relative to the project.".into(),
                         ),
                         Textarea::new(&form.folders).field().into_any_element(),
                     ))
                     .child(section("Boundaries"))
                     .child(field(
                         label(
-                            "Skips",
-                            "Inside its folders but not its own: writing there asks you.",
+                            "Skips".into(),
+                            "Inside its folders but not its own: writing there asks you.".into(),
                         ),
                         Textarea::new(&form.exclude).field().into_any_element(),
                     ))
                     .child(field(
                         label(
-                            "Never changes",
-                            "Its workers are refused, and the merge gate flags them again.",
+                            "Never changes".into(),
+                            format!(
+                                "Its {} are refused, and the merge gate flags them again.",
+                                crate::words::words().bots()
+                            )
+                            .into(),
                         ),
                         Textarea::new(&form.protected).field().into_any_element(),
                     ))
                     .child(field(
                         label(
-                            "Approval cap",
-                            "The most its workers do without asking, whatever the project allows.",
+                            "Approval cap".into(),
+                            format!(
+                                "The most its {} do without asking, whatever the project allows.",
+                                crate::words::words().bots()
+                            )
+                            .into(),
                         ),
                         cap_buttons.into_any_element(),
                     ))
@@ -399,15 +410,24 @@ impl CommandCenter {
                             .gap_4()
                             .child(div().flex_1().child(field(
                                 label(
-                                    "Daily spending cap ($)",
-                                    "Past it, new work waits for tomorrow.",
+                                    "Daily spending cap ($)".into(),
+                                    "Past it, new work waits for tomorrow.".into(),
                                 ),
                                 Input::new(&form.budget).field().into_any_element(),
                             )))
-                            .child(div().flex_1().child(field(
-                                label("Workers at once", "At most, for this coordinator."),
-                                Input::new(&form.max_workers).field().into_any_element(),
-                            ))),
+                            .child(
+                                div().flex_1().child(field(
+                                    label(
+                                        format!("{} at once", crate::words::words().bots()).into(),
+                                        format!(
+                                            "At most, for this {}.",
+                                            crate::words::words().mate
+                                        )
+                                        .into(),
+                                    ),
+                                    Input::new(&form.max_workers).field().into_any_element(),
+                                )),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -425,30 +445,44 @@ impl CommandCenter {
                                     })),
                             )
                             .child(label(
-                                "Ask before merging",
-                                "Each of its PRs waits for you in the Inbox.",
+                                "Ask before merging".into(),
+                                "Each of its PRs waits for you in the Inbox.".into(),
                             )),
                     )
                     .child(section("How it works"))
                     .child(field(
-                        label("Agent", "Who its workers run."),
+                        label(
+                            "Agent".into(),
+                            format!("Who its {} run.", crate::words::words().bots()).into(),
+                        ),
                         agent_buttons.into_any_element(),
                     ))
                     .child(field(
-                        label("Brief", "Standing instructions for every worker it starts."),
+                        label(
+                            "Brief".into(),
+                            format!(
+                                "Standing instructions for every {} it starts.",
+                                crate::words::words().bot
+                            )
+                            .into(),
+                        ),
                         Textarea::new(&form.brief).field().into_any_element(),
                     ))
                     .child(field(
                         label(
-                            "Keywords",
-                            "Words that send a task here, beyond its name and folders.",
+                            "Keywords".into(),
+                            "Words that send a task here, beyond its name and folders.".into(),
                         ),
                         Input::new(&form.keywords).field().into_any_element(),
                     ))
                     .child(field(
                         label(
-                            "Runs on",
-                            "The environment its workers run on, unless a task says where.",
+                            "Runs on".into(),
+                            format!(
+                                "The environment its {} run on, unless a task says where.",
+                                crate::words::words().bots()
+                            )
+                            .into(),
                         ),
                         Input::new(&form.environment).field().into_any_element(),
                     ))
@@ -477,9 +511,9 @@ impl CommandCenter {
                                     .strong()
                                     .primary()
                                     .label(if editing {
-                                        "Save"
+                                        "Save".to_string()
                                     } else {
-                                        "Create coordinator"
+                                        format!("Create {}", crate::words::words().mate)
                                     })
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| this.save_form(cx))),

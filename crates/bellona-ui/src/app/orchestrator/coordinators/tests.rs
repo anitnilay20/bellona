@@ -1,13 +1,23 @@
 use super::*;
 
 #[test]
-fn workers_learn_their_area_only_when_it_has_guards() {
+fn workers_always_learn_their_area() {
+    // A coordinator with nothing to say: just the task.
+    let bare = Coordinator {
+        title: "misc".into(),
+        ..Default::default()
+    };
+    assert_eq!(worker_prompt("Tidy up", &bare), "Tidy up");
+    // A folder and no guards: the area still comes with the task.
     let mut c = Coordinator {
         title: "payments".into(),
         scope: vec!["services/payments/**".into()],
         ..Default::default()
     };
-    assert_eq!(worker_prompt("Add refunds", &c), "Add refunds");
+    assert_eq!(
+        worker_prompt("Add refunds", &c),
+        "Add refunds\n\nFrom the payments coordinator:\n- Your area: services/payments/**.\n"
+    );
     assert_eq!(worker_globs(&c), vec!["services/payments/**"]);
     c.guards.protected = vec!["services/payments/migrations/**".into()];
     c.guards.exclude = vec!["services/payments/fixtures/**".into()];

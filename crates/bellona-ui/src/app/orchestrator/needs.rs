@@ -183,7 +183,7 @@ pub(super) fn budget_need(
         ],
         now,
     );
-    need.why.text = Some("The project's budget pauses workers at the cap.".into());
+    need.why.text = Some("The project's budget pauses its agents at the cap.".into());
     need.blocked = blocked;
     need
 }
@@ -280,7 +280,7 @@ pub(super) fn failed_need(
     );
     need.escalated_via = Some(Actor::new(ActorKind::Coordinator, coordinator));
     need.why.text = Some(format!(
-        "Its worker stopped before finishing{}. Pick what to do, or reply in your own words and it tries again with that.",
+        "The agent working on it stopped before finishing{}. Pick what to do, or reply in your own words and it tries again with that.",
         machine
             .as_deref()
             .map(|m| format!(" on {m}"))

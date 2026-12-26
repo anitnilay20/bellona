@@ -65,7 +65,7 @@ pub fn mate_briefing(s: &Snapshot, c: &Coordinator, text: &str) -> String {
     }
     let memory = c.memory.brief.trim();
     format!(
-        "## This turn\n\nYou are the Mate {id} in project {project}.\n\n{story}\n\n\
+        "## This turn\n\nYou are the Mate {id} in project {project}.\n\n{names}{story}\n\n\
          Your Bots:\n{bots}\nYour posts in the feed (newest first; pass an id as replaces to \
          update one):\n{feed}\n\nWhere Bots can run: {places}.\n\nWhat you remember:\n{memory}\n\n\
          Your chat so far (oldest first):\n{recent}\n\nThe message: {text}\n\nDecide what to do \
@@ -76,6 +76,11 @@ pub fn mate_briefing(s: &Snapshot, c: &Coordinator, text: &str) -> String {
         project = s
             .project(&c.project)
             .map_or(c.project.as_str(), |p| p.name.as_str()),
+        names = s
+            .words(Some(&c.project))
+            .briefing_line()
+            .map(|l| format!("{l}\n\n"))
+            .unwrap_or_default(),
         story = coordinator_story(s, c),
         bots = if bots.is_empty() {
             "- none yet\n".to_string()

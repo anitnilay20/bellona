@@ -185,7 +185,10 @@ impl CommandCenter {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("{} workers · {running} running", c.workers.len())),
+                        .child(format!(
+                            "{} · {running} running",
+                            crate::words::words().n_bots(c.workers.len())
+                        )),
                 ),
             )
             .when_some(blocking, |el, (tone, line)| {

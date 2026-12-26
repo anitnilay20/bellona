@@ -39,6 +39,7 @@ pub mod settings;
 pub mod settings_page;
 pub mod sound;
 pub mod store;
+pub mod words;
 pub mod worker_header;
 
 use std::path::PathBuf;

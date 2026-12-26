@@ -2,6 +2,7 @@
 //! the count badge, and the removable chips of the filters that are set.
 
 use super::*;
+use crate::words::words;
 use bellona_components::DesignButton as _;
 
 impl CommandCenter {
@@ -140,7 +141,7 @@ impl CommandCenter {
                 story(
                     "live-story-orch",
                     glyph(IconName::Sparkles, theme.foreground, theme),
-                    "orchestrator",
+                    &words().captain,
                     None,
                     f.orchestrator,
                     theme,
@@ -222,11 +223,12 @@ impl CommandCenter {
 
         // From and Status, counted over everything.
         let (status_counts, source_counts) = posts::counts(&base);
+        let w = words();
         let sources = [
-            (None, "Everything"),
-            (Some(Source::Orchestrator), "Orchestrator"),
-            (Some(Source::Coordinator), "Coordinators"),
-            (Some(Source::Worker), "Workers"),
+            (None, "Everything".to_string()),
+            (Some(Source::Orchestrator), w.captain.clone()),
+            (Some(Source::Coordinator), w.mates()),
+            (Some(Source::Worker), w.bots()),
         ];
         let from = h_flex()
             .gap_1p5()
@@ -241,7 +243,7 @@ impl CommandCenter {
                                 "{label}  {}",
                                 source_counts.get(&src).copied().unwrap_or(0)
                             ),
-                            None => label.to_string(),
+                            None => label,
                         };
                         chip(
                             SharedString::from(format!("live-src-{ix}")),
@@ -300,7 +302,7 @@ impl CommandCenter {
             }
         }
         let narrow_row = |key: &'static str,
-                          label: &'static str,
+                          label: String,
                           current: Option<String>,
                           options: Vec<(String, String)>,
                           put: fn(&mut PostFilter, Option<String>)| {
@@ -329,7 +331,7 @@ impl CommandCenter {
             .when(!coordinators.is_empty(), |el| {
                 el.child(narrow_row(
                     "coordinator",
-                    "Coordinator",
+                    words().mate,
                     f.coordinator.clone(),
                     coordinators,
                     |f, v| {
@@ -341,7 +343,7 @@ impl CommandCenter {
             .when(!quests.is_empty(), |el| {
                 el.child(narrow_row(
                     "task",
-                    "Task",
+                    "Task".into(),
                     f.quest.clone(),
                     quests,
                     |f, v| f.quest = v,
@@ -350,7 +352,7 @@ impl CommandCenter {
             .when(!agent_kinds.is_empty(), |el| {
                 el.child(narrow_row(
                     "agent",
-                    "Agent",
+                    "Agent".into(),
                     f.agent.clone(),
                     agent_kinds,
                     |f, v| f.agent = v,
@@ -417,7 +419,7 @@ impl CommandCenter {
         let f = &self.live.filter;
         let mut chips: Vec<(String, ClearFilter)> = Vec::new();
         if f.orchestrator {
-            chips.push(("Orchestrator".into(), |f| f.orchestrator = false));
+            chips.push((words().captain, |f| f.orchestrator = false));
         }
         if let Some((c, w)) = &f.worker {
             chips.push((format!("Agent: {}", worker_label(c, w)), |f| {
@@ -425,10 +427,11 @@ impl CommandCenter {
             }));
         }
         if let Some(src) = f.source {
+            let w = words();
             let label = match src {
-                Source::Orchestrator => "Orchestrator",
-                Source::Coordinator => "Coordinators",
-                Source::Worker => "Workers",
+                Source::Orchestrator => w.captain.clone(),
+                Source::Coordinator => w.mates(),
+                Source::Worker => w.bots(),
             };
             chips.push((format!("From: {label}"), |f| f.source = None));
         }
@@ -436,7 +439,7 @@ impl CommandCenter {
             chips.push((format!("Status: {}", st.label()), |f| f.status = None));
         }
         if let Some(c) = &f.coordinator {
-            chips.push((format!("Coordinator: {c}"), |f| f.coordinator = None));
+            chips.push((format!("{}: {c}", words().mate), |f| f.coordinator = None));
         }
         if let Some(q) = &f.quest {
             let title = s.quest(q).map_or(q.clone(), |q| q.title.clone());

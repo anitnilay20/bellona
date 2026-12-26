@@ -97,7 +97,7 @@ impl RenderOnce for PostCard {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(self.author.unwrap_or_else(|| "Captain".into())),
+                            .child(self.author.unwrap_or_else(|| crate::words::words().captain)),
                     )
                     .when_some(self.project, |el, project| {
                         el.child(

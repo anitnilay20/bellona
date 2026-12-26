@@ -490,8 +490,11 @@ impl CoreEngine {
             .epic_id
             .clone()
             .unwrap_or_else(|| self.active_epic_id.clone());
-        let wt_mgr = WorktreeManager::new(&self.repo_root);
-        let worktree_path = wt_mgr.create_worktree(&req.domain, task_id, &req.base_ref)?;
+        let (domain, base_ref) = (req.domain.clone(), req.base_ref.clone());
+        let worktree_path = git_blocking(&self.repo_root, move |wt| {
+            wt.create_worktree(&domain, task_id, &base_ref)
+        })
+        .await??;
         let branch_name = format!("bellona/{}/{}", req.domain, task_id);
 
         let backend_label = req.backend.label();
@@ -585,7 +588,6 @@ impl CoreEngine {
         started: &str,
     ) -> Result<WorkerRunOutcome> {
         let task_id_str = task_id.to_string();
-        let wt_mgr = WorktreeManager::new(&self.repo_root);
         self.bus.publish(HierarchyEvent::WorkerStatusChanged {
             task_id,
             status: WorkerStatus::Running,
@@ -709,7 +711,14 @@ impl CoreEngine {
             }
         }
 
-        let changed_files = wt_mgr.changed_files(&worktree_path).unwrap_or_default();
+        let changed_files = {
+            let path = worktree_path.clone();
+            git_blocking(&self.repo_root, move |wt| wt.changed_files(&path))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        };
         let active_leases = self
             .store
             .list_active_leases(&self.active_epic_id, &task_id_str)
@@ -814,8 +823,12 @@ impl CoreEngine {
         run_coderabbit_review: bool,
     ) -> Result<MergeGateOutcome> {
         let task_id_str = task_id.to_string();
-        let wt_mgr = WorktreeManager::new(&self.repo_root);
-        let pre_files = wt_mgr.changed_files(worktree_path).unwrap_or_default();
+        let path = worktree_path.to_path_buf();
+        let pre_files = git_blocking(&self.repo_root, move |wt| wt.changed_files(&path))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
 
         // Execute PreMerge hooks (#14) before committing or merging.
         let hook_report = run_phase_hooks(
@@ -843,7 +856,11 @@ impl CoreEngine {
         }
 
         let commit_msg = format!("bellona({domain}): worker {task_id}");
-        let _ = wt_mgr.commit_worktree_changes(worktree_path, &commit_msg)?;
+        let path = worktree_path.to_path_buf();
+        let _ = git_blocking(&self.repo_root, move |wt| {
+            wt.commit_worktree_changes(&path, &commit_msg)
+        })
+        .await??;
 
         let mut review_findings = Vec::new();
         if run_coderabbit_review {
@@ -868,7 +885,11 @@ impl CoreEngine {
         }
 
         let source_branch = format!("bellona/{domain}/{task_id}");
-        let merge_res = wt_mgr.merge_branch_into_target(&source_branch, target_branch)?;
+        let target = target_branch.to_string();
+        let merge_res = git_blocking(&self.repo_root, move |wt| {
+            wt.merge_branch_into_target(&source_branch, &target)
+        })
+        .await??;
 
         if !merge_res.clean {
             self.store
@@ -896,7 +917,11 @@ impl CoreEngine {
             });
         }
 
-        let _ = wt_mgr.remove_worktree(domain, task_id);
+        let gone = domain.to_string();
+        let _ = git_blocking(&self.repo_root, move |wt| {
+            wt.remove_worktree(&gone, task_id)
+        })
+        .await;
         self.approve_worker(&task_id_str)?;
 
         Ok(MergeGateOutcome {
@@ -1017,6 +1042,20 @@ pub struct MergeGateOutcome {
     pub conflicting_files: Vec<String>,
     pub tree_oid: Option<String>,
     pub review_findings: Vec<String>,
+}
+
+/// Runs `f` with the repo's worktree manager on a blocking thread. Git in a big repo
+/// (checking out 100k files, `git status` over them) takes seconds to minutes, and must
+/// not hold the async threads that also serve Bellona's tools to its agents.
+pub(crate) async fn git_blocking<T, F>(repo_root: &Path, f: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&WorktreeManager) -> T + Send + 'static,
+{
+    let wt = WorktreeManager::new(repo_root);
+    tokio::task::spawn_blocking(move || f(&wt))
+        .await
+        .map_err(|e| anyhow::anyhow!("The git step stopped: {e}"))
 }
 
 #[cfg(test)]

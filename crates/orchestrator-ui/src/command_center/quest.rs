@@ -163,7 +163,8 @@ impl CommandCenter {
 }
 
 /// A screen whose subject has gone (a cancelled quest, a removed coordinator).
-pub(super) fn missing(text: &'static str, theme: &Theme) -> AnyElement {
+pub(super) fn missing(text: impl Into<SharedString>, theme: &Theme) -> AnyElement {
+    let text: SharedString = text.into();
     div()
         .size_full()
         .flex()

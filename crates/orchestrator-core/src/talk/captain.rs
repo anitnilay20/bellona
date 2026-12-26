@@ -68,14 +68,19 @@ pub fn captain_briefing(s: &Snapshot, project: Option<&str>, text: &str, picks: 
         )
     };
     let feed = crate::record::feed_brief(&s.feed, project, None, FEED);
+    let name = match s.words(project).briefing_line() {
+        Some(line) => format!("{name}.\n\n{line}"),
+        None => format!("{name}."),
+    };
     format!(
-        "## This turn\n\nProject: {name}.\n\nMates:\n{}\n\nWhere Bots can run: {}.\n\n\
+        "## This turn\n\nProject: {name}\n\nMates:\n{}\n\nWhere Bots can run: {}.\n\n\
          What Bellona knows:\n{facts}\n\nThe feed (where each task stands, newest first):\n\
          {feed}\n\nConversation so far (oldest first):\n{}{picks}\n\n\
          The user says: {text}\n\nDecide what they want and act with your tools: answer, \
-         start each piece of work with start_task, set up what's missing first, or ask. Then \
-         reply to the user in a few plain sentences: what you did or found, and anything they \
-         need to decide.",
+         start each piece of work with start_task, propose a plan with propose_plan only when \
+         they explicitly ask for a plan before starting, set up what's missing first, or ask. \
+         Then reply to the user in a few plain sentences: what you did or found, and anything \
+         they need to decide.",
         if mates.is_empty() {
             "- none yet".to_string()
         } else {

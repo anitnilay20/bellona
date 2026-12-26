@@ -185,7 +185,7 @@ pub(super) fn ended(task: &str, outcome: Result<(), String>) {
         WORKER,
         notice(
             NoticeKind::Info,
-            "The worker stopped. Write here to have it pick up again in its worktree.",
+            "This agent stopped. Write here to have it pick up again in its worktree.",
         ),
     );
 }
@@ -388,7 +388,7 @@ mod tests {
         ended(task, Ok(()));
         let shown = drain(&mut rx);
         assert_eq!(shown.len(), 1);
-        assert!(shown[0].starts_with("note: The worker stopped"));
+        assert!(shown[0].starts_with("note: This agent stopped"));
         // A later chat sees the message too, and a new run continues.
         let (_other, mut rx2) = connect(task, Vec::new, Arc::new(|_: &str| Ok(())));
         assert!(drain(&mut rx2).contains(&"user: Also the docs".to_string()));

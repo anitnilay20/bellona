@@ -209,7 +209,7 @@ impl RulesView {
         v_flex()
             .gap_2()
             .child(
-                row("Workers at once", theme).child(segmented(
+                row(format!("{} at once", crate::words::words().bots()), theme).child(segmented(
                     "max-parallel",
                     PARALLEL.iter().map(u8::to_string),
                     PARALLEL

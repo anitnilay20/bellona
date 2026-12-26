@@ -169,6 +169,12 @@ impl CommandCenter {
         if self.screen() == Screen::Live {
             return self.live_toggle_coordinator(id.into(), cx);
         }
+        // On the map, a Mate opens in the drawer beside it (next frame, with a window).
+        if self.screen() == Screen::Home && self.shown(cx) == super::Shown::Map {
+            self.pending_drawer = Some(super::Who::Mate(id.into()));
+            cx.notify();
+            return;
+        }
         self.navigate(Screen::Coordinator(id.into()), cx);
     }
 

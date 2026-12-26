@@ -1,4 +1,28 @@
 #[test]
+fn internal_captain_instructions_shorten_to_muted_notes() {
+    assert_eq!(
+        internal_note(
+            "The user moved the quest \"Fix login\" (q-1) from To do to Doing on the board. \
+             Treat it as an instruction: move the quest there."
+        ),
+        Some("Moved \"Fix login\" from To do to Doing".to_string())
+    );
+    assert_eq!(
+        internal_note("(Roll-up) Mates posted about tasks they share."),
+        Some("Rolled up shared task updates".to_string())
+    );
+    assert_eq!(
+        internal_note("(Answer from the Inbox) You asked: \"Ship?\". The user answered: Yes."),
+        Some("Answered from the Inbox".to_string())
+    );
+    assert_eq!(
+        internal_note("(Still open from before Bellona restarted.) Bot stopped."),
+        Some("Resumed after restart".to_string())
+    );
+    assert_eq!(internal_note("Add dark mode to settings"), None);
+}
+
+#[test]
 fn a_stuck_worker_asks_the_user() {
     let said = "The devbox is reachable and saved. Codex on the new machine needs your \
                     personal sign-in before it can run a remote worker. Please run `ssh -t \

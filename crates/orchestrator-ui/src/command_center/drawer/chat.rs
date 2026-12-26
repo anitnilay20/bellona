@@ -104,7 +104,16 @@ impl CommandCenter {
                 row.into_any_element()
             });
         }
-        if lines.is_empty() {
+        if matches!(who, Who::Captain) {
+            for p in s
+                .plans
+                .iter()
+                .filter(|p| p.status == orchestrator_core::plan::PlanStatus::Drafting)
+            {
+                rows.push(self.drafting_plan_card(s, p, theme, cx).into_any_element());
+            }
+        }
+        if lines.is_empty() && rows.is_empty() {
             rows.push(
                 div()
                     .p_3()

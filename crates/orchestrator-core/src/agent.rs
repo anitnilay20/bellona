@@ -71,7 +71,12 @@ pub enum Command {
     /// A proposed plan for the user to approve with Go before starting work (Captain).
     ProposePlan {
         caller: Caller,
-        tasks: Vec<crate::model::ProposedTask>,
+        plan: Box<crate::plan::Plan>,
+    },
+    /// A structured plan handed up from the `plan` Mate to the Captain.
+    SubmitPlan {
+        caller: Caller,
+        plan: Box<crate::plan::Plan>,
     },
     /// A question for the user's Inbox; the answer comes back to `caller`.
     AskUser {
@@ -192,6 +197,7 @@ impl Command {
             | Self::Remember { caller, .. }
             | Self::StartTask { caller, .. }
             | Self::ProposePlan { caller, .. }
+            | Self::SubmitPlan { caller, .. }
             | Self::AskUser { caller, .. }
             | Self::Bot { caller, .. }
             | Self::AskUp { caller, .. }
@@ -504,47 +510,14 @@ pub mod tools {
                     quest: string("quest").ok(),
                 },
             }),
-            "propose_plan" => {
-                let raw = arguments
-                    .get("tasks")
-                    .and_then(|v| v.as_array())
-                    .ok_or_else(|| "tasks must be an array of {text, mate?, reason?}.".to_string())?;
-                let mut tasks = Vec::new();
-                for item in raw {
-                    let text = item
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .ok_or_else(|| "Each task needs a non-empty text.".to_string())?
-                        .to_string();
-                    let coordinator = item
-                        .get("mate")
-                        .or_else(|| item.get("coordinator"))
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    let reason = item
-                        .get("reason")
-                        .and_then(|v| v.as_str())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    tasks.push(crate::model::ProposedTask {
-                        text,
-                        coordinator,
-                        reason,
-                    });
-                }
-                if tasks.is_empty() {
-                    return Err("propose_plan needs at least one task.".to_string());
-                }
-                Ok(Command::ProposePlan {
-                    caller: Caller::default(),
-                    tasks,
-                })
-            }
+            "propose_plan" => Ok(Command::ProposePlan {
+                caller: Caller::default(),
+                plan: Box::new(parse_plan_arg(arguments)?),
+            }),
+            "submit_plan" => Ok(Command::SubmitPlan {
+                caller: Caller::default(),
+                plan: Box::new(parse_plan_arg(arguments)?),
+            }),
             "ask_user" => Ok(Command::AskUser {
                 caller: Caller::default(),
                 question: QuestionDraft {
@@ -666,24 +639,90 @@ pub mod tools {
             {
                 "name": "propose_plan",
                 "title": "Propose a plan",
-                "description": "Captain only: when the user explicitly asks for a plan before starting work, draws these tasks on the map and waits for them to press Go. Do NOT call start_task for them. For normal work requests (when they didn't ask for a plan), call start_task directly.",
+                "description": "Captain only: publishes a structured plan on the map and in chat, waiting for the user to press Go. Accepts either the rich shape (title, goal, summary, steps, risks, open_questions) or the legacy {tasks: [{text, mate?, reason?}]} form. Do NOT call start_task for these steps until the user presses Go.",
                 "inputSchema": { "type": "object", "properties": {
-                    "tasks": {
+                    "title": { "type": "string", "description": "Short plan title." },
+                    "goal": { "type": "string", "description": "The user's goal in one line." },
+                    "summary": { "type": "string", "description": "Short overview of the approach." },
+                    "steps": {
                         "type": "array",
-                        "minItems": 1,
                         "items": {
                             "type": "object",
                             "properties": {
-                                "text": { "type": "string", "description": "Short task description for this part." },
-                                "mate": { "type": "string", "description": "The Mate's id from list_mates, if known." },
-                                "reason": { "type": "string", "description": "Why this Mate owns this part." },
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "scope": { "type": "string" },
+                                "mate": { "type": "string" },
+                                "needs_new_mate": { "type": "boolean" },
+                                "reason": { "type": "string" },
+                                "effort": { "type": "string" },
+                                "depends_on": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["title"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string" },
+                                "mate": { "type": "string" },
+                                "reason": { "type": "string" }
                             },
                             "required": ["text"],
                             "additionalProperties": false
                         },
-                        "description": "The parts of the plan in order."
-                    }
-                }, "required": ["tasks"], "additionalProperties": false },
+                        "description": "Legacy form: ordered tasks."
+                    },
+                    "risks": { "type": "array", "items": { "type": "string" } },
+                    "open_questions": { "type": "array", "items": { "type": "string" } }
+                }, "additionalProperties": false },
+                "annotations": writes,
+            },
+            {
+                "name": "submit_plan",
+                "title": "Submit a drafted plan",
+                "description": "Plan Mate only: hands a complete structured plan (title, goal, summary, steps, risks, open_questions) back to the Captain so it can publish it to the user with propose_plan. Never edits code.",
+                "inputSchema": { "type": "object", "properties": {
+                    "title": { "type": "string" },
+                    "goal": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "steps": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "scope": { "type": "string" },
+                                "mate": { "type": "string" },
+                                "needs_new_mate": { "type": "boolean" },
+                                "reason": { "type": "string" },
+                                "effort": { "type": "string" },
+                                "depends_on": { "type": "array", "items": { "type": "string" } }
+                            },
+                            "required": ["title"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "tasks": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string" },
+                                "mate": { "type": "string" },
+                                "reason": { "type": "string" }
+                            },
+                            "required": ["text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "risks": { "type": "array", "items": { "type": "string" } },
+                    "open_questions": { "type": "array", "items": { "type": "string" } }
+                }, "additionalProperties": false },
                 "annotations": writes,
             },
             {
@@ -809,6 +848,133 @@ pub mod tools {
 }
 
 /// A question's fields, as `ask_user` and `ask_up` take them.
+fn parse_plan_arg(arguments: &Value) -> Result<crate::plan::Plan, String> {
+    let opt_str = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let mut steps = Vec::new();
+    if let Some(raw_steps) = arguments.get("steps").and_then(|v| v.as_array()) {
+        for (i, item) in raw_steps.iter().enumerate() {
+            let title = opt_str(item, "title")
+                .or_else(|| opt_str(item, "text"))
+                .ok_or_else(|| format!("Step {} needs a non-empty title.", i + 1))?;
+            let id = opt_str(item, "id").unwrap_or_else(|| format!("s{}", i + 1));
+            let scope = opt_str(item, "scope").unwrap_or_default();
+            let mate = opt_str(item, "mate").or_else(|| opt_str(item, "coordinator"));
+            let needs_new_mate = item
+                .get("needs_new_mate")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let reason = opt_str(item, "reason");
+            let effort = opt_str(item, "effort");
+            let depends_on = item
+                .get("depends_on")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            steps.push(crate::plan::PlanStep {
+                id,
+                title,
+                scope,
+                mate,
+                needs_new_mate,
+                reason,
+                effort,
+                depends_on,
+                quest: None,
+            });
+        }
+    } else if let Some(raw_tasks) = arguments.get("tasks").and_then(|v| v.as_array()) {
+        for (i, item) in raw_tasks.iter().enumerate() {
+            let title = opt_str(item, "text")
+                .or_else(|| opt_str(item, "title"))
+                .ok_or_else(|| format!("Task {} needs a non-empty text.", i + 1))?;
+            steps.push(crate::plan::PlanStep {
+                id: format!("s{}", i + 1),
+                title,
+                scope: String::new(),
+                mate: opt_str(item, "mate").or_else(|| opt_str(item, "coordinator")),
+                needs_new_mate: false,
+                reason: opt_str(item, "reason"),
+                effort: None,
+                depends_on: Vec::new(),
+                quest: None,
+            });
+        }
+    }
+    if steps.is_empty() {
+        return Err("Provide at least one item in `steps` (or legacy `tasks`).".to_string());
+    }
+    let title = opt_str(arguments, "title").unwrap_or_else(|| {
+        if steps.len() == 1 {
+            steps[0].title.clone()
+        } else {
+            format!("{} (+{} more)", steps[0].title, steps.len() - 1)
+        }
+    });
+    let risks = arguments
+        .get("risks")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let open_questions = arguments
+        .get("open_questions")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .enumerate()
+                .filter_map(|(i, x)| {
+                    if let Some(s) = x.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                        Some(crate::plan::PlanQuestion {
+                            id: format!("q{}", i + 1),
+                            question: s.to_string(),
+                            answer: None,
+                            need_id: None,
+                        })
+                    } else {
+                        opt_str(x, "question").map(|q| crate::plan::PlanQuestion {
+                            id: opt_str(x, "id").unwrap_or_else(|| format!("q{}", i + 1)),
+                            question: q,
+                            answer: opt_str(x, "answer"),
+                            need_id: opt_str(x, "need_id"),
+                        })
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Ok(crate::plan::Plan {
+        id: opt_str(arguments, "id").unwrap_or_default(),
+        title,
+        goal: opt_str(arguments, "goal").unwrap_or_default(),
+        summary: opt_str(arguments, "summary").unwrap_or_default(),
+        steps,
+        risks,
+        open_questions,
+        author: String::new(),
+        project: None,
+        line_id: None,
+        drafting_quest: None,
+        status: crate::plan::PlanStatus::Proposed,
+        created_at: 0,
+        updated_at: 0,
+    })
+}
+
 fn question_draft(arguments: &Value) -> Result<QuestionDraft, String> {
     let question = arguments
         .get("question")
@@ -862,6 +1028,7 @@ pub fn answer(s: &Snapshot, now: UnixSecs, command: &Command) -> ToolOutput {
         | Command::Remember { .. }
         | Command::StartTask { .. }
         | Command::ProposePlan { .. }
+        | Command::SubmitPlan { .. }
         | Command::AskUser { .. }
         | Command::Bot { .. }
         | Command::AskUp { .. }

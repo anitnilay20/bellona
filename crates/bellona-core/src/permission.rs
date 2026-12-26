@@ -72,6 +72,10 @@ const COMMAND_CENTER: &[&str] = &[
     "create_mate",
     "add_environment",
     "get_settings",
+    "post_feed",
+    "read_feed",
+    "submit_plan",
+    "propose_plan",
     // Their older names.
     "coordinator_brief",
     "list_coordinators",

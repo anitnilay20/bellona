@@ -93,10 +93,25 @@ pub trait Runtime: Send + Sync {
     fn propose_plan(
         &self,
         project: Option<&str>,
-        tasks: Vec<crate::model::ProposedTask>,
+        plan: crate::plan::Plan,
     ) -> anyhow::Result<String> {
-        let _ = (project, tasks);
+        let _ = (project, plan);
         anyhow::bail!("This runtime can't propose plans yet.")
+    }
+    /// The `plan` Mate hands a completed structured plan up to the Captain.
+    fn submit_plan(
+        &self,
+        caller: &crate::agent::Caller,
+        project: Option<&str>,
+        plan: crate::plan::Plan,
+    ) -> anyhow::Result<String> {
+        let _ = (caller, project, plan);
+        anyhow::bail!("This runtime can't submit plans yet.")
+    }
+    /// Saves edits to a plan (steps, owner, order, answered questions, status).
+    fn update_plan(&self, plan: crate::plan::Plan) -> anyhow::Result<()> {
+        let _ = plan;
+        anyhow::bail!("This runtime can't update plans yet.")
     }
     /// Puts `question` in the user's Inbox for `caller`; the answer comes back to it.
     fn ask_user(
@@ -268,6 +283,8 @@ pub enum Event {
         need: NeedId,
         at: UnixSecs,
     },
+    /// Adds or replaces a structured plan (matched by id).
+    PlanUpdated(Box<crate::plan::Plan>),
     /// Adds or replaces a coordinator (matched by id).
     CoordinatorUpdated(Box<Coordinator>),
     /// A coordinator was removed from its project. Its quests keep their history.
@@ -521,6 +538,10 @@ impl Snapshot {
                         c.autonomy = crate::levels::effective_autonomy(&policy, rules, c);
                     }
                 }
+            }
+            Event::PlanUpdated(plan) => {
+                upsert(&mut self.plans, *plan, |a, b| a.id == b.id);
+                self.plans.sort_by_key(|p| p.created_at);
             }
             Event::PolicyChanged(policy) => {
                 upsert(&mut self.policies, *policy, |a, b| a.project == b.project)

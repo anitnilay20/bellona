@@ -254,7 +254,16 @@ impl MapState {
 
     fn layout(&self, s: &Snapshot) -> MapLayout {
         let show_inactive = self.show_inactive;
-        MapLayout::new(s, |c| show_inactive || derive::is_active(s, c))
+        MapLayout::new(s, |c| {
+            // The read-only plan Mate only shows on the map while it's actively drafting.
+            if orchestrator_core::coordinators::is_plan_id(&c.id) {
+                return s.plans.iter().any(|p| {
+                    p.status == orchestrator_core::plan::PlanStatus::Drafting
+                        && p.project.as_deref().is_none_or(|pr| pr == c.project)
+                }) || derive::is_active(s, c);
+            }
+            show_inactive || derive::is_active(s, c)
+        })
     }
 }
 

@@ -192,6 +192,36 @@ impl CommandCenter {
 
     /// A Mate speaks when it asks you something, answers in its own chat, or merges.
     fn mate_bubbles(&self, s: &Snapshot, now: UnixSecs, out: &mut Vec<Bubble>) {
+        for p in s
+            .plans
+            .iter()
+            .filter(|p| p.status == orchestrator_core::plan::PlanStatus::Drafting)
+        {
+            let Some(plan_mate) = s.coordinators.iter().find(|c| {
+                orchestrator_core::coordinators::is_plan_id(&c.id)
+                    && p.project.as_deref().is_none_or(|pr| pr == c.project)
+            }) else {
+                continue;
+            };
+            let step = plan_mate
+                .workers
+                .iter()
+                .find(|w| w.status == WorkerStatus::Running)
+                .and_then(|w| w.progress.as_deref())
+                .filter(|a| !a.trim().is_empty())
+                .unwrap_or("Inspecting codebase…");
+            out.push(Bubble {
+                key: format!("drafting:{}", p.id),
+                who: Who::Mate(plan_mate.id.clone()),
+                urgency: Urgency::Progress,
+                look: Look::Card,
+                text: format!("Drafting plan: {} — {step}", p.title),
+                actions: vec![BubbleAction::OpenChat(Who::Mate(plan_mate.id.clone()))],
+                timeout: None,
+                born: 0.0,
+                halo_once: false,
+            });
+        }
         for n in derive::open_needs(s, now) {
             let who = match s.coordinator(&n.coordinator) {
                 Some(c) => Who::Mate(c.id.clone()),

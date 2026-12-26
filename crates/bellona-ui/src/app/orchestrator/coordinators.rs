@@ -136,6 +136,13 @@ impl CoreRuntime {
             .map(|g| g.trim().to_string())
             .filter(|g| !g.is_empty())
             .collect();
+        // A planning Mate is always strictly read-only via Bellona's guards, never relying
+        // on any single agent's built-in "plan mode".
+        if orchestrator_ui::orchestrator_core::coordinators::is_plan_id(&draft.id())
+            && !draft.guards.protected.iter().any(|g| g == "**")
+        {
+            draft.guards.protected.push("**".into());
+        }
         {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             draft.validate(&s).map_err(anyhow::Error::msg)?;

@@ -22,6 +22,68 @@ impl CommandCenter {
             .max_w(px(if narrow { NARROW } else { COLUMN }))
             .gap(px(10.))
             .py_3();
+        if !s.plans.is_empty() {
+            let mut plan_rows = v_flex().gap_1p5();
+            for p in s.plans.iter().rev().take(8) {
+                let status = p.status.label();
+                let line_id = p.line_id.clone();
+                let count = p.steps.len();
+                plan_rows = plan_rows.child(
+                    h_flex()
+                        .id(SharedString::from(format!("live-plan-{}", p.id)))
+                        .px_3()
+                        .py_2()
+                        .gap_2()
+                        .items_center()
+                        .rounded(px(10.))
+                        .bg(theme.popover)
+                        .cursor_pointer()
+                        .hover(|st| st.bg(theme.muted.opacity(0.6)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.show_drawer(
+                                super::super::drawer::Who::Captain,
+                                Some(super::super::drawer::DrawerTab::Chat),
+                                window,
+                                cx,
+                            );
+                            if let Some(lid) = &line_id {
+                                this.plans.draw(lid);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(p.title.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(if count == 0 {
+                                    status.to_string()
+                                } else {
+                                    format!("{count} step{} · {status}", if count == 1 { "" } else { "s" })
+                                }),
+                        ),
+                );
+            }
+            column = column.child(
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child("Plans"),
+                    )
+                    .child(plan_rows),
+            );
+        }
         if base.is_empty() {
             column = column.child(bellona_components::motion::appear(
                 empty(

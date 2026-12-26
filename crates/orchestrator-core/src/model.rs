@@ -52,6 +52,9 @@ pub struct Snapshot {
     /// Live feed shows the latest per task, and the board takes its columns from them.
     #[serde(default)]
     pub feed: Vec<crate::record::FeedPost>,
+    /// Structured plans (drafting, proposed, started, discarded), saved with the snapshot.
+    #[serde(default)]
+    pub plans: Vec<crate::plan::Plan>,
 }
 
 /// Somewhere workers can run: this computer, another one over SSH, or a cloud service.

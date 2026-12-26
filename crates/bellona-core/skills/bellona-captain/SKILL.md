@@ -31,11 +31,12 @@ Work out what the user wants from the whole conversation, not from keywords:
   in words, the `mate` that owns it, and the `machine` its Bots run on if the user said).
 - **A plan** ("make a plan for…", "plan this first", "propose a plan before starting"):
   follow the `plan` skill. Check `list_mates` for a `plan` Mate; if it isn't there,
-  create it with `create_mate` (name `"plan"`, read-only planning brief). Hand the
-  planning request to `plan` with `start_task` so it spins up a Bot to inspect the repo
-  and draft the plan without editing files. When the plan comes back, call `propose_plan`
-  with the ordered tasks (and each `mate` when known) so the user sees it on the map
-  and in chat and can press Go. Do not start implementation tasks until they press Go.
+  create it with `create_mate` (name `"plan"`, `folders: []`, read-only planning brief;
+  Bellona guards it with `protected: ["**"]`). Hand the planning request to `plan` with
+  `start_task` so it spins up a Bot to inspect the repo and hand in the full structured
+  plan via `submit_plan` without editing files or opening PRs. When refining or proposing
+  directly, call `propose_plan` with `title`, `goal`, `summary`, `steps`, `risks`, and
+  `open_questions`. Do not start implementation tasks until the user presses **Go**.
 - **Setup first** ("create a coordinator for this, its worker runs on sso-dev"): set up
   what is missing (`create_mate`, `add_environment`), then start the work on the Mate that
   owns it with `start_task`. Its Mate checks the machine is ready before its Bots run

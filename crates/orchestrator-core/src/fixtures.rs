@@ -286,6 +286,7 @@ pub fn snapshot(scenario: Scenario) -> Snapshot {
         talk: Vec::new(),
         environments: Vec::new(),
         feed: Vec::new(),
+        plans: Vec::new(),
     };
     match scenario {
         Scenario::Normal => {}

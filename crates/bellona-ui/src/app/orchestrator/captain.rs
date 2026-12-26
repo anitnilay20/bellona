@@ -92,6 +92,34 @@ impl CoreRuntime {
             ));
         }
         let quest = self.hand_to_mate(&mate, &task.text, picks, "the Captain")?;
+        if orchestrator_ui::orchestrator_core::coordinators::is_plan_id(&mate) {
+            let now = now();
+            let plan = orchestrator_ui::orchestrator_core::plan::Plan {
+                id: format!("plan-{}", uuid::Uuid::new_v4().simple()),
+                title: task
+                    .text
+                    .lines()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or(task.text.as_str())
+                    .trim()
+                    .chars()
+                    .take(80)
+                    .collect(),
+                goal: task.text.trim().to_string(),
+                summary: String::new(),
+                steps: Vec::new(),
+                risks: Vec::new(),
+                open_questions: Vec::new(),
+                author: "captain".into(),
+                project: Some(project.clone()),
+                line_id: None,
+                drafting_quest: Some(quest.clone()),
+                status: orchestrator_ui::orchestrator_core::plan::PlanStatus::Drafting,
+                created_at: now,
+                updated_at: now,
+            };
+            let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
+        }
         Ok(format!(
             "Handed to {mate} (task {quest}). It plans the work and starts its Bots; their \
              progress comes back through {mate}, and you can check it with quest_status. If \
@@ -100,28 +128,42 @@ impl CoreRuntime {
     }
 
     /// `propose_plan`: attaches proposed tasks to the Captain's active pending reply (or
-    /// starts a new line) so the map shows the plan waiting for Go.
+    /// starts a new line) and saves the structured [`Plan`] so the map and chat show it
+    /// waiting for Go.
     pub(super) fn propose_plan_for(
         &self,
         project: Option<&str>,
-        tasks: Vec<orchestrator_ui::orchestrator_core::model::ProposedTask>,
+        mut plan: orchestrator_ui::orchestrator_core::plan::Plan,
     ) -> anyhow::Result<String> {
-        if tasks.is_empty() {
-            bail!("propose_plan needs at least one task.");
+        if plan.steps.is_empty() {
+            bail!("propose_plan needs at least one step.");
         }
+        let now = now();
+        let tasks = plan.to_proposed_tasks();
         let line = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
-            for t in &tasks {
-                if let Some(mate) = t.coordinator.as_deref()
-                    && s.coordinator(mate).is_none_or(|c| {
-                        project.is_some_and(|p| c.project != p)
-                    })
+            for step in &plan.steps {
+                if step.needs_new_mate {
+                    continue;
+                }
+                if let Some(mate) = step.mate.as_deref()
+                    && s.coordinator(mate)
+                        .is_none_or(|c| project.is_some_and(|p| c.project != p))
                 {
                     bail!(
                         "There's no Mate {mate} in this project. list_mates shows them; \
-                         leave mate out if you want to pick later."
+                         leave mate out (or set needs_new_mate: true) if a new Mate is needed."
                     );
                 }
+            }
+            // Reuse an existing drafting plan for this project when present.
+            if let Some(draft) = s.plans.iter().rev().find(|p| {
+                p.status == orchestrator_ui::orchestrator_core::plan::PlanStatus::Drafting
+                    && (project.is_none() || p.project.as_deref() == project)
+            }) {
+                plan.id = draft.id.clone();
+                plan.drafting_quest = draft.drafting_quest.clone();
+                plan.created_at = draft.created_at;
             }
             if let Some(pending) = s.talk.iter().rev().find(|l| {
                 l.from == TalkFrom::Orchestrator
@@ -130,24 +172,76 @@ impl CoreRuntime {
                     && (project.is_none() || l.project.as_deref() == project)
             }) {
                 let mut updated = pending.clone();
-                updated.tasks = tasks.clone();
+                updated.tasks = tasks;
                 updated
             } else {
-                let mut line = super::talk::orchestrator_line(
-                    project,
-                    format!("Proposed {} part(s).", tasks.len()),
-                    now(),
-                );
-                line.tasks = tasks.clone();
+                let summary_text = if plan.summary.trim().is_empty() {
+                    plan.title.clone()
+                } else {
+                    plan.summary.clone()
+                };
+                let mut line = super::talk::orchestrator_line(project, summary_text, now);
+                line.tasks = tasks;
                 line
             }
         };
-        let n = tasks.len();
+        if plan.id.is_empty() {
+            plan.id = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        }
+        if plan.author.is_empty() {
+            plan.author = "captain".into();
+        }
+        plan.project = project.map(str::to_string);
+        plan.line_id = Some(line.id.clone());
+        plan.status = orchestrator_ui::orchestrator_core::plan::PlanStatus::Proposed;
+        if plan.created_at == 0 {
+            plan.created_at = now;
+        }
+        plan.updated_at = now;
+        let n = plan.steps.len();
         self.say(project, vec![line]);
+        let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
         Ok(format!(
-            "Proposed {n} part(s) on the map and in your reply. Wait for the user to press Go; \
+            "Proposed {n} step(s) on the map and in your reply. Wait for the user to press Go; \
              do not call start_task for them."
         ))
+    }
+
+    /// `submit_plan`: the `plan` Mate hands a complete structured plan up to the Captain.
+    /// Bellona persists it in `Snapshot.plans`, publishes it in the Captain's chat with
+    /// full fidelity (no roll-up truncation), and returns confirmation.
+    pub(super) fn submit_plan_for(
+        &self,
+        caller: &Caller,
+        project: Option<&str>,
+        mut plan: orchestrator_ui::orchestrator_core::plan::Plan,
+    ) -> anyhow::Result<String> {
+        if plan.id.is_empty() {
+            plan.id = format!("plan-{}", uuid::Uuid::new_v4().simple());
+        }
+        if plan.author.is_empty() {
+            plan.author = caller
+                .coordinator
+                .clone()
+                .unwrap_or_else(|| "plan".to_string());
+        }
+        let msg = self.propose_plan_for(project, {
+            plan.updated_at = now();
+            plan.clone()
+        })?;
+        Ok(format!(
+            "Plan handed to the Captain and shown to the user. {msg}"
+        ))
+    }
+
+    /// Persists edits to a [`Plan`] (reordered/edited steps, inline answers, status).
+    pub(super) fn update_plan_for(
+        &self,
+        mut plan: orchestrator_ui::orchestrator_core::plan::Plan,
+    ) -> anyhow::Result<()> {
+        plan.updated_at = now();
+        let _ = self.events.send(vec![Event::PlanUpdated(Box::new(plan))]);
+        Ok(())
     }
 
     /// `ask_user`: a question in the user's Inbox; the answer comes back to the Captain.
@@ -447,5 +541,59 @@ mod tests {
         assert_eq!(need.asker.detail.as_deref(), Some("Captain"));
         // The worker it started may still be writing there.
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plan_flow_validates_read_only_mate_and_accepts_rich_and_legacy_shapes() {
+        use orchestrator_ui::orchestrator_core::agent::{Command, tools};
+        use orchestrator_ui::orchestrator_core::coordinators::plan_draft;
+        use orchestrator_ui::orchestrator_core::plan::PlanStatus;
+
+        let s = Snapshot::default();
+        let draft = plan_draft(&s, "p1");
+        assert!(draft.scope.is_empty());
+        assert!(draft.guards.protected.iter().any(|g| g == "**"));
+        assert!(draft.validate(&s).is_ok());
+
+        let legacy = tools::parse(
+            "propose_plan",
+            &serde_json::json!({
+                "tasks": [
+                    { "text": "Add SSO endpoint", "mate": "api", "reason": "Owns auth" }
+                ]
+            }),
+        )
+        .unwrap();
+        let Command::ProposePlan { plan, .. } = legacy else {
+            panic!("expected ProposePlan");
+        };
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].title, "Add SSO endpoint");
+        assert_eq!(plan.steps[0].mate.as_deref(), Some("api"));
+        assert_eq!(plan.status, PlanStatus::Proposed);
+
+        let rich = tools::parse(
+            "submit_plan",
+            &serde_json::json!({
+                "title": "SSO Rollout",
+                "goal": "Support SAML login",
+                "summary": "Backend first, then login button.",
+                "steps": [
+                    { "id": "api-1", "title": "Add ACS route", "mate": "api", "effort": "S" },
+                    { "id": "web-1", "title": "Add SSO button", "mate": "web", "depends_on": ["api-1"] }
+                ],
+                "risks": ["IdP clock skew"],
+                "open_questions": ["Which IdP first?"]
+            }),
+        )
+        .unwrap();
+        let Command::SubmitPlan { plan, .. } = rich else {
+            panic!("expected SubmitPlan");
+        };
+        assert_eq!(plan.title, "SSO Rollout");
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.dependency_order(), vec![0, 1]);
+        assert_eq!(plan.risks, vec!["IdP clock skew"]);
+        assert_eq!(plan.open_questions.len(), 1);
     }
 }

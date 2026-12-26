@@ -16,6 +16,7 @@ pub mod levels;
 pub mod model;
 pub mod notify;
 pub mod palette;
+pub mod plan;
 pub mod posts;
 pub mod recap;
 pub mod record;

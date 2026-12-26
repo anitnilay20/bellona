@@ -288,6 +288,7 @@ pub const COORDINATOR_TOOLS: &[&str] = &[
     "remove_bot",
     "answer_bot",
     "ask_up",
+    "submit_plan",
     "ask_user",
     "get_settings",
     "post_feed",

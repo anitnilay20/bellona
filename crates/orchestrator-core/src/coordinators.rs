@@ -56,7 +56,10 @@ impl CoordinatorDraft {
         let scope: Vec<&String> = self.scope.iter().filter(|g| !g.trim().is_empty()).collect();
         // Folders, or a topic: work that isn't one folder (SSO, onboarding) is found by
         // its words.
-        if scope.is_empty() && self.guards.keywords.iter().all(|k| k.trim().is_empty()) {
+        if scope.is_empty()
+            && self.guards.keywords.iter().all(|k| k.trim().is_empty())
+            && !is_plan_id(&self.id())
+        {
             return Err(
                 "Say which folders it owns (such as services/payments/**), or what it's about \
                  (words such as sso, saml) for work that isn't one folder."
@@ -111,6 +114,46 @@ impl CoordinatorDraft {
             }
         }
         Ok(())
+    }
+}
+
+/// The read-only coordinator that inspects the repo and drafts structured plans.
+pub const PLAN: &str = "plan";
+
+/// Whether `id` is a planning coordinator (`plan`, or `plan-<project>` when another
+/// project's took the plain name).
+pub fn is_plan_id(id: &str) -> bool {
+    id == PLAN || id.starts_with("plan-")
+}
+
+/// The read-only planning coordinator draft for `project`: no folders, `protected: ["**"]`
+/// so Bellona's guards block every file write and shell write while still allowing reads
+/// and Bellona's reporting/plan tools.
+pub fn plan_draft(s: &Snapshot, project: &str) -> CoordinatorDraft {
+    let taken = s
+        .coordinators
+        .iter()
+        .any(|c| c.id == PLAN && c.project != project);
+    CoordinatorDraft {
+        project: project.to_string(),
+        id: Some(if taken {
+            format!("{PLAN}-{}", slug(project))
+        } else {
+            PLAN.into()
+        }),
+        title: "Plan".into(),
+        scope: Vec::new(),
+        agent: None,
+        brief: "Planning only. Start a Bot to inspect the codebase and write a structured plan \
+                (title, goal, summary, ordered steps with owning Mate, scope, reason, effort, \
+                and depends_on, plus risks and open questions). Never modify repository files \
+                or open PRs. Hand the complete plan back with submit_plan."
+            .into(),
+        guards: Guards {
+            protected: vec!["**".into()],
+            max_workers: Some(1),
+            ..Guards::default()
+        },
     }
 }
 

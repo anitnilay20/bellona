@@ -25,9 +25,25 @@ impl Runtime for CoreRuntime {
     fn propose_plan(
         &self,
         project: Option<&str>,
-        tasks: Vec<orchestrator_ui::orchestrator_core::model::ProposedTask>,
+        plan: orchestrator_ui::orchestrator_core::plan::Plan,
     ) -> anyhow::Result<String> {
-        self.propose_plan_for(project, tasks)
+        self.propose_plan_for(project, plan)
+    }
+
+    fn submit_plan(
+        &self,
+        caller: &orchestrator_ui::orchestrator_core::agent::Caller,
+        project: Option<&str>,
+        plan: orchestrator_ui::orchestrator_core::plan::Plan,
+    ) -> anyhow::Result<String> {
+        self.submit_plan_for(caller, project, plan)
+    }
+
+    fn update_plan(
+        &self,
+        plan: orchestrator_ui::orchestrator_core::plan::Plan,
+    ) -> anyhow::Result<()> {
+        self.update_plan_for(plan)
     }
 
     fn ask_user(

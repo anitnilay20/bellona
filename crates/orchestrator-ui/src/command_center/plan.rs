@@ -176,6 +176,16 @@ impl CommandCenter {
         if started == 0 {
             return;
         }
+        if let Some(mut plan) = store
+            .read()
+            .plans
+            .iter()
+            .find(|p| p.line_id.as_deref() == Some(line))
+            .cloned()
+        {
+            plan.status = orchestrator_core::plan::PlanStatus::Started;
+            let _ = self.run(cx, |rt| rt.update_plan(plan.clone()));
+        }
         self.plans.started.insert(
             line.to_string(),
             Started {
@@ -269,6 +279,17 @@ impl CommandCenter {
         if self.plans.started.contains_key(line) {
             self.plans.confirm_discard = Some(line.to_string());
         } else {
+            if let Some(store) = Self::store(cx)
+                && let Some(mut plan) = store
+                    .read()
+                    .plans
+                    .iter()
+                    .find(|p| p.line_id.as_deref() == Some(line))
+                    .cloned()
+            {
+                plan.status = orchestrator_core::plan::PlanStatus::Discarded;
+                let _ = self.run(cx, |rt| rt.update_plan(plan.clone()));
+            }
             self.plans.discarded.insert(line.to_string());
             if self.plans.drawn() == Some(line) {
                 self.plans.active = None;
@@ -299,6 +320,150 @@ impl CommandCenter {
             .next_back()
     }
 
+    /// Moves step `ix` by `delta` (-1 up, +1 down) before Go.
+    pub(super) fn plan_move_step(
+        &mut self,
+        plan_id: &str,
+        ix: usize,
+        delta: isize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = Self::store(cx) else { return };
+        let Some(mut plan) = store.read().plans.iter().find(|p| p.id == plan_id).cloned() else {
+            return;
+        };
+        if plan.status != orchestrator_core::plan::PlanStatus::Proposed {
+            return;
+        }
+        let target = ix as isize + delta;
+        if target < 0 || target as usize >= plan.steps.len() {
+            return;
+        }
+        plan.steps.swap(ix, target as usize);
+        let _ = self.run(cx, |rt| rt.update_plan(plan.clone()));
+        cx.notify();
+    }
+
+    /// Removes step `ix` before Go.
+    pub(super) fn plan_remove_step(
+        &mut self,
+        plan_id: &str,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = Self::store(cx) else { return };
+        let Some(mut plan) = store.read().plans.iter().find(|p| p.id == plan_id).cloned() else {
+            return;
+        };
+        if plan.status != orchestrator_core::plan::PlanStatus::Proposed || ix >= plan.steps.len() {
+            return;
+        }
+        plan.steps.remove(ix);
+        let _ = self.run(cx, |rt| rt.update_plan(plan.clone()));
+        cx.notify();
+    }
+
+    /// Escalates an unanswered open question on a plan to the user's Inbox.
+    pub(super) fn plan_escalate_question(
+        &mut self,
+        plan_id: &str,
+        q_ix: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = Self::store(cx) else { return };
+        let Some(mut plan) = store.read().plans.iter().find(|p| p.id == plan_id).cloned() else {
+            return;
+        };
+        let Some(q) = plan.open_questions.get(q_ix) else {
+            return;
+        };
+        let project = plan.project.clone();
+        let draft = orchestrator_core::agent::QuestionDraft {
+            question: q.question.clone(),
+            options: vec!["Proceed with recommended approach".into(), "Revise plan".into()],
+            recommended: 0,
+            context: format!("Open question on plan \"{}\".", plan.title),
+            ask: None,
+        };
+        let caller = orchestrator_core::agent::Caller {
+            role: orchestrator_core::agent::Role::Orchestrator,
+            project: project.clone(),
+            coordinator: None,
+            task: None,
+        };
+        if self.run(cx, |rt| {
+            rt.ask_user(&caller, project.as_deref(), draft)
+                .map(|_| ())
+        }) {
+            if let Some(qm) = plan.open_questions.get_mut(q_ix) {
+                qm.need_id = Some(format!("plan:{}:{q_ix}", plan.id));
+            }
+            let _ = self.run(cx, |rt| rt.update_plan(plan.clone()));
+            self.show_toast("Sent question to Inbox".to_string(), cx);
+        }
+    }
+
+    /// "Drafting a plan…" card shown in the Captain chat while the `plan` Mate's Bot is
+    /// exploring the codebase.
+    pub(super) fn drafting_plan_card(
+        &self,
+        s: &Snapshot,
+        plan: &orchestrator_core::plan::Plan,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let words = crate::words::words();
+        let bot_activity = s
+            .coordinators
+            .iter()
+            .find(|c| {
+                orchestrator_core::coordinators::is_plan_id(&c.id)
+                    && plan.project.as_deref().is_none_or(|pr| pr == c.project)
+            })
+            .and_then(|c| {
+                c.workers
+                    .iter()
+                    .find(|w| w.status == orchestrator_core::model::WorkerStatus::Running)
+            })
+            .and_then(|w| w.progress.as_deref())
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or("Reading the codebase without making edits…");
+        v_flex()
+            .mt_1()
+            .p_3()
+            .gap_1p5()
+            .rounded(px(12.))
+            .bg(theme.popover)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(motion::thinking_dots(
+                        SharedString::from(format!("plan-draft-dots-{}", plan.id)),
+                        theme.primary,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Drafting a plan…"),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(plan.title.clone()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("{} (read-only): {bot_activity}", words.bot)),
+            )
+    }
+
     /// The plan card in the drawer's chat: the parts, what holds until Go, then Go, Edit
     /// plan and Discard; once started, each part's progress, Open quest and Undo.
     pub(super) fn plan_card(
@@ -308,78 +473,322 @@ impl CommandCenter {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let started = self.plans.started(&l.id).is_some();
-        let discarded = self.plans.is_discarded(&l.id);
+        let rich = s
+            .plans
+            .iter()
+            .find(|p| p.line_id.as_deref() == Some(l.id.as_str()));
+        let started = self.plans.started(&l.id).is_some()
+            || rich.is_some_and(|p| p.status == orchestrator_core::plan::PlanStatus::Started);
+        let discarded = self.plans.is_discarded(&l.id)
+            || rich.is_some_and(|p| p.status == orchestrator_core::plan::PlanStatus::Discarded);
         let key = format!("plan-{}", l.id);
         let words = crate::words::words();
-        let rows = l.tasks.iter().enumerate().map(|(i, t)| {
-            let who = t
-                .coordinator
-                .clone()
-                .unwrap_or_else(|| format!("the {} picks", words.captain));
-            let progress = started.then(|| {
-                self.part_stage(s, &l.id, t.coordinator.as_deref())
-                    .unwrap_or("starting")
-                    .to_lowercase()
-            });
-            let rule = match (&t.coordinator, &t.reason) {
-                (Some(c), Some(r)) => format!("Routing rule: {c}, because {r}"),
-                (Some(c), None) => format!("Routing rule: {c} was picked when the task arrived"),
-                (None, _) => format!(
-                    "The {} picks {}, or makes one, when it starts",
-                    words.captain,
-                    words.a_mate()
-                ),
-            };
-            let reason_line = t.reason.as_deref().map(str::trim).filter(|r| !r.is_empty());
-            h_flex()
-                .id(SharedString::from(format!("{key}-row-{i}")))
-                .gap_2()
-                .items_start()
-                .min_w_0()
-                .px_2()
-                .py_1p5()
-                .rounded(px(8.))
-                .bg(theme.background.opacity(0.45))
-                .text_sm()
-                .tooltip(tip(rule))
-                .child(div().pt(px(1.)).child(number(i + 1, started, theme)))
-                .child(
-                    v_flex()
-                        .flex_1()
+        let plan_id = rich.map(|p| p.id.clone());
+        let rows: Vec<AnyElement> = if let Some(plan) = rich {
+            let order = plan.dependency_order();
+            order
+                .into_iter()
+                .enumerate()
+                .map(|(display_i, ix)| {
+                    let st = &plan.steps[ix];
+                    let who = if st.needs_new_mate {
+                        format!("needs a new {}", words.mate.to_lowercase())
+                    } else {
+                        st.mate
+                            .clone()
+                            .unwrap_or_else(|| format!("the {} picks", words.captain))
+                    };
+                    let progress = started.then(|| {
+                        st.quest
+                            .as_deref()
+                            .and_then(|qid| s.quest(qid))
+                            .map(|q| q.stage.label())
+                            .or_else(|| self.part_stage(s, &l.id, st.mate.as_deref()))
+                            .unwrap_or("starting")
+                            .to_lowercase()
+                    });
+                    let pid_up = plan.id.clone();
+                    let pid_dn = plan.id.clone();
+                    let pid_rm = plan.id.clone();
+                    let deps = if st.depends_on.is_empty() {
+                        None
+                    } else {
+                        Some(format!("after {}", st.depends_on.join(", ")))
+                    };
+                    h_flex()
+                        .id(SharedString::from(format!("{key}-row-{ix}")))
+                        .gap_2()
+                        .items_start()
                         .min_w_0()
-                        .gap_0p5()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(8.))
+                        .bg(theme.background.opacity(0.45))
+                        .text_sm()
+                        .child(div().pt(px(1.)).child(number(display_i + 1, started, theme)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .gap_1p5()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .line_height(px(18.))
+                                                .child(st.title.clone()),
+                                        )
+                                        .when_some(
+                                            st.effort.as_deref().filter(|e| !e.is_empty()),
+                                            |el, e| {
+                                                el.child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded(px(5.))
+                                                        .bg(theme.muted)
+                                                        .text_size(px(10.))
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(e.to_string()),
+                                                )
+                                            },
+                                        ),
+                                )
+                                .when(!st.scope.trim().is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(st.scope.clone()),
+                                    )
+                                })
+                                .when_some(
+                                    st.reason.as_deref().filter(|r| !r.is_empty()),
+                                    |el, r| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(r.to_string()),
+                                        )
+                                    },
+                                )
+                                .when_some(deps, |el, d| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(theme.muted_foreground)
+                                            .child(d),
+                                    )
+                                }),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_none()
+                                .items_end()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py(px(1.))
+                                        .rounded(px(6.))
+                                        .bg(theme.muted.opacity(0.7))
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(match progress {
+                                            Some(p) => format!("{who} · {p}"),
+                                            None => format!("→ {who}"),
+                                        }),
+                                )
+                                .when(!started && !discarded, |el| {
+                                    el.child(
+                                        h_flex()
+                                            .gap_0p5()
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "{key}-up-{ix}"
+                                                )))
+                                                .xsmall()
+                                                .quiet()
+                                                .ghost()
+                                                .label("↑")
+                                                .tooltip("Move step up")
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.plan_move_step(&pid_up, ix, -1, cx)
+                                                })),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "{key}-dn-{ix}"
+                                                )))
+                                                .xsmall()
+                                                .quiet()
+                                                .ghost()
+                                                .label("↓")
+                                                .tooltip("Move step down")
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.plan_move_step(&pid_dn, ix, 1, cx)
+                                                })),
+                                            )
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "{key}-rm-{ix}"
+                                                )))
+                                                .xsmall()
+                                                .quiet()
+                                                .ghost()
+                                                .label("×")
+                                                .tooltip("Remove step")
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.plan_remove_step(&pid_rm, ix, cx)
+                                                })),
+                                            ),
+                                    )
+                                }),
+                        )
+                        .into_any_element()
+                })
+                .collect()
+        } else {
+            l.tasks
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    let who = t
+                        .coordinator
+                        .clone()
+                        .unwrap_or_else(|| format!("the {} picks", words.captain));
+                    let progress = started.then(|| {
+                        self.part_stage(s, &l.id, t.coordinator.as_deref())
+                            .unwrap_or("starting")
+                            .to_lowercase()
+                    });
+                    let rule = match (&t.coordinator, &t.reason) {
+                        (Some(c), Some(r)) => format!("Routing rule: {c}, because {r}"),
+                        (Some(c), None) => {
+                            format!("Routing rule: {c} was picked when the task arrived")
+                        }
+                        (None, _) => format!(
+                            "The {} picks {}, or makes one, when it starts",
+                            words.captain,
+                            words.a_mate()
+                        ),
+                    };
+                    let reason_line = t.reason.as_deref().map(str::trim).filter(|r| !r.is_empty());
+                    h_flex()
+                        .id(SharedString::from(format!("{key}-row-{i}")))
+                        .gap_2()
+                        .items_start()
+                        .min_w_0()
+                        .px_2()
+                        .py_1p5()
+                        .rounded(px(8.))
+                        .bg(theme.background.opacity(0.45))
+                        .text_sm()
+                        .tooltip(tip(rule))
+                        .child(div().pt(px(1.)).child(number(i + 1, started, theme)))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .line_height(px(18.))
+                                        .child(t.text.clone()),
+                                )
+                                .when_some(reason_line, |el, r| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(r.to_string()),
+                                    )
+                                }),
+                        )
                         .child(
                             div()
-                                .font_weight(FontWeight::MEDIUM)
-                                .line_height(px(18.))
-                                .child(t.text.clone()),
+                                .flex_none()
+                                .pt(px(2.))
+                                .px_1p5()
+                                .py(px(1.))
+                                .rounded(px(6.))
+                                .bg(theme.muted.opacity(0.7))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(match progress {
+                                    Some(p) => format!("{who} · {p}"),
+                                    None => format!("→ {who}"),
+                                }),
                         )
-                        .when_some(reason_line, |el, r| {
-                            el.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(r.to_string()),
-                            )
-                        }),
-                )
+                        .into_any_element()
+                })
+                .collect()
+        };
+        let extra_risks = rich.filter(|p| !p.risks.is_empty()).map(|p| {
+            v_flex()
+                .gap_0p5()
                 .child(
                     div()
-                        .flex_none()
-                        .pt(px(2.))
-                        .px_1p5()
-                        .py(px(1.))
-                        .rounded(px(6.))
-                        .bg(theme.muted.opacity(0.7))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child("Risks"),
+                )
+                .children(p.risks.iter().map(|r| {
+                    div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(match progress {
-                            Some(p) => format!("{who} · {p}"),
-                            None => format!("→ {who}"),
-                        }),
-                )
+                        .child(format!("• {r}"))
+                }))
         });
+        let extra_questions = rich.filter(|p| !p.open_questions.is_empty()).map(|p| {
+            let pid = p.id.clone();
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child("Open questions"),
+                )
+                .children(p.open_questions.iter().enumerate().map(|(qi, q)| {
+                    let pid_q = pid.clone();
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .child(match &q.answer {
+                                    Some(a) => format!("{} → {a}", q.question),
+                                    None => q.question.clone(),
+                                }),
+                        )
+                        .when(q.answer.is_none() && q.need_id.is_none(), |el| {
+                            el.child(
+                                Button::new(SharedString::from(format!("{key}-ask-{qi}")))
+                                    .xsmall()
+                                    .quiet()
+                                    .ghost()
+                                    .label("Ask in Inbox")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.plan_escalate_question(&pid_q, qi, cx)
+                                    })),
+                            )
+                        })
+                }))
+        });
+        let _ = plan_id;
         let line = l.id.clone();
         let (go_line, edit_line, discard_line) = (line.clone(), line.clone(), line.clone());
         let confirm = self.plans.confirm_discard.as_deref() == Some(l.id.as_str());
@@ -527,6 +936,8 @@ impl CommandCenter {
                     ),
             )
             .children(rows)
+            .when_some(extra_risks, |el, r| el.child(r))
+            .when_some(extra_questions, |el, q| el.child(q))
             .when(!started && !discarded, |el| {
                 el.child(
                     div()

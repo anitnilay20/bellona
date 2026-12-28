@@ -1,12 +1,12 @@
 //! The Changes panel: every file Claude changed in this conversation, each compared with
 //! how it was before, with Revert per file.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, IconName, Sizable as _, h_flex, v_flex,
-};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -253,11 +253,12 @@ impl ChatView {
                 )
                 .child(
                     Button::new(("revert-file", i))
-                        .xsmall()
+                        .sm()
                         .map(|b| if confirming { b.danger() } else { b.ghost() })
                         .label(revert_label)
                         .tooltip(tooltip)
                         .disabled(!can_revert)
+                        .cursor_pointer()
                         .on_click(cx.listener({
                             let path = path.clone();
                             move |this, _, _, cx| {
@@ -266,6 +267,7 @@ impl ChatView {
                             }
                         })),
                 )
+                .press()
                 .on_click(cx.listener({
                     let key = key.clone();
                     move |this, _, _, cx| this.toggle(&key, cx)
@@ -326,7 +328,7 @@ impl ChatView {
                     .when(revertible > 1 && local, |el| {
                         el.child(
                             Button::new("revert-all")
-                                .xsmall()
+                                .sm()
                                 .map(|b| {
                                     if confirming_all {
                                         b.danger()
@@ -340,6 +342,7 @@ impl ChatView {
                                     "Revert all"
                                 })
                                 .tooltip("Put every file back as it was before this conversation")
+                                .cursor_pointer()
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.revert_files(None, cx)),
                                 ),

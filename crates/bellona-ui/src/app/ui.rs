@@ -1,8 +1,12 @@
+mod context_sidebar;
+
 use std::rc::Rc;
+use std::time::Duration;
+
+use bellona_components::motion;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{ResizeHandleContext, ResizeHandleState};
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::popover::Popover;
@@ -11,11 +15,13 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Anchor, AnyElement, App as GpuiApp, Axis, BorrowAppContext, Context, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, Styled, Window, deferred, div, px,
+    Anchor, AnyElement, App as GpuiApp, Axis, BorrowAppContext, ClickEvent, Context, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Window, deferred,
+    div, px,
 };
 
 use crate::app::agents;
+use crate::app::settings_sidebar::settings_link;
 use crate::app::{App, ToggleSidebar};
 use crate::assets::BellonaIcon;
 use crate::components::{IconButton, Sidebar, SidebarRow, radius};
@@ -33,10 +39,27 @@ impl Render for App {
         let app_for_browser_full_width = cx.entity().clone();
         let app_for_rail = cx.entity().clone();
         let active = cx.global::<Router>().active_route();
+        self.update_logo(cx);
+        let screen: SharedString = match active {
+            Route::Settings(_) => "settings".into(),
+            other => format!("{other:?}").into(),
+        };
+        // A narrow window shows the Command Center's sidebar as a column of icons; so
+        // does one under 1280 px while a drawer is open beside the map.
+        let width = window.viewport_size().width;
+        let drawer_open = self
+            .command_center
+            .as_ref()
+            .is_some_and(|c| c.read(cx).drawer_open(cx));
+        let cc_narrow = active == Route::Orchestrator
+            && (width < px(super::cc_rail::NARROW) || (drawer_open && width < px(1280.)));
         let border_color = cx.theme().border;
 
         // The chat, IDE, and Command Center fill the island edge to edge.
-        let full_bleed = matches!(active, Route::Chats | Route::Ide | Route::Orchestrator);
+        let full_bleed = matches!(
+            active,
+            Route::Chats | Route::Ide | Route::Orchestrator | Route::Setup
+        );
         let main_pane = self.render_main_pane(active, window, cx);
         let extra_controls: Option<AnyElement> = match active {
             Route::Chats => self
@@ -185,9 +208,24 @@ impl Render for App {
         };
 
         v_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            // Handoff 2.3: body text is 13 px with a 1.45 line height. The rem stays at
+            // the kit's 16 px so control heights (button 32, row 34) keep their size;
+            // labels that set their own size (titles 14, section labels 11–12) keep it.
+            .text_size(px(13.))
+            .line_height(gpui_kit::relative(1.45))
+            // A click anywhere outside a web page gives the keyboard back to the app, in
+            // case a page kept it (fields would show a caret but typing would beep).
+            .capture_any_mouse_down(cx.listener(|this, e: &gpui_kit::MouseDownEvent, _, cx| {
+                if let Some(panel) = &this.browser_panel {
+                    panel
+                        .read(cx)
+                        .release_keyboard_unless_on_page(e.position, cx);
+                }
+            }))
             // ⌘⇧I opens the Command Center's inbox from anywhere in the app.
             .on_action(cx.listener(
                 |this, _: &orchestrator_ui::actions::OpenInbox, window, cx| {
@@ -198,8 +236,19 @@ impl Render for App {
                 this.toggle_sidebar(cx);
             }))
             .child(
+                // No project switcher or slashes up here: the switcher is at the top of
+                // the Command Center's sidebar, and other screens get a back arrow.
                 TopBar::new(active.title())
-                    .project(self.render_project_picker(cx))
+                    .when(
+                        !matches!(active, Route::Orchestrator | Route::Setup),
+                        |bar| {
+                            bar.on_back(|_, _, cx| {
+                                cx.update_global::<Router, _>(|router, _| {
+                                    router.push(Route::Orchestrator);
+                                });
+                            })
+                        },
+                    )
                     .when_some(extra_controls, |bar, controls| bar.extra_controls(controls))
                     .sidebar_collapsed(!self.sidebar_open)
                     .browser_open(self.browser_open)
@@ -240,8 +289,9 @@ impl Render for App {
                     .gap(ISLAND_GAP)
                     .child(
                         NavRail::new()
-                            .app_icon(crate::assets::APP_ICON)
+                            .logo(self.logo.clone().into())
                             .active(active)
+                            .badge(Route::Orchestrator, self.needs_count)
                             .on_select(move |route, _window, cx| {
                                 let again = cx.global::<Router>().active_route() == route;
                                 cx.update_global::<Router, _>(|router, _| {
@@ -254,569 +304,61 @@ impl Render for App {
                                 }
                             }),
                     )
-                    .when(self.sidebar_open, |row| {
-                        row.child(self.render_context_sidebar(active, cx))
+                    // Setup is full-screen: no context sidebar.
+                    .when(self.sidebar_open && active != Route::Setup, |row| {
+                        let sidebar = if cc_narrow && !self.cc_wide {
+                            self.render_cc_rail(cx).into_any_element()
+                        } else {
+                            self.render_context_sidebar(active, cc_narrow, cx)
+                                .into_any_element()
+                        };
+                        // Screen change: the islands fade in and rise, main 60 ms after.
+                        row.child(motion::arrive(
+                            div().h_full().flex_none().flex().child(sidebar),
+                            SharedString::from(format!("island-side-{screen}")),
+                            8.0,
+                            motion::T_ARRIVE,
+                            Duration::ZERO,
+                            motion::e_spring,
+                            cx,
+                        ))
                     })
-                    .child(center_area),
+                    .child(motion::arrive(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .flex()
+                            .child(center_area),
+                        SharedString::from(format!("island-main-{screen}")),
+                        8.0,
+                        motion::T_ARRIVE,
+                        Duration::from_millis(60),
+                        motion::e_spring,
+                        cx,
+                    )),
             )
+            // First paint: the logo plays Launch over the window, then fades.
+            .children(self.splash.clone())
     }
 }
 
 impl App {
-    fn render_context_sidebar(&self, active: Route, cx: &mut Context<Self>) -> impl IntoElement {
-        let app_for_close = cx.entity().clone();
-        // Drawn from the chat and IDE entities, before `settings` borrows `cx`.
-        let conversations = (active == Route::Chats)
-            .then(|| self.render_conversations(cx))
-            .flatten();
-        let ide_sidebar = (active == Route::Ide)
-            .then(|| self.ide.clone())
-            .flatten()
-            .map(|ide| ide.update(cx, |ide, cx| ide.sidebar(cx)));
-        let new_chat = self.chat.clone();
-        let agent_rows = (active == Route::Chats).then(|| self.render_chat_agents(cx));
-        let has_agent = agent_rows.as_ref().is_some_and(|(_, picked)| *picked);
-        let cc_snapshot = (active == Route::Orchestrator)
-            .then(|| super::command_center::snapshot(cx))
-            .flatten();
-        let settings = &cx.global::<SettingsStore>().settings;
-
-        let sidebar_title = match active {
-            Route::Chats => "Chats",
-            Route::Orchestrator => "Command Center",
-            Route::Ide => "Workspace",
-            Route::Settings(_) => "Settings",
-        };
-
-        let mut sb = Sidebar::new(sidebar_title).on_close(move |_, _, cx| {
-            app_for_close.update(cx, |this, cx| {
-                this.sidebar_open = false;
-                cx.notify();
-            });
-        });
-        if let (Route::Chats, Some(chat)) = (active, new_chat) {
-            let usable_agents: Vec<_> = agents::project_agents(settings)
-                .into_iter()
-                .filter(|a| a.chat.is_ok())
-                .collect();
-            if usable_agents.len() > 1 {
-                let app_for_new = cx.entity().clone();
-                sb = sb.header_action(
-                    Popover::new("sb-new-chat-popover")
-                        .p(px(6.0))
-                        .anchor(Anchor::TopRight)
-                        .trigger(IconButton::new(
-                            "sb-new-chat",
-                            IconName::Plus,
-                            "New chat with agent…",
-                        ))
-                        .content(move |_, _window, cx| {
-                            let t = cx.theme();
-                            let pop_state = cx.entity().clone();
-                            v_flex()
-                                .min_w(px(210.0))
-                                .max_h(px(280.0))
-                                .overflow_y_scrollbar()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(t.muted_foreground)
-                                        .child("New chat with…"),
-                                )
-                                .children(usable_agents.iter().enumerate().map(|(ix, agent)| {
-                                    let id = agent.id;
-                                    let name = agent.name.clone();
-                                    let is_default = agent.default;
-                                    let app = app_for_new.clone();
-                                    let st = pop_state.clone();
-                                    ListItem::new(("new-chat-agent", ix))
-                                        .w_full()
-                                        .px(px(8.0))
-                                        .py(px(6.0))
-                                        .rounded(radius::CONTROL)
-                                        .cursor_pointer()
-                                        .on_click(move |_, window, cx| {
-                                            st.update(cx, |s, cx| s.dismiss(window, cx));
-                                            app.update(cx, |this, cx| {
-                                                this.start_new_chat_with_agent(id, window, cx);
-                                            });
-                                        })
-                                        .child(
-                                            h_flex()
-                                                .w_full()
-                                                .justify_between()
-                                                .items_center()
-                                                .gap(px(8.0))
-                                                .child(
-                                                    h_flex()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .child(
-                                                            Icon::new(IconName::Bot)
-                                                                .size(px(13.0))
-                                                                .text_color(t.muted_foreground),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .text_xs()
-                                                                .text_color(t.foreground)
-                                                                .child(name),
-                                                        ),
-                                                )
-                                                .when(is_default, |row| {
-                                                    row.child(
-                                                        div()
-                                                            .text_xs()
-                                                            .text_color(t.muted_foreground)
-                                                            .child("Default"),
-                                                    )
-                                                }),
-                                        )
-                                }))
-                                .into_any_element()
-                        }),
-                );
-            } else {
-                sb = sb.header_action(
-                    IconButton::new("sb-new-chat", IconName::Plus, "New chat (⌘N)").on_click(
-                        move |_, window, cx| {
-                            chat.update(cx, |chat, cx| chat.new_chat(window, cx));
-                        },
-                    ),
-                );
+    /// Puts the waiting count, pause and busy state on the rail logo, and plays
+    /// Launch when a quest is dispatched and All done when one merges.
+    fn update_logo(&mut self, cx: &mut Context<Self>) {
+        let signals = orchestrator_ui::CommandCenter::logo_signals(cx);
+        let state =
+            bellona_components::LogoState::from(self.needs_count, signals.paused, signals.working);
+        self.logo.update(cx, |logo, cx| logo.set_state(state, cx));
+        if let Some(seen) = self.logo_seen.replace(signals) {
+            if signals.dispatched > seen.dispatched {
+                bellona_components::logo::launch(cx);
+            } else if signals.merged > seen.merged {
+                bellona_components::logo::all_done(cx);
             }
         }
-
-        let section_label = |label: &'static str, cx: &Context<Self>| {
-            div()
-                .px(px(6.0))
-                .pt(px(4.0))
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(cx.theme().muted_foreground)
-                .child(label)
-        };
-
-        match active {
-            Route::Chats => {
-                // The project is picked in the top bar.
-                if settings.projects.is_empty() {
-                    sb = sb.child(section_label("Projects", cx)).child(
-                        SidebarRow::new("sb-no-proj", IconName::Folder, "Onboard a project")
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::ProjectOnboarding));
-                                });
-                            }),
-                    );
-                }
-                if !has_agent
-                    && !settings.projects.is_empty()
-                    && let Some((rows, _)) = agent_rows
-                {
-                    sb = sb.child(section_label("Agents", cx)).children(rows);
-                }
-                if let Some(rows) = conversations.filter(|rows| has_agent && !rows.is_empty()) {
-                    sb = sb.child(section_label("Conversations", cx)).children(rows);
-                }
-            }
-            Route::Orchestrator => {
-                if settings.projects.is_empty() {
-                    sb = sb.child(section_label("Projects", cx)).child(
-                        SidebarRow::new("sb-orch-empty", IconName::Plus, "Onboard Project")
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::ProjectOnboarding));
-                                });
-                            }),
-                    );
-                } else if let Some(snapshot) = cc_snapshot {
-                    // Projects and their coordinators; a coordinator opens its view.
-                    let cc = self.command_center.clone();
-                    sb = sb.child(section_label("Projects", cx));
-                    for (pix, project) in snapshot.projects.iter().enumerate() {
-                        sb = sb.child(SidebarRow::new(
-                            ("sb-cc-proj", pix),
-                            IconName::Folder,
-                            project.name.clone(),
-                        ));
-                        let coordinators = snapshot
-                            .coordinators
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, c)| c.project == project.id);
-                        for (cix, c) in coordinators {
-                            let cc = cc.clone();
-                            let id = c.id.clone();
-                            sb = sb.child(
-                                SidebarRow::new(
-                                    ("sb-cc-coord", cix),
-                                    IconName::Bot,
-                                    c.title.clone(),
-                                )
-                                .trailing(c.workers.len().to_string())
-                                .on_click(move |_, _, cx| {
-                                    if let Some(cc) = &cc {
-                                        let id = id.clone();
-                                        cc.update(cx, |cc, cx| cc.open_coordinator(id, cx));
-                                    }
-                                }),
-                            );
-                        }
-                        if !project.linked {
-                            let cc = cc.clone();
-                            let pid = project.id.clone();
-                            sb = sb.child(
-                                SidebarRow::new(
-                                    ("sb-cc-new-coord", pix),
-                                    IconName::Plus,
-                                    "New coordinator",
-                                )
-                                .on_click(move |_, window, cx| {
-                                    if let Some(cc) = &cc {
-                                        cc.update(cx, |cc, cx| {
-                                            cc.new_coordinator(&pid, window, cx)
-                                        });
-                                    }
-                                }),
-                            );
-                        }
-                    }
-                    let open_needs = self.needs_count;
-                    let recap_cc = cc.clone();
-                    sb = sb
-                        .child(section_label("Views", cx))
-                        .child(
-                            SidebarRow::new("sb-cc-needs", IconName::Inbox, "Needs you")
-                                .trailing(open_needs.to_string())
-                                .on_click(move |_, _, cx| {
-                                    if let Some(cc) = &cc {
-                                        cc.update(cx, |cc, cx| cc.open_inbox_at(None, cx));
-                                    }
-                                }),
-                        )
-                        .child({
-                            let cc = recap_cc;
-                            SidebarRow::new("sb-cc-recap", IconName::CalendarDays, "Daily recap")
-                                .on_click(move |_, _, cx| {
-                                    if let Some(cc) = &cc {
-                                        cc.update(cx, |cc, cx| {
-                                            cc.navigate(orchestrator_ui::Screen::Recap, cx)
-                                        });
-                                    }
-                                })
-                        })
-                        .child(
-                            SidebarRow::new("sb-cc-rules", IconName::ListChecks, "Project rules")
-                                .on_click(|_, _, cx| {
-                                    cx.update_global::<Router, _>(|r, _| {
-                                        r.push(Route::Settings(SettingRoutes::Rules))
-                                    });
-                                }),
-                        );
-                }
-            }
-            Route::Ide => {
-                if let Some(files) = ide_sidebar {
-                    sb = sb.fill(true).child(files);
-                } else if settings.active_project.is_none() {
-                    sb = sb.child(
-                        SidebarRow::new("sb-ide-empty", IconName::Folder, "No active project")
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::ProjectOnboarding));
-                                });
-                            }),
-                    );
-                }
-            }
-            Route::Settings(tab) => {
-                sb = sb
-                    .child(section_label("Onboarding", cx))
-                    .child(
-                        SidebarRow::new("sb-set-agents", IconName::Bot, "Agent Onboarding")
-                            .active(tab == SettingRoutes::AgentOnboarding)
-                            .trailing(settings.agents.len().to_string())
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::AgentOnboarding));
-                                });
-                            }),
-                    )
-                    .child(
-                        SidebarRow::new("sb-set-projects", IconName::Folder, "Project Onboarding")
-                            .active(tab == SettingRoutes::ProjectOnboarding)
-                            .trailing(settings.projects.len().to_string())
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::ProjectOnboarding));
-                                });
-                            }),
-                    )
-                    .child(self.settings_integration(
-                        "sb-set-rules",
-                        Icon::new(IconName::ListChecks),
-                        "Project Rules",
-                        SettingRoutes::Rules,
-                        tab,
-                        cx,
-                    ))
-                    .child(
-                        SidebarRow::new("sb-set-envs", IconName::Server, "Environments")
-                            .active(tab == SettingRoutes::Environments)
-                            .trailing(settings.environments.len().to_string())
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Environments));
-                                });
-                            }),
-                    )
-                    .child(
-                        SidebarRow::new("sb-set-skills", IconName::Sparkles, "Skills")
-                            .active(tab == SettingRoutes::Skills)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Skills));
-                                });
-                            }),
-                    )
-                    .child(
-                        SidebarRow::new(
-                            "sb-set-mcp-roles",
-                            IconName::ShieldCheck,
-                            "MCP & Role Bindings",
-                        )
-                        .active(tab == SettingRoutes::McpRegistry)
-                        .on_click(|_, _, cx| {
-                            cx.update_global::<Router, _>(|r, _| {
-                                r.push(Route::Settings(SettingRoutes::McpRegistry));
-                            });
-                        }),
-                    )
-                    .child({
-                        let alert_count = settings
-                            .active_project
-                            .and_then(|id| settings.projects.iter().find(|p| p.id == id))
-                            .and_then(|p| p.project_locations.first())
-                            .map(|root| {
-                                bellona_core::ProjectAutomationsFile::load(root)
-                                    .unread_failure_alerts()
-                            })
-                            .unwrap_or(0);
-                        let mut row =
-                            SidebarRow::new("sb-set-automations", IconName::Zap, "Automations")
-                                .active(tab == SettingRoutes::Automations)
-                                .on_click(|_, _, cx| {
-                                    cx.update_global::<Router, _>(|r, _| {
-                                        r.push(Route::Settings(SettingRoutes::Automations));
-                                    });
-                                });
-                        if alert_count > 0 {
-                            row = row.trailing(format!("!{alert_count}"));
-                        }
-                        row
-                    })
-                    .child(
-                        SidebarRow::new("sb-set-migration", IconName::FileText, "Config Importer")
-                            .active(tab == SettingRoutes::Migration)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Migration));
-                                });
-                            }),
-                    )
-                    .child(section_label("Preferences", cx))
-                    .child(
-                        SidebarRow::new("sb-set-appearance", IconName::Palette, "Appearance")
-                            .active(tab == SettingRoutes::Appearance)
-                            .on_click(|_, _, cx| {
-                                cx.update_global::<Router, _>(|r, _| {
-                                    r.push(Route::Settings(SettingRoutes::Appearance));
-                                });
-                            }),
-                    )
-                    .child(section_label("Integrations", cx))
-                    .child(self.settings_integration(
-                        "sb-set-browser",
-                        Icon::new(IconName::Globe),
-                        "Browser",
-                        SettingRoutes::Browser,
-                        tab,
-                        cx,
-                    ))
-                    .child(self.settings_integration(
-                        "sb-set-terminal",
-                        Icon::new(BellonaIcon::Terminal),
-                        "Terminal",
-                        SettingRoutes::Terminal,
-                        tab,
-                        cx,
-                    ))
-                    .child(self.settings_integration(
-                        "sb-set-chat",
-                        Icon::new(BellonaIcon::Chat),
-                        "Chat",
-                        SettingRoutes::Chat,
-                        tab,
-                        cx,
-                    ))
-                    .child(self.settings_integration(
-                        "sb-set-ide",
-                        Icon::new(IconName::Code),
-                        "IDE",
-                        SettingRoutes::Ide,
-                        tab,
-                        cx,
-                    ));
-            }
-        }
-
-        sb
-    }
-
-    /// This project's saved conversations, for the Chats sidebar.
-    fn render_conversations(&self, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let chat = self.chat.clone()?;
-        let view = chat.read(cx);
-        let current = view.session_id().map(str::to_string);
-        let rows = view
-            .sessions()
-            .iter()
-            .take(40)
-            .enumerate()
-            .map(|(ix, session)| {
-                let (chat, id) = (chat.clone(), session.id.clone());
-                let title = if session.title.is_empty() {
-                    "Untitled".to_string()
-                } else {
-                    session.title.clone()
-                };
-                SidebarRow::new(("sb-chat-session", ix), IconName::MessageSquare, title)
-                    .active(current.as_deref() == Some(session.id.as_str()))
-                    .on_click(move |_, window, cx| {
-                        let id = id.clone();
-                        chat.update(cx, |chat, cx| chat.open_session(id, window, cx));
-                    })
-                    .into_any_element()
-            })
-            .collect();
-        Some(rows)
-    }
-
-    /// The active project's agents, for the Chats sidebar (and whether the chat runs one).
-    /// The chat runs the active row; the ones it can't run say why.
-    fn render_chat_agents(&self, cx: &mut Context<Self>) -> (Vec<AnyElement>, bool) {
-        let settings = &cx.global::<SettingsStore>().settings;
-        let agents = agents::project_agents(settings);
-        let running = self.chat_agent_pick(cx).map(|agent| agent.id);
-        if agents.is_empty() {
-            let row = SidebarRow::new("sb-no-agent", IconName::Bot, "Onboard an agent").on_click(
-                |_, _, cx| {
-                    cx.update_global::<Router, _>(|r, _| {
-                        r.push(Route::Settings(SettingRoutes::AgentOnboarding))
-                    });
-                },
-            );
-            return (vec![row.into_any_element()], false);
-        }
-        let app = cx.entity().clone();
-        let rows = agents
-            .into_iter()
-            .enumerate()
-            .map(|(ix, agent)| {
-                let trailing = match &agent.chat {
-                    Err(why) => Some(*why),
-                    Ok(_) => agent.default.then_some("Default"),
-                };
-                let mut row = SidebarRow::new(("sb-chat-agent", ix), IconName::Bot, agent.name)
-                    .active(running == Some(agent.id));
-                if let Some(text) = trailing {
-                    row = row.trailing(text);
-                }
-                if agent.chat.is_ok() {
-                    let (app, id) = (app.clone(), agent.id);
-                    row = row.on_click(move |_, window, cx| {
-                        app.update(cx, |this, cx| this.pick_chat_agent(id, window, cx));
-                    });
-                }
-                row.into_any_element()
-            })
-            .collect();
-        // Saved conversations are listed for agents that keep them (Claude Code).
-        let saved = self
-            .chat_agent_pick(cx)
-            .and_then(|agent| agent.chat.ok())
-            .is_some_and(|options| options.kind.capabilities().saved_sessions);
-        (rows, running.is_some() && saved)
-    }
-
-    /// In place of the chat when the active project has no agent the chat can run.
-    fn render_no_chat_agent(&self, cx: &mut Context<Self>) -> AnyElement {
-        let settings = &cx.global::<SettingsStore>().settings;
-        let (title, body, action, route) = if settings.projects.is_empty() {
-            (
-                "Onboard a project to chat",
-                "The chat works in a project's folder, with one of the project's agents.",
-                "Onboard a project",
-                SettingRoutes::ProjectOnboarding,
-            )
-        } else if agents::project_agents(settings).is_empty() {
-            (
-                "This project has no agents",
-                "The chat runs one of the project's agents: Claude Code, Codex, CodeRabbit, an \
-                 ACP agent or any other CLI. Onboard one, then add it to the project.",
-                "Onboard an agent",
-                SettingRoutes::AgentOnboarding,
-            )
-        } else {
-            (
-                "No agent here can chat yet",
-                "This project's agents can't chat yet: HTTP API agents, protocol agents not on \
-                 stdio and some cloud providers aren't supported. Onboard a CLI or ACP agent, \
-                 then add it to the project.",
-                "Onboard an agent",
-                SettingRoutes::AgentOnboarding,
-            )
-        };
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap(px(12.0))
-            .p(px(24.0))
-            .child(
-                Icon::new(IconName::Bot)
-                    .size(px(28.0))
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(420.0))
-                    .text_sm()
-                    .text_center()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(body),
-            )
-            .child(
-                Button::new("chat-onboard-agent")
-                    .small()
-                    .primary()
-                    .label(action)
-                    .on_click(move |_, _, cx| {
-                        cx.update_global::<Router, _>(|r, _| r.push(Route::Settings(route)));
-                    }),
-            )
-            .into_any_element()
     }
 
     fn render_main_pane(
@@ -838,6 +380,7 @@ impl App {
             }
             Route::Ide => self.ensure_ide(window, cx).into_any_element(),
             Route::Orchestrator => self.ensure_command_center(window, cx).into_any_element(),
+            Route::Setup => self.ensure_setup(window, cx).into_any_element(),
             Route::Settings(_) => self.settings_view.clone().into_any_element(),
         }
     }

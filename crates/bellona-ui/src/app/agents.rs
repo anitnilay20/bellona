@@ -206,8 +206,8 @@ pub(crate) fn chat_options(agent: &AgentConnection) -> Result<AgentOptions, &'st
     Ok(options)
 }
 
-/// The executable shared by local chat and project discovery.
-pub(crate) fn local_program(agent: &AgentConnection) -> Option<String> {
+/// The executable for a local CLI or a stdio connection.
+pub(super) fn local_program(agent: &AgentConnection) -> Option<String> {
     match &agent.agent_type {
         AgentConnectionType::LocalCli { binary, .. } => Some(binary.trim().to_owned()),
         AgentConnectionType::Protocol {

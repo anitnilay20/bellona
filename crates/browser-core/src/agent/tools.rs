@@ -15,6 +15,11 @@ pub enum Command {
     NewTab {
         url: Option<String>,
         background: bool,
+        /// Why the agent opens it, in its own words, shown to the user on the tab.
+        reason: Option<String>,
+        /// Who asked, as the app that serves the tools knows them ("Chat · Claude"); never
+        /// the agent's to give.
+        by: Option<String>,
     },
     CloseTab {
         tab: TabRef,
@@ -26,6 +31,9 @@ pub enum Command {
     Navigate {
         tab: TabRef,
         url: String,
+        /// As for [`Command::NewTab`].
+        reason: Option<String>,
+        by: Option<String>,
     },
     ReadPage {
         tab: TabRef,
@@ -91,7 +99,34 @@ impl ScrollDirection {
     }
 }
 
+/// The `reason` argument: shown to the user, so a few plain words.
+fn reason() -> Value {
+    json!({ "type": "string", "description": "Why you're opening this page, in a few plain words \
+        the user will see on the tab (\"to check the sign-in page renders\")." })
+}
+
+/// A reason as said, trimmed and kept short; `None` when blank.
+fn said(reason: Option<String>) -> Option<String> {
+    let reason = reason?;
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return None;
+    }
+    let mut kept: String = reason.chars().take(160).collect();
+    if kept.len() < reason.len() {
+        kept.push('…');
+    }
+    Some(kept)
+}
+
 impl Command {
+    /// Records who asked for this command, for the commands that show it.
+    pub fn set_by(&mut self, who: &str) {
+        if let Self::NewTab { by, .. } | Self::Navigate { by, .. } = self {
+            *by = Some(who.to_string());
+        }
+    }
+
     /// The tab this command acts on, if it names one.
     pub fn tab(&self) -> TabRef {
         match self {
@@ -191,6 +226,7 @@ struct NewTabArgs {
     url: Option<String>,
     #[serde(default)]
     background: bool,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -204,6 +240,7 @@ struct SelectTabArgs {
 struct NavigateArgs {
     url: String,
     tab_id: Option<u64>,
+    reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -302,6 +339,8 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
             Command::NewTab {
                 url: a.url.filter(|u| !u.trim().is_empty()),
                 background: a.background,
+                reason: said(a.reason),
+                by: None,
             }
         }
         "close_tab" => Command::CloseTab {
@@ -315,6 +354,8 @@ pub fn parse(name: &str, arguments: &Value) -> Result<Command, String> {
             Command::Navigate {
                 tab: a.tab_id,
                 url: not_blank(a.url, "url")?,
+                reason: said(a.reason),
+                by: None,
             }
         }
         "read_page" => {
@@ -435,6 +476,7 @@ pub fn list() -> Value {
             json!({
                 "url": { "type": "string", "description": "Address or search text. Empty opens the home page." },
                 "background": { "type": "boolean", "description": "Open without switching to it. Default false." },
+                "reason": reason(),
             }), &[], false),
         tool("close_tab", "Close tab", "Closes a tab.", json!({ "tab_id": tab_id() }), &[], false),
         tool("select_tab", "Switch tab", "Makes a tab the active one in its window.",
@@ -445,6 +487,7 @@ pub fn list() -> Value {
             json!({
                 "url": { "type": "string", "description": "Address, search text, or back / forward / reload." },
                 "tab_id": tab_id(),
+                "reason": reason(),
             }), &["url"], false),
         tool("read_page", "Read page",
             "Returns an outline of the page: headings, text, and every interactive element (links, buttons, \

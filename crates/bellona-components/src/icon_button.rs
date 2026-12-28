@@ -33,7 +33,7 @@ impl IconButton {
             tooltip: tooltip.into(),
             size: px(16.0),
             padding: px(5.0),
-            corner: radius::PILL,
+            corner: radius::CONTROL,
             color: None,
             selected: false,
             on_click: None,

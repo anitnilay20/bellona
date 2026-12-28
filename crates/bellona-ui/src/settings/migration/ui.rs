@@ -1,3 +1,4 @@
+use bellona_components::DesignButton as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -30,36 +31,33 @@ impl Render for MigrationSettingsPage {
                         v_flex()
                             .gap(px(4.0))
                             .child(
-                                div()
-                                    .text_lg()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Agent Settings Migration Importer"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("One-click migration of rules, skills, and MCP servers from .claude/, .codex/, .cursor/, and .gemini/ into .bellona/."),
+                                bellona_components::hint_label(
+                                    "hint-agent-settings-migration-importer",
+                                    "Agent Settings Migration Importer",
+                                    "One-click migration of rules, skills, and MCP servers from .claude/, .codex/, .cursor/, and .gemini/ into .bellona/.",
+                                    cx,
+                                )
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD),
                             ),
                     )
                     .child(
                         h_flex()
                             .gap(px(8.0))
                             .child(
-                                Button::new("mig-rescan")
-                                    .small()
-                                    .outline()
+                                Button::new("mig-rescan").sm()
                                     .label("Rescan")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.rescan(cx);
                                     })),
                             )
                             .child(
-                                Button::new("mig-import-btn")
-                                    .small()
+                                Button::new("mig-import-btn").sm().strong()
                                     .primary()
                                     .icon(IconName::Check)
                                     .label(format!("Import Selected ({sel_count})"))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.import_selected(cx);
                                     })),
@@ -100,10 +98,10 @@ impl Render for MigrationSettingsPage {
                                     h_flex()
                                         .gap(px(6.0))
                                         .child(
-                                            Button::new("mig-sel-all")
-                                                .xsmall()
+                                            Button::new("mig-sel-all").sm().quiet()
                                                 .ghost()
                                                 .label("Select All")
+                                                .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.selected_ids = this
                                                         .detected
@@ -114,10 +112,10 @@ impl Render for MigrationSettingsPage {
                                                 })),
                                         )
                                         .child(
-                                            Button::new("mig-clear-all")
-                                                .xsmall()
+                                            Button::new("mig-clear-all").sm().quiet()
                                                 .ghost()
                                                 .label("Clear")
+                                                .cursor_pointer()
                                                 .on_click(cx.listener(|this, _, _, cx| {
                                                     this.selected_ids.clear();
                                                     cx.notify();
@@ -199,6 +197,7 @@ impl Render for MigrationSettingsPage {
                                         .child(
                                             Switch::new(("mig-item-sw", ix))
                                                 .checked(checked)
+                                                .cursor_pointer()
                                                 .on_click(cx.listener(
                                                     move |this, on: &bool, _, cx| {
                                                         if *on {

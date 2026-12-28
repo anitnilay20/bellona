@@ -110,38 +110,14 @@ impl RenderOnce for IconSquircle {
     }
 }
 
-/// Subtle dot-matrix background texture matching the main island surface.
+/// Was a dot-matrix texture behind content. Bellona 2 has no dotted or grid
+/// backgrounds on content areas (the iso grid stays on the map only), so it
+/// now draws nothing; callers keep their layout.
 #[derive(IntoElement)]
 pub struct DotGridCanvas;
 
 impl RenderOnce for DotGridCanvas {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let dot_color = cx.theme().foreground.opacity(0.08);
-        canvas(
-            |_bounds, _window, _cx| {},
-            move |bounds, _, window, _cx| {
-                let step = 18.0_f32;
-                let x0: f32 = bounds.origin.x.into();
-                let y0: f32 = bounds.origin.y.into();
-                let w: f32 = bounds.size.width.into();
-                let h: f32 = bounds.size.height.into();
-
-                let mut y = y0 + 10.0;
-                while y < y0 + h {
-                    let mut x = x0 + 10.0;
-                    while x < x0 + w {
-                        window.paint_quad(fill(
-                            Bounds::new(point(px(x), px(y)), size(px(1.5), px(1.5))),
-                            dot_color,
-                        ));
-                        x += step;
-                    }
-                    y += step;
-                }
-            },
-        )
-        .absolute()
-        .inset_0()
-        .size_full()
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        div().absolute().inset_0().size_full()
     }
 }

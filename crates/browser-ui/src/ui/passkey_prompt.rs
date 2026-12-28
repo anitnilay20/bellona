@@ -3,6 +3,7 @@
 //! Flow: page shim → `PageEvent::Passkey` → checks here → `browser_core` ceremony →
 //! dialog → (Touch ID) → `browser_core` result → back to the page via `engine`.
 
+use bellona_components::DesignButton as _;
 use browser_core::passkeys::{
     CreateCeremony, GetCeremony, WebAuthnError,
     hybrid::{self, HybridCeremony, HybridEvent, QrMatrix},
@@ -513,10 +514,10 @@ fn create_dialog(
                 .w_full()
                 .gap_2()
                 .justify_end()
-                .child(Button::new("passkey-cancel").outline().label("Cancel").on_click(move |_, window, cx| {
+                .child(Button::new("passkey-cancel").md().label("Cancel").on_click(move |_, window, cx| {
                     let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
                 }))
-                .child(Button::new("passkey-save").primary().label("Save passkey").on_click(move |_, window, cx| {
+                .child(Button::new("passkey-save").md().strong().primary().label("Save passkey").on_click(move |_, window, cx| {
                     let _ = confirm.update(cx, |b, cx| b.confirm_passkey(None, window, cx));
                 })),
         )
@@ -541,7 +542,7 @@ fn get_dialog(
                 cx,
             ))
             .footer(h_flex().w_full().justify_end().child(
-                Button::new("passkey-ok").primary().label("OK").on_click(move |_, window, cx| {
+                Button::new("passkey-ok").md().strong().primary().label("OK").on_click(move |_, window, cx| {
                     let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
                 }),
             ));
@@ -559,10 +560,11 @@ fn get_dialog(
                     let id = c.credential_id.clone();
                     let browser = browser.clone();
                     Button::new(("passkey-account", ix))
-                        .outline()
+                        .md()
                         .w_full()
                         .icon(IconName::User)
                         .label(c.account_label())
+                        .cursor_pointer()
                         .on_click(move |_, window, cx| {
                             let _ = browser.update(cx, |b, cx| {
                                 b.confirm_passkey(Some(id.clone()), window, cx)
@@ -573,8 +575,9 @@ fn get_dialog(
         .footer(
             h_flex().w_full().justify_end().child(
                 Button::new("passkey-cancel")
-                    .outline()
+                    .md()
                     .label("Cancel")
+                    .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
                     }),
@@ -657,8 +660,9 @@ fn hybrid_dialog(
         .footer(
             h_flex().w_full().justify_end().child(
                 Button::new("passkey-cancel")
-                    .outline()
+                    .md()
                     .label("Cancel")
+                    .cursor_pointer()
                     .on_click(move |_, window, cx| {
                         let _ = cancel.update(cx, |b, cx| b.cancel_passkey(window, cx));
                     }),

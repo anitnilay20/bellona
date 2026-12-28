@@ -1,5 +1,6 @@
 //! The coordinator roster (§5.4): a 3-column grid of coordinator cards.
 
+use bellona_components::Pressable;
 use gpui_kit::component::{Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -112,14 +113,20 @@ impl CommandCenter {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(identity(&c.id, theme))
-                                    .child(c.id.clone()),
+                                    .child(
+                                        orchestrator_core::coordinators::display_name(c)
+                                            .to_string(),
+                                    ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .truncate()
-                                    .child(format!("{project} › {}", c.scope.join(", "))),
+                                    .child(format!(
+                                        "{project} › {}",
+                                        orchestrator_core::coordinators::area(c)
+                                    )),
                             ),
                     )
                     .when(gates.levels, |el| {
@@ -178,7 +185,10 @@ impl CommandCenter {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("{} workers · {running} running", c.workers.len())),
+                        .child(format!(
+                            "{} · {running} running",
+                            crate::words::words().n_bots(c.workers.len())
+                        )),
                 ),
             )
             .when_some(blocking, |el, (tone, line)| {
@@ -191,8 +201,8 @@ impl CommandCenter {
                         .text_xs()
                         .text_color(color(tone, theme))
                         .when(tone == Token::Warn, |el| {
-                            el.cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                            el.press().hover(|s| s.opacity(0.8)).on_click(cx.listener(
+                                move |this, _, _, cx| {
                                     let need = Self::store(cx).and_then(|store| {
                                         derive::open_needs(&store.read(), store.now())
                                             .into_iter()
@@ -200,7 +210,8 @@ impl CommandCenter {
                                             .map(|n| n.id.clone())
                                     });
                                     this.open_inbox_at(need.as_deref(), cx);
-                                }))
+                                },
+                            ))
                         })
                         .child(div().font_weight(FontWeight::BOLD).child(glyph))
                         .child(div().truncate().child(line)),

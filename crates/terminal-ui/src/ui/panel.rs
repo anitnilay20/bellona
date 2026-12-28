@@ -4,10 +4,12 @@
 //! start in that worktree's folder. A sidebar lists the worktrees when there is more
 //! than one; the tab strip shows the active worktree's tabs.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::path::PathBuf;
 
 use gpui_kit::component::{
-    ActiveTheme as _, IconName, Sizable as _, TitleBar,
+    ActiveTheme as _, IconName, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     popover::Popover,
@@ -552,10 +554,12 @@ impl TerminalPanel {
                     })
                     .child(
                         Button::new(("close-terminal-tab", id))
+                            .icon_sm()
+                            .dim()
                             .ghost()
-                            .xsmall()
                             .icon(IconName::Close)
                             .tooltip("Close tab")
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 if let Some((g, i)) = this.find(id) {
@@ -571,6 +575,7 @@ impl TerminalPanel {
                             }
                         }),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if let Some((g, i)) = this.find(id) {
                             this.activate_tab(g, i, window, cx);
@@ -603,82 +608,88 @@ impl TerminalPanel {
                             this.new_tab(&NewTab, window, cx);
                         })),
                     )
-                    .content(move |_, _window, cx| {
-                        let t = cx.theme();
-                        let state_entity = cx.entity().clone();
-                        v_flex()
-                            .w(px(300.0))
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(t.muted_foreground)
-                                    .child("Open in Worktree"),
-                            )
-                            .child(
-                                v_flex()
-                                    .w_full()
-                                    .max_h(px(280.0))
-                                    .pr(px(10.0))
-                                    .overflow_y_scrollbar()
-                                    .gap(px(2.0))
-                                    .children(items.clone().into_iter().enumerate().map(
-                                        |(ix, wt)| {
-                                            let label = wt.name().to_string();
-                                            let path = wt.path.clone();
-                                            let panel = panel_entity.clone();
-                                            let pop_state = state_entity.clone();
-                                            h_flex()
-                                                .id(("wt-menu-item", ix))
-                                                .w_full()
-                                                .min_w_0()
-                                                .justify_between()
-                                                .items_center()
-                                                .gap(px(12.0))
-                                                .px(px(8.0))
-                                                .py(px(6.0))
-                                                .rounded(bellona_components::radius::PILL)
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(t.accent))
-                                                .on_click(move |_, window, cx| {
-                                                    pop_state
-                                                        .update(cx, |s, cx| s.dismiss(window, cx));
-                                                    panel.update(cx, |this, cx| {
-                                                        this.worktree_menu_open = false;
-                                                        this.open_tab(
-                                                            Some(path.clone()),
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .text_xs()
-                                                        .text_color(t.foreground)
-                                                        .child(label),
-                                                )
-                                                .when_some(wt.branch.clone(), |row, branch| {
-                                                    row.child(
+                    .content(bellona_components::motion::menu_content(
+                        "terminal-worktree-popover-in",
+                        false,
+                        move |_, _window, cx| {
+                            let t = cx.theme();
+                            let state_entity = cx.entity().clone();
+                            v_flex()
+                                .w(px(300.0))
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.muted_foreground)
+                                        .child("Open in Worktree"),
+                                )
+                                .child(
+                                    v_flex()
+                                        .w_full()
+                                        .max_h(px(280.0))
+                                        .pr(px(10.0))
+                                        .overflow_y_scrollbar()
+                                        .gap(px(2.0))
+                                        .children(items.clone().into_iter().enumerate().map(
+                                            |(ix, wt)| {
+                                                let label = wt.name().to_string();
+                                                let path = wt.path.clone();
+                                                let panel = panel_entity.clone();
+                                                let pop_state = state_entity.clone();
+                                                h_flex()
+                                                    .id(("wt-menu-item", ix))
+                                                    .w_full()
+                                                    .min_w_0()
+                                                    .justify_between()
+                                                    .items_center()
+                                                    .gap(px(12.0))
+                                                    .px(px(8.0))
+                                                    .py(px(6.0))
+                                                    .rounded(bellona_components::radius::PILL)
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(t.accent))
+                                                    .press()
+                                                    .on_click(move |_, window, cx| {
+                                                        pop_state.update(cx, |s, cx| {
+                                                            s.dismiss(window, cx)
+                                                        });
+                                                        panel.update(cx, |this, cx| {
+                                                            this.worktree_menu_open = false;
+                                                            this.open_tab(
+                                                                Some(path.clone()),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    })
+                                                    .child(
                                                         div()
-                                                            .flex_1()
-                                                            .min_w_0()
-                                                            .text_right()
+                                                            .flex_shrink_0()
                                                             .text_xs()
-                                                            .text_color(t.muted_foreground)
-                                                            .truncate()
-                                                            .child(branch),
+                                                            .text_color(t.foreground)
+                                                            .child(label),
                                                     )
-                                                })
-                                        },
-                                    )),
-                            )
-                            .into_any_element()
-                    })
+                                                    .when_some(wt.branch.clone(), |row, branch| {
+                                                        row.child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .text_right()
+                                                                .text_xs()
+                                                                .text_color(t.muted_foreground)
+                                                                .truncate()
+                                                                .child(branch),
+                                                        )
+                                                    })
+                                            },
+                                        )),
+                                )
+                                .into_any_element()
+                        },
+                    ))
             })
             .child(div().flex_1())
             .children(self.render_waiting_notice(cx))
@@ -708,11 +719,11 @@ impl TerminalPanel {
         Some(
             div().flex_shrink_1().min_w_0().max_w(px(320.)).child(
                 Button::new("agent-waiting")
-                    .outline()
-                    .xsmall()
+                    .sm()
                     .icon(gpui_kit::assets::IconName::Bot)
                     .label(label)
                     .tooltip("An agent asked to run something in another tab. Click to see it.")
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if g < this.groups.len() && i < this.groups[g].tabs.len() {
                             this.activate_tab(g, i, window, cx);
@@ -741,11 +752,13 @@ impl TerminalPanel {
         Some(
             div().flex_shrink_0().child(
                 Button::new("agent-access")
+                    .sm()
+                    .quiet()
                     .ghost()
-                    .xsmall()
                     .icon(gpui_kit::assets::IconName::Bot)
                     .label(label)
                     .tooltip(tooltip)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let next = match permission {
                             Permission::ReadOnly => Permission::Ask,
@@ -848,6 +861,7 @@ impl TerminalPanel {
                                 .truncate()
                                 .child(branch)
                         }))
+                        .press()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.activate_worktree(g, window, cx)
                         }))

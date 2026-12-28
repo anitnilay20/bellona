@@ -42,13 +42,18 @@ impl PillChip {
 }
 
 impl RenderOnce for PillChip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.theme();
         let bg = if self.elevated { t.secondary } else { t.muted };
         let hover_bg = t.accent;
-        let border = t.border;
         let fg = t.foreground;
         let muted = t.muted_foreground;
+        let (fill, on_hover) = crate::press::eased_hover(&self.id, Some(bg), hover_bg, window, cx);
+        let press = crate::press::press_bg();
+        // About how wide the chip draws, for how far a press moves its edges.
+        let icons = self.icon.is_some() as u8 + self.trailing.is_some() as u8;
+        let guess_w = 20.0 + self.label.chars().count() as f32 * 6.5 + icons as f32 * 18.0;
+        let shape = crate::scale::Shape::padded((guess_w, 26.0), [10.0, 10.0, 5.0, 5.0]);
 
         h_flex()
             .id(self.id)
@@ -57,11 +62,11 @@ impl RenderOnce for PillChip {
             .px(px(10.0))
             .py(px(5.0))
             .rounded(radius::PILL)
-            .bg(bg)
-            .border_1()
-            .border_color(border)
+            .bg(fill)
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .on_hover(on_hover)
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| crate::scale::apply(s.bg(press), &shape, crate::scale::PRESS))
             .when_some(self.icon, |this, icon| {
                 this.child(div().text_color(fg).text_size(px(12.5)).child(icon))
             })

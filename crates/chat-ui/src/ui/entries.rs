@@ -2,6 +2,7 @@
 //! (commands and their output, diffs, file reads, subagents, todo lists), notes and turn
 //! endings.
 
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::clipboard::Clipboard;
@@ -44,6 +45,7 @@ pub(crate) fn kind_icon(kind: ToolKind) -> Lucide {
 pub(crate) fn markdown(id: impl Into<ElementId>, text: &str, streaming: bool) -> TextView {
     TextView::markdown(id, hard_breaks(text))
         .selectable(true)
+        .on_link_click(|url, _, _, cx| bellona_components::links::open(url, cx))
         .stream_fade(streaming)
         .style(prose_style())
         .inline_code_style(inline_code_style())
@@ -207,7 +209,11 @@ impl ChatView {
                     .child(div().mt(px(3.)).size_3p5().flex_none().child(icon))
                     .child(
                         div().flex_1().min_w_0().child(
-                            TextView::markdown(("notice", ix), text.clone()).selectable(true),
+                            TextView::markdown(("notice", ix), text.clone())
+                                .selectable(true)
+                                .on_link_click(|url, _, _, cx| {
+                                    bellona_components::links::open(url, cx)
+                                }),
                         ),
                     )
                     .into_any_element()
@@ -255,7 +261,9 @@ impl ChatView {
                         }))
                     })
                     .when(!text.is_empty(), |el| {
-                        el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_owned, cx)))
+                        el.press().on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle(&key_owned, cx)),
+                        )
                     }),
             )
             .when(open, |el| {
@@ -386,6 +394,7 @@ impl ChatView {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     }
                 })
+                .press()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.open_file(path.clone(), line, cx);
@@ -453,7 +462,8 @@ impl ChatView {
                 )
             })
             .when(has_body, |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_click, cx)))
+                el.press()
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&key_click, cx)))
             });
 
         let body = (open && has_body)
@@ -740,6 +750,7 @@ impl ChatView {
                         } else {
                             format!("Show all {total} lines")
                         })
+                        .press()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx))),
                 )
             })
@@ -867,6 +878,7 @@ impl ChatView {
                         } else {
                             format!("Show all {total} lines")
                         })
+                        .pressable()
                         .on_click(cx.listener(move |this, _, _, cx| this.toggle(&toggle_key, cx))),
                 )
             })

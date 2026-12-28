@@ -1,9 +1,13 @@
 //! The Coordinator view (§6E): who it is and what it may do, then tabs for its active
 //! quests (with a worker table), questions, decision log, links and memory. The right
-//! island holds the host's side chat with it.
+//! island holds the host's side chat with it. Status in its lists is a dot (its words on
+//! hover); explanations are tooltips on the labels they explain.
 
+use crate::words::words;
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use gpui_kit::component::{
-    Selectable as _, Sizable as _, Theme,
+    Selectable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -34,7 +38,7 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let Some(c) = s.coordinator(id) else {
-            return missing("This coordinator is gone.", theme);
+            return missing(format!("This {} is gone.", words().mate), theme);
         };
         let tab = self.coordinator_tab;
         let body = match tab {
@@ -44,7 +48,7 @@ impl CommandCenter {
             CoordinatorTab::Links => self.links_tab(s, c, now, theme, cx),
             CoordinatorTab::Memory => memory_tab(s, c, now, theme),
         };
-        let chat = self.side_chat(&c.id, theme, window, cx);
+        let chat = self.side_chat(s, &c.id, theme, window, cx);
         h_flex()
             .size_full()
             .child(
@@ -70,8 +74,6 @@ impl CommandCenter {
                     .w(px(300.))
                     .h_full()
                     .flex_none()
-                    .border_l_1()
-                    .border_color(theme.border)
                     .bg(theme.sidebar)
                     .child(chat),
             )
@@ -80,8 +82,10 @@ impl CommandCenter {
 
     /// The host's chat with this coordinator, made once and kept; a placeholder without a
     /// factory.
+    /// The chat with the coordinator: the host's, if it gave one, else the built-in one.
     fn side_chat(
         &mut self,
+        s: &Snapshot,
         id: &str,
         theme: &Theme,
         window: &mut Window,
@@ -95,30 +99,7 @@ impl CommandCenter {
                 .clone();
             return view.into_any_element();
         }
-        v_flex()
-            .size_full()
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("Chat with {id}")),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .p_3()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        "The app shows its chat with this coordinator here: ask about its \
-                         quests, its scope or what it remembers.",
-                    ),
-            )
-            .into_any_element()
+        self.coordinator_chat(id, s, theme, cx).into_any_element()
     }
 
     fn coordinator_tabs(
@@ -126,7 +107,7 @@ impl CommandCenter {
         s: &Snapshot,
         c: &Coordinator,
         now: UnixSecs,
-        theme: &Theme,
+        _theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
         let count = |tab: CoordinatorTab| -> Option<usize> {
@@ -146,18 +127,18 @@ impl CommandCenter {
             .px_4()
             .py_1()
             .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
             .children(CoordinatorTab::ALL.into_iter().map(|tab| {
                 let label = match count(tab) {
                     Some(n) if n > 0 => format!("{} · {n}", tab.label()),
                     _ => tab.label().to_string(),
                 };
                 Button::new(SharedString::from(format!("coordinator-tab-{tab:?}")))
-                    .small()
+                    .sm()
+                    .quiet()
                     .ghost()
                     .selected(tab == self.coordinator_tab)
                     .label(label)
+                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.coordinator_tab = tab;
                         cx.notify();
@@ -179,7 +160,10 @@ impl CommandCenter {
             .gap_4()
             .when(quests.is_empty(), |el| {
                 el.child(empty(
-                    "No active quest. It's idle until the orchestrator routes one here.",
+                    &format!(
+                        "No active quest. It's idle until the {} routes one here.",
+                        words().captain
+                    ),
                     theme,
                 ))
             })
@@ -192,6 +176,20 @@ impl CommandCenter {
                     .iter()
                     .filter(|w| w.quest.as_deref() == Some(q.id.as_str()))
                     .collect();
+                // Opening a quest shows what's going on: the chat of the worker on it now
+                // (a live one, the latest to act), else Quest detail.
+                let live = workers
+                    .iter()
+                    .filter(|w| !derive::effective_status(s, c, w).is_finished())
+                    .max_by_key(|w| w.last_activity_at.unwrap_or(0))
+                    .or_else(|| {
+                        workers
+                            .iter()
+                            .max_by_key(|w| w.last_activity_at.unwrap_or(0))
+                    })
+                    .map(|w| w.slug.clone());
+                let coordinator = c.id.clone();
+                let detail_id = q.id.clone();
                 v_flex()
                     .gap_1()
                     .child(
@@ -200,14 +198,54 @@ impl CommandCenter {
                             .items_center()
                             .child(
                                 Button::new(SharedString::from(format!("coord-quest-{}", q.id)))
-                                    .small()
+                                    .sm()
+                                    .quiet()
                                     .ghost()
                                     .label(q.title.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_quest(id.clone(), cx)
+                                    .tooltip(if live.is_some() {
+                                        format!(
+                                            "Open the {}'s chat: what it's doing now",
+                                            words().bot
+                                        )
+                                    } else {
+                                        "Open the quest".to_string()
+                                    })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| match &live {
+                                        Some(worker) => this.open_worker(
+                                            coordinator.clone(),
+                                            worker.clone(),
+                                            cx,
+                                        ),
+                                        None => this.open_quest(id.clone(), cx),
                                     })),
                             )
-                            .child(pill(stage, tone, theme)),
+                            .child(
+                                h_flex()
+                                    .gap_1p5()
+                                    .items_center()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .when(tone != Token::MutedForeground, |el| {
+                                        el.child(dot(color(tone, theme)))
+                                    })
+                                    .child(stage),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "coord-quest-detail-{}",
+                                    q.id
+                                )))
+                                .sm()
+                                .quiet()
+                                .ghost()
+                                .label("Quest details")
+                                .cursor_pointer()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.open_quest(detail_id.clone(), cx),
+                                )),
+                            ),
                     )
                     .child(self.worker_table(s, c, &workers, now, theme, cx))
             }))
@@ -238,8 +276,7 @@ impl CommandCenter {
         v_flex()
             .p_2()
             .rounded(px(12.))
-            .border_1()
-            .border_color(theme.border)
+            .bg(theme.sidebar)
             .child(
                 h_flex()
                     .pb_1()
@@ -258,7 +295,9 @@ impl CommandCenter {
                         ]
                         .into_iter()
                         .enumerate()
-                        .map(|(ix, h)| cell(ix).child(h)),
+                        .map(|(ix, h)| {
+                            cell(ix).child(if ix == 0 { words().bot } else { h.to_string() })
+                        }),
                     ),
             )
             .children(workers.iter().map(|w| {
@@ -267,6 +306,7 @@ impl CommandCenter {
                 // Only a live worker compacts.
                 let ctx_warn = w.ctx_pct >= 80 && !status.is_finished();
                 let (coordinator, worker) = (c.id.clone(), w.slug.clone());
+                let (row_coordinator, row_worker) = (c.id.clone(), w.slug.clone());
                 let row = h_flex()
                     .items_center()
                     .text_sm()
@@ -279,11 +319,20 @@ impl CommandCenter {
                                 .child(w.slug.clone()),
                         ),
                     )
-                    .child(cell(1).child(pill(
-                        status.label(),
-                        style.ring.unwrap_or(Token::MutedForeground),
-                        theme,
-                    )));
+                    .child(
+                        cell(1).child(
+                            h_flex()
+                                .gap_1p5()
+                                .items_center()
+                                .text_xs()
+                                .child(status_dot(
+                                    SharedString::from(format!("coord-status-{}", w.slug)),
+                                    dot_color(style.ring.unwrap_or(Token::MutedForeground), theme),
+                                    status.label(),
+                                ))
+                                .child(div().truncate().child(status.label())),
+                        ),
+                    );
                 let row = row
                     .child(
                         cell(2).child(
@@ -355,10 +404,12 @@ impl CommandCenter {
                     .child(
                         cell(7).child(
                             Button::new(SharedString::from(format!("coord-worker-{}", w.slug)))
-                                .xsmall()
+                                .sm()
+                                .quiet()
                                 .ghost()
                                 .label("Chat")
-                                .tooltip("Open this worker's chat")
+                                .tooltip(format!("Open this {}'s chat", words().bot))
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_worker(coordinator.clone(), worker.clone(), cx)
                                 })),
@@ -381,10 +432,16 @@ impl CommandCenter {
                         })
                 });
                 v_flex()
+                    .id(SharedString::from(format!("coord-worker-row-{}", w.slug)))
                     .py_1p5()
                     .gap_1()
-                    .border_t_1()
-                    .border_color(theme.border)
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|st| st.bg(theme.secondary))
+                    .press()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_worker(row_coordinator.clone(), row_worker.clone(), cx)
+                    }))
                     .child(row)
                     .children(report)
             }))
@@ -409,18 +466,25 @@ impl CommandCenter {
             .gap_4()
             .child(
                 section(
-                    "Pending from its workers",
-                    "Answered by the coordinator; they reach you only when a rule says so.",
+                    &format!("Pending from its {}", words().bots()),
+                    &format!(
+                        "Answered by the {}; they reach you only when a rule says so.",
+                        words().mate
+                    ),
                     theme,
                 )
                 .when(waiting.is_empty(), |el| {
-                    el.child(empty("No worker is waiting.", theme))
+                    el.child(empty(&format!("No {} is waiting.", words().bot), theme))
                 })
                 .children(waiting.into_iter().map(|w| {
                     let status = derive::effective_status(s, c, w);
                     row(theme)
+                        .child(status_dot(
+                            SharedString::from(format!("coord-waiting-{}", w.slug)),
+                            color(Token::Warn, theme),
+                            status.label(),
+                        ))
                         .child(mono_chip(w.slug.clone(), theme))
-                        .child(pill(status.label(), Token::Warn, theme))
                         .child(
                             div()
                                 .flex_1()
@@ -433,7 +497,11 @@ impl CommandCenter {
             .child(
                 section(
                     "Passed up to you",
-                    "Escalated by this coordinator through the orchestrator.",
+                    &format!(
+                        "Escalated by this {} through the {}.",
+                        words().mate,
+                        words().captain
+                    ),
                     theme,
                 )
                 .when(passed.is_empty(), |el| {
@@ -443,7 +511,11 @@ impl CommandCenter {
                     let is_open = open.contains(&n.id);
                     let id = n.id.clone();
                     row(theme)
-                        .child(pill(n.kind.label(), derive::kind_tone(n.kind), theme))
+                        .child(status_dot(
+                            SharedString::from(format!("coord-passed-{}", n.id)),
+                            color(derive::kind_tone(n.kind), theme),
+                            n.kind.label(),
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -458,9 +530,9 @@ impl CommandCenter {
                                         "coord-answer-{}",
                                         n.id
                                     )))
-                                    .xsmall()
-                                    .outline()
+                                    .sm()
                                     .label("Answer in inbox")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_inbox_at(Some(&id), cx);
                                         window.focus(&this.needs_focus, cx);
@@ -497,13 +569,19 @@ impl CommandCenter {
             .child(
                 section(
                     "Contracts",
-                    "Interfaces agreed with other coordinators.",
+                    &format!("Interfaces agreed with other {}.", words().mates()),
                     theme,
                 )
                 .when(contracts.is_empty(), |el| el.child(empty("None.", theme)))
                 .children(contracts.into_iter().map(|(q, e)| {
                     row(theme)
-                        .child(pill("contract", Token::Info, theme))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("contract"),
+                        )
                         .child(div().flex_1().min_w_0().truncate().child(e.text.clone()))
                         .child(
                             div()
@@ -517,7 +595,11 @@ impl CommandCenter {
             .child(
                 section(
                     "File leases",
-                    "Paths only this coordinator's workers write.",
+                    &format!(
+                        "Paths only this {}'s {} write.",
+                        words().mate,
+                        words().bots()
+                    ),
                     theme,
                 )
                 .child(
@@ -530,7 +612,7 @@ impl CommandCenter {
             .child(
                 section(
                     "Shared quests",
-                    "Work split with other coordinators.",
+                    &format!("Work split with other {}.", words().mates()),
                     theme,
                 )
                 .when(shared.is_empty(), |el| el.child(empty("None.", theme)))
@@ -539,9 +621,11 @@ impl CommandCenter {
                     row(theme)
                         .child(
                             Button::new(SharedString::from(format!("coord-shared-{}", q.id)))
-                                .xsmall()
+                                .sm()
+                                .quiet()
                                 .ghost()
                                 .label(q.title.clone())
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_quest(id.clone(), cx)
                                 })),
@@ -561,7 +645,11 @@ impl CommandCenter {
                     .children(conflicts.into_iter().map(|n| {
                         let id = n.id.clone();
                         row(theme)
-                            .child(pill("conflict", Token::Bad, theme))
+                            .child(status_dot(
+                                SharedString::from(format!("coord-conflict-dot-{}", n.id)),
+                                color(Token::Bad, theme),
+                                "Conflict",
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -571,9 +659,9 @@ impl CommandCenter {
                             )
                             .child(
                                 Button::new(SharedString::from(format!("coord-conflict-{}", n.id)))
-                                    .xsmall()
-                                    .outline()
+                                    .sm()
                                     .label("Answer in inbox")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.open_inbox_at(Some(&id), cx);
                                         window.focus(&this.needs_focus, cx);
@@ -604,8 +692,6 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
         .px_4()
         .py_3()
         .gap_2()
-        .border_b_1()
-        .border_color(theme.border)
         .child(
             h_flex()
                 .gap_3()
@@ -631,11 +717,9 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
                                         div()
                                             .id("coordinator-level")
                                             .tooltip(tip(text::XP_DEFINITION))
-                                            .child(pill(
-                                                text::level_text(c),
-                                                Token::SidebarForeground,
-                                                theme,
-                                            )),
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(text::level_text(c)),
                                     )
                                 }),
                         )
@@ -644,8 +728,18 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
                                 .gap_1()
                                 .flex_wrap()
                                 .items_center()
-                                .children(c.scope.iter().map(|g| mono_chip(g.clone(), theme)))
-                                .child(label("never writes code, no worktree of its own")),
+                                .child(
+                                    div()
+                                        .id("coordinator-scope")
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .tooltip(tip(
+                                            "The paths its workers write. The coordinator itself \
+                                             never writes code and has no worktree of its own.",
+                                        ))
+                                        .child("Scope"),
+                                )
+                                .children(c.scope.iter().map(|g| mono_chip(g.clone(), theme))),
                         ),
                 ),
         )
@@ -666,15 +760,17 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
                                 .rounded_full()
                                 .bg(agent_color(&c.agent, theme)),
                         )
+                        // The usage window: on hover.
                         .child(match account {
-                            Some(a) => format!(
-                                "{} · {} · {}% of {} h window",
-                                text::agent_name(&c.agent),
-                                a.label,
-                                a.window_pct,
-                                a.window_hours
-                            ),
-                            None => text::agent_name(&c.agent).to_string(),
+                            Some(a) => div()
+                                .id("coordinator-account")
+                                .tooltip(tip(format!(
+                                    "{}% of its {} h usage window used",
+                                    a.window_pct, a.window_hours
+                                )))
+                                .child(format!("{} · {}", text::agent_name(&c.agent), a.label))
+                                .into_any_element(),
+                            None => text::agent_name(&c.agent).to_string().into_any_element(),
                         }),
                 )
                 .child(
@@ -701,11 +797,21 @@ fn coordinator_header(s: &Snapshot, c: &Coordinator, gates: Gates, theme: &Theme
                             .child(format!("{}%", c.xp_pct)),
                     )
                 })
-                .child(label(&format!(
-                    "{wt} {} · {}",
-                    if wt == 1 { "worktree" } else { "worktrees" },
-                    text::bytes(wt_bytes)
-                ))),
+                // Its workers' worktrees: the size on hover.
+                .child(
+                    div()
+                        .id("coordinator-worktrees")
+                        .text_color(theme.muted_foreground)
+                        .tooltip(tip(format!(
+                            "Its {}' worktrees take {} on disk",
+                            words().bots(),
+                            text::bytes(wt_bytes)
+                        )))
+                        .child(format!(
+                            "{wt} {}",
+                            if wt == 1 { "worktree" } else { "worktrees" }
+                        )),
+                ),
         )
 }
 
@@ -744,11 +850,16 @@ fn decision_log_tab(s: &Snapshot, c: &Coordinator, theme: &Theme) -> Div {
                                 ),
                         )
                         .when(e.by.kind == ActorKind::Rule, |el| {
-                            el.child(pill(
-                                format!("rule {}", e.by.id.clone().unwrap_or_default()),
-                                Token::MutedForeground,
-                                theme,
-                            ))
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "by rule {}",
+                                        e.by.id.clone().unwrap_or_default()
+                                    )),
+                            )
                         })
                 })),
         )
@@ -773,19 +884,23 @@ fn decision_log_tab(s: &Snapshot, c: &Coordinator, theme: &Theme) -> Div {
                                 .truncate()
                                 .child(orchestrator_core::text::question_title(&n.question)),
                         )
-                        .child(pill(
+                        .map(|el| {
                             if n.state == NeedState::Open {
-                                "waiting on you".to_string()
+                                el.child(status_dot(
+                                    SharedString::from(format!("coord-log-{}", n.id)),
+                                    color(Token::Warn, theme),
+                                    "Waiting on you",
+                                ))
                             } else {
-                                screens::receipt(n)
-                            },
-                            if n.state == NeedState::Open {
-                                Token::Warn
-                            } else {
-                                Token::MutedForeground
-                            },
-                            theme,
-                        ))
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(screens::receipt(n)),
+                                )
+                            }
+                        })
                 })),
         )
 }
@@ -798,7 +913,10 @@ fn memory_tab(s: &Snapshot, c: &Coordinator, now: UnixSecs, theme: &Theme) -> Di
         .child(
             section(
                 "Brief",
-                "Sent to the orchestrator with every quest it routes here.",
+                &format!(
+                    "Sent to the {} with every quest it routes here.",
+                    words().captain
+                ),
                 theme,
             )
             .when(memory.brief.is_empty(), |el| {
@@ -857,21 +975,17 @@ fn memory_tab(s: &Snapshot, c: &Coordinator, now: UnixSecs, theme: &Theme) -> Di
         )
 }
 
-fn section(title: &str, detail: &str, theme: &Theme) -> Div {
+/// A section title; what it means is a tooltip on it.
+fn section(title: &str, detail: &str, _theme: &Theme) -> Div {
     v_flex().gap_1p5().child(
-        v_flex()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_string()),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(detail.to_string()),
-            ),
+        h_flex().child(
+            div()
+                .id(SharedString::from(format!("coord-section-{title}")))
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .tooltip(tip(detail.to_string()))
+                .child(title.to_string()),
+        ),
     )
 }
 
@@ -882,9 +996,27 @@ fn row(theme: &Theme) -> Div {
         .px_3()
         .py_2()
         .rounded(px(10.))
-        .border_1()
-        .border_color(theme.border)
+        .bg(theme.sidebar)
         .text_sm()
+}
+
+/// A 7 px status dot.
+fn dot(c: Hsla) -> Div {
+    div().flex_none().size(px(7.)).rounded_full().bg(c)
+}
+
+/// A status dot whose words show on hover.
+fn status_dot(id: SharedString, c: Hsla, words: impl Into<SharedString>) -> Stateful<Div> {
+    dot(c).id(id).tooltip(tip(words))
+}
+
+/// A list dot's colour: the status tone; working and quiet ones are grey.
+fn dot_color(tone: Token, theme: &Theme) -> Hsla {
+    match tone {
+        Token::MutedForeground | Token::Border => theme.muted_foreground.opacity(0.6),
+        Token::SidebarForeground | Token::Foreground | Token::Info => theme.sidebar_foreground,
+        other => color(other, theme),
+    }
 }
 
 fn empty(text: &str, theme: &Theme) -> Div {

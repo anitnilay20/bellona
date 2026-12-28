@@ -153,7 +153,7 @@ fn stop_new_dispatches_keeps_workers_running() {
     assert_eq!(h.working, 17);
     assert_eq!(
         h.paused_text().as_deref(),
-        Some("New dispatches paused by you · 17 workers still running · nothing new starts")
+        Some("New dispatches paused by you · 17 Bots still running · nothing new starts")
     );
     let lines = map_lines(&s, NOW);
     assert_eq!(count(&lines, |k| *k == LineKind::Dispatch), 0);
@@ -283,7 +283,7 @@ fn simulate_walks_the_normal_scenario() {
 #[test]
 fn fixture_runtime_turns_calls_into_events() {
     use crate::fixtures::FixtureRuntime;
-    use crate::runtime::{DispatchRequest, PauseScope, Runtime};
+    use crate::runtime::{PauseScope, Runtime};
     use std::sync::{Arc, RwLock};
 
     let shared = Arc::new(RwLock::new(snapshot(Scenario::Normal)));
@@ -305,27 +305,6 @@ fn fixture_runtime_turns_calls_into_events() {
     assert_eq!(health(&shared.read().unwrap(), NOW).working, 0);
     rt.resume(PauseScope::Workspace(PauseMode::All)).unwrap();
     assert_eq!(health(&shared.read().unwrap(), NOW).working, 17);
-
-    rt.dispatch(DispatchRequest {
-        text: "Add dark mode to settings".into(),
-        attachments: vec![],
-        source_kind: SourceKind::Text,
-    })
-    .unwrap();
-    let s = shared.read().unwrap();
-    let q = s.quest("q-new-1").unwrap();
-    assert_eq!(
-        (q.title.as_str(), q.stage),
-        ("Add dark mode to settings", Stage::Intake)
-    );
-    assert!(
-        rt.dispatch(DispatchRequest {
-            text: "  ".into(),
-            attachments: vec![],
-            source_kind: SourceKind::Text,
-        })
-        .is_err()
-    );
 }
 
 #[test]

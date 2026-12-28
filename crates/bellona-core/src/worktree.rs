@@ -67,16 +67,202 @@ impl WorktreeManager {
             bail!("git worktree add failed: {stderr}");
         }
 
-        // APFS Copy-on-Write clone for build/dependency caches (zero Cargo lock contention)
-        for cache_dir in ["target", "node_modules", ".venv"] {
-            let src = self.repo_root.join(cache_dir);
-            if src.is_dir() {
-                let dst = wt_dir.join(cache_dir);
-                let _ = clone_dir_cow(&src, &dst);
+        // Spawn APFS Copy-on-Write cache clone in the background into a staging sibling and
+        // atomically rename into place if the agent hasn't created the cache dir yet. This
+        // keeps worktree creation at ~50 ms instead of blocking 10-25 s on huge target/ dirs.
+        spawn_cache_clone_bg(self.repo_root.clone(), wt_dir.clone());
+
+        Ok(wt_dir)
+    }
+
+    /// Claims a pre-warmed spare worktree from `.bellona/worktrees/_warm/` in ~30 ms if
+    /// one is ready (`git worktree move` + branch rename + `git reset --hard base_ref`),
+    /// falling back to [`Self::create_worktree`] on a cold miss.
+    pub fn claim_or_create_worktree(
+        &self,
+        domain: &str,
+        task_id: Uuid,
+        base_ref: &str,
+    ) -> Result<PathBuf> {
+        let warm_root = self
+            .repo_root
+            .join(".bellona")
+            .join("worktrees")
+            .join("_warm");
+        let warm_entry = std::fs::read_dir(&warm_root)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| !n.starts_with('.'))
+            });
+
+        // The spare was made from HEAD as it was then: reset it to `base_ref` as the main
+        // repository sees it now (in the spare, "HEAD" would mean its own old commit).
+        let base = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["rev-parse", "--verify"])
+            .arg(format!("{base_ref}^{{commit}}"))
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .filter(|c| !c.is_empty());
+        if let Some(warm_dir) = warm_entry
+            && let Some(base) = base
+            && let Some(warm_id) = warm_dir.file_name().and_then(|n| n.to_str())
+        {
+            let wt_dir = self
+                .repo_root
+                .join(".bellona")
+                .join("worktrees")
+                .join(domain)
+                .join(task_id.to_string());
+            if let Some(parent) = wt_dir.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let old_branch = format!("bellona/_warm/{warm_id}");
+            let new_branch = format!("bellona/{domain}/{task_id}");
+            let moved = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["worktree", "move"])
+                .arg(&warm_dir)
+                .arg(&wt_dir)
+                .output();
+            if moved.is_ok_and(|o| o.status.success()) {
+                let renamed = Command::new("git")
+                    .current_dir(&self.repo_root)
+                    .args(["branch", "-M", &old_branch, &new_branch])
+                    .output()
+                    .is_ok_and(|o| o.status.success());
+                let reset = renamed
+                    && Command::new("git")
+                        .current_dir(&wt_dir)
+                        .args(["reset", "--hard", &base])
+                        .output()
+                        .is_ok_and(|o| o.status.success());
+                if reset {
+                    return Ok(wt_dir);
+                }
+                // Roll back broken warm worktree and create a clean one below.
+                let _ = Command::new("git")
+                    .current_dir(&self.repo_root)
+                    .args(["worktree", "remove", "--force"])
+                    .arg(&wt_dir)
+                    .output();
+                for b in [&new_branch, &old_branch] {
+                    let _ = Command::new("git")
+                        .current_dir(&self.repo_root)
+                        .args(["branch", "-D", b])
+                        .output();
+                }
             }
         }
 
-        Ok(wt_dir)
+        self.create_worktree(domain, task_id, base_ref)
+    }
+
+    /// Pre-warms one spare worktree under `.bellona/worktrees/_warm/` (with CoW caches
+    /// already cloned) if none exists yet. Safe to call in the background.
+    pub fn prewarm_worktree(&self, base_ref: &str) -> Result<Option<PathBuf>> {
+        let warm_root = self
+            .repo_root
+            .join(".bellona")
+            .join("worktrees")
+            .join("_warm");
+        std::fs::create_dir_all(&warm_root)?;
+        // One prewarm at a time; a lock left by a quit app is taken over after a while.
+        let lock = warm_root.join(".prewarm.lock");
+        if std::fs::create_dir(&lock).is_err() {
+            if !older_than(&lock, STALE_WARMING) {
+                return Ok(None);
+            }
+            let _ = std::fs::remove_dir(&lock);
+            if std::fs::create_dir(&lock).is_err() {
+                return Ok(None);
+            }
+        }
+        let made = self.prewarm_locked(&warm_root, base_ref);
+        let _ = std::fs::remove_dir(&lock);
+        made
+    }
+
+    fn prewarm_locked(&self, warm_root: &Path, base_ref: &str) -> Result<Option<PathBuf>> {
+        for e in std::fs::read_dir(warm_root)?.flatten() {
+            let p = e.path();
+            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if !p.is_dir() || name == ".prewarm.lock" {
+                continue;
+            }
+            if !name.starts_with('.') {
+                // A spare is ready already.
+                return Ok(None);
+            }
+            // A half-made spare from an app that quit mid-prewarm (we hold the lock, so
+            // nothing is making it now): take it apart.
+            let _ = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["worktree", "remove", "--force"])
+                .arg(&p)
+                .output();
+            let _ = std::fs::remove_dir_all(&p);
+            if let Some(id) = name
+                .strip_prefix('.')
+                .and_then(|n| n.strip_suffix(".warming"))
+            {
+                let _ = Command::new("git")
+                    .current_dir(&self.repo_root)
+                    .args(["branch", "-D", &format!("bellona/_warm/{id}")])
+                    .output();
+            }
+        }
+        let _ = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["worktree", "prune"])
+            .output();
+        let warm_id = Uuid::new_v4();
+        let staging = warm_root.join(format!(".{warm_id}.warming"));
+        let ready = warm_root.join(warm_id.to_string());
+        let branch = format!("bellona/_warm/{warm_id}");
+
+        let out = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["worktree", "add", "-b", &branch])
+            .arg(&staging)
+            .arg(base_ref)
+            .output()
+            .context("Failed to execute git worktree add for prewarm")?;
+        if !out.status.success() {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Ok(None);
+        }
+        clone_caches_sync(&self.repo_root, &staging);
+        let moved = Command::new("git")
+            .current_dir(&self.repo_root)
+            .args(["worktree", "move"])
+            .arg(&staging)
+            .arg(&ready)
+            .output();
+        if !moved.is_ok_and(|o| o.status.success()) {
+            let _ = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["worktree", "remove", "--force"])
+                .arg(&staging)
+                .output();
+            let _ = Command::new("git")
+                .current_dir(&self.repo_root)
+                .args(["branch", "-D", &branch])
+                .output();
+            return Ok(None);
+        }
+        Ok(Some(ready))
     }
 
     /// Prunes and removes a Worker's isolated worktree and its temporary branch.
@@ -506,6 +692,56 @@ impl WorktreeManager {
     }
 }
 
+/// How long a prewarm may take before its lock and leftovers count as abandoned.
+const STALE_WARMING: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+fn older_than(path: &Path, age: std::time::Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|e| e > age)
+}
+
+fn clone_caches_sync(repo_root: &Path, wt_dir: &Path) {
+    for cache_dir in ["target", "node_modules", ".venv"] {
+        let src = repo_root.join(cache_dir);
+        let dst = wt_dir.join(cache_dir);
+        if src.is_dir() && !dst.exists() {
+            // Staged next to the worktree, not in it: git, search and the Bot's tools
+            // never see a half-made copy.
+            let Some(name) = wt_dir.file_name().and_then(|n| n.to_str()) else {
+                return;
+            };
+            let tmp = wt_dir.with_file_name(format!(".{name}.{cache_dir}.bellona-cow"));
+            let _ = std::fs::remove_dir_all(&tmp);
+            if clone_dir_cow(&src, &tmp).is_ok() {
+                if dst.exists() || std::fs::rename(&tmp, &dst).is_err() {
+                    let _ = std::fs::remove_dir_all(&tmp);
+                }
+            } else {
+                let _ = std::fs::remove_dir_all(&tmp);
+            }
+        }
+    }
+}
+
+fn spawn_cache_clone_bg(repo_root: PathBuf, wt_dir: PathBuf) {
+    let any_cache = ["target", "node_modules", ".venv"]
+        .iter()
+        .any(|c| repo_root.join(c).is_dir());
+    if !any_cache {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("bellona-cow-cache".into())
+        .spawn(move || {
+            if wt_dir.is_dir() {
+                clone_caches_sync(&repo_root, &wt_dir);
+            }
+        });
+}
+
 /// Instant Copy-on-Write directory clone (`cp -c` APFS clonefile on macOS,
 /// `cp --reflink=auto` on Linux) so parallel Workers never hit Cargo/npm file locks.
 fn clone_dir_cow(src: &Path, dst: &Path) -> Result<()> {
@@ -610,6 +846,63 @@ mod tests {
 
         mgr.remove_worktree("core", id_a).unwrap();
         mgr.remove_worktree("ui", id_b).unwrap();
+
+        // Pre-warmed worktree is claimed in place without another `git worktree add`.
+        let warmed = mgr.prewarm_worktree("main").unwrap();
+        assert!(warmed.is_some());
+        assert!(
+            mgr.prewarm_worktree("main").unwrap().is_none(),
+            "idempotent"
+        );
+        let id_c = Uuid::new_v4();
+        let wt_c = mgr.claim_or_create_worktree("fast", id_c, "main").unwrap();
+        assert!(wt_c.join("shared.rs").is_file());
+        mgr.remove_worktree("fast", id_c).unwrap();
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_claimed_spare_starts_from_the_current_head_and_leftovers_dont_block_prewarm() {
+        let tmp = std::env::temp_dir().join(format!("bellona-warm-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        git(&tmp, &["init", "-b", "main"]);
+        git(&tmp, &["config", "user.email", "test@bellona.dev"]);
+        git(&tmp, &["config", "user.name", "Bellona Test"]);
+        std::fs::write(tmp.join("a.txt"), "one\n").unwrap();
+        git(&tmp, &["add", "."]);
+        git(&tmp, &["commit", "-m", "one"]);
+        let mgr = WorktreeManager::new(&tmp);
+
+        // A half-made spare left by an app that quit mid-prewarm, with a stale lock.
+        let warm_root = tmp.join(".bellona").join("worktrees").join("_warm");
+        std::fs::create_dir_all(warm_root.join(".dead.warming")).unwrap();
+        assert!(
+            mgr.prewarm_worktree("HEAD").unwrap().is_some(),
+            "leftover doesn't block"
+        );
+        assert!(
+            !warm_root.join(".dead.warming").exists(),
+            "leftover cleared"
+        );
+        assert!(!warm_root.join(".prewarm.lock").exists(), "lock released");
+
+        // The spare was made at "one"; main moves on before a Bot claims it.
+        std::fs::write(tmp.join("a.txt"), "two\n").unwrap();
+        git(&tmp, &["commit", "-am", "two"]);
+        let id = Uuid::new_v4();
+        let wt = mgr.claim_or_create_worktree("core", id, "HEAD").unwrap();
+        assert_eq!(std::fs::read_to_string(wt.join("a.txt")).unwrap(), "two\n");
+        let branch = Command::new("git")
+            .current_dir(&wt)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&branch.stdout).trim(),
+            format!("bellona/core/{id}")
+        );
+        mgr.remove_worktree("core", id).unwrap();
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

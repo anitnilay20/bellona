@@ -35,12 +35,42 @@ pub const BUILTIN_THEMES: &[ThemePreset] = &[
     ThemePreset {
         name: "Bellona Dark",
         mode_label: "Dark",
-        bg_hex: 0x0b0b0e,
-        surface_hex: 0x16171b,
-        fg_hex: 0xf4f4f5,
-        primary_hex: 0xf4f4f5,
-        accent_hex: 0x60a5fa,
+        bg_hex: 0x141416,
+        surface_hex: 0x222226,
+        fg_hex: 0xededf0,
+        primary_hex: 0x9b6dff,
+        accent_hex: 0x56e0c8,
         json: include_str!("../../themes/bellona-dark.json"),
+    },
+    ThemePreset {
+        name: "Bellona Graphite",
+        mode_label: "Dark",
+        bg_hex: 0x121413,
+        surface_hex: 0x212422,
+        fg_hex: 0xecece8,
+        primary_hex: 0x9b6dff,
+        accent_hex: 0x56e0c8,
+        json: include_str!("../../themes/bellona-graphite.json"),
+    },
+    ThemePreset {
+        name: "Bellona Slate",
+        mode_label: "Dark",
+        bg_hex: 0x0f1217,
+        surface_hex: 0x1c222b,
+        fg_hex: 0xe8ecf2,
+        primary_hex: 0x9b6dff,
+        accent_hex: 0x56e0c8,
+        json: include_str!("../../themes/bellona-slate.json"),
+    },
+    ThemePreset {
+        name: "Bellona Light",
+        mode_label: "Light",
+        bg_hex: 0xf5f5f3,
+        surface_hex: 0xffffff,
+        fg_hex: 0x1d1d1b,
+        primary_hex: 0x7c4de8,
+        accent_hex: 0x0e8f78,
+        json: include_str!("../../themes/bellona-light.json"),
     },
     ThemePreset {
         name: "Catppuccin Mocha",
@@ -123,9 +153,13 @@ pub fn apply_theme_by_name(name: &str, cx: &mut App) -> bool {
 
 /// Applies any `gpui-kit` `ThemeConfig` JSON theme onto the active global `Theme`.
 pub fn apply_theme(cfg: &Rc<ThemeConfig>, cx: &mut App) {
+    let (ui_font, code_font) = crate::fonts::chosen(cx);
     Theme::change(cfg.mode, None, cx);
     Theme::update(cx, |current| {
         current.apply_config(cfg);
+        current.font_family = ui_font;
+        current.mono_font_family = code_font;
         current.scrollbar_mode = ScrollbarMode::Hover;
     });
+    bellona_components::press::set_theme(Theme::global(cx));
 }

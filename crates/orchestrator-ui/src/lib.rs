@@ -33,11 +33,13 @@ pub mod components;
 #[cfg(feature = "fixtures")]
 pub mod gallery;
 mod iso;
+pub mod pieces;
 pub mod rules;
 pub mod settings;
 pub mod settings_page;
 pub mod sound;
 pub mod store;
+pub mod words;
 pub mod worker_header;
 
 use std::path::PathBuf;
@@ -45,7 +47,10 @@ use std::path::PathBuf;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 
-pub use command_center::{ChatFactory, CommandCenter, CommandCenterEvent, Screen};
+pub use command_center::{
+    AgentChoice, ChatFactory, CommandCenter, CommandCenterEvent, HomeLink, LogoSignals,
+    ModelChoice, Screen, SidebarCoordinator, SidebarSummary, coordinator_mark, set_agent_choices,
+};
 pub use rules::{RULE_SECTIONS, RulesView};
 pub use settings::{OrchestratorSettings, update_settings};
 pub use settings_page::{SETTINGS_PAGES, SettingsPage};
@@ -218,6 +223,8 @@ fn subscribe_settings(view: &Entity<CommandCenter>, window: &mut Window, cx: &mu
             | CommandCenterEvent::OpenProjectOnboarding
             | CommandCenterEvent::LinkOrchestrator
             | CommandCenterEvent::RequestLink { .. }
+            | CommandCenterEvent::SplitCoordinator { .. }
+            | CommandCenterEvent::ScanProject { .. }
             | CommandCenterEvent::Notify { .. } => {}
         })
         .detach();

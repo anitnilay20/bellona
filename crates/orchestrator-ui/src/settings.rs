@@ -70,10 +70,11 @@ choice!(
 choice!(
     /// Where waiting items ("Needs you") appear.
     NeedsPlacement {
-        #[default]
         Rail = ("rail", "Right rail"),
         Strip = ("strip", "Strip above the board"),
-        Floating = ("floating", "Floating inbox"),
+        /// A decision card over the canvas, only while something waits.
+        #[default]
+        Floating = ("floating", "Floating card"),
     }
 );
 
@@ -130,6 +131,12 @@ pub struct OrchestratorSettings {
     pub last_recap_day: i64,
     /// Coordinator XP, levels seen and level-up prompts (Full gamification).
     pub levels: orchestrator_core::levels::Progress,
+    /// The map's legend card is open (else it sits behind the ⓘ button).
+    pub legend_open: bool,
+    /// Coordinators with nothing to do show on the map and in the sidebar.
+    pub show_inactive: bool,
+    /// The layout these settings were last moved to (see [`LAYOUT`]).
+    pub layout: u32,
     /// Where these are saved (nowhere when `None`).
     #[serde(skip)]
     path: Option<PathBuf>,
@@ -150,12 +157,19 @@ impl Default for OrchestratorSettings {
             system_notifications: true,
             last_recap_day: 0,
             levels: Default::default(),
+            legend_open: false,
+            show_inactive: false,
+            // 0, so a file saved before the calm layout moves to it once.
+            layout: 0,
             path: None,
         }
     }
 }
 
 impl Global for OrchestratorSettings {}
+
+/// The current layout: 1 is the calm Command Center (decision card, dock, no rail).
+pub const LAYOUT: u32 = 1;
 
 impl OrchestratorSettings {
     /// The current settings (the defaults before [`crate::init`]).
@@ -174,6 +188,15 @@ impl OrchestratorSettings {
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
         settings.path = Some(path);
+        if settings.layout < LAYOUT {
+            // The calm Command Center: decisions float over the canvas, the dock talks
+            // to the orchestrator, idle coordinators wait behind "n idle hidden".
+            settings.needs_placement = NeedsPlacement::Floating;
+            settings.input = InputPlacement::Dock;
+            settings.show_inactive = false;
+            settings.layout = LAYOUT;
+            settings.save();
+        }
         settings
     }
 
@@ -227,6 +250,32 @@ mod tests {
         assert!(text.contains("\"feed\"") && !text.contains("path"));
         let loaded = OrchestratorSettings::load(&dir);
         assert_eq!(loaded, settings);
+        assert_eq!(loaded.needs_placement, NeedsPlacement::Floating);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn moves_an_old_file_to_the_calm_layout() {
+        let dir = std::env::temp_dir().join(format!("orch-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{ "needs_placement": "rail", "input": "side", "sound": true }"#,
+        )
+        .unwrap();
+        let loaded = OrchestratorSettings::load(&dir);
+        assert_eq!(loaded.needs_placement, NeedsPlacement::Floating);
+        assert_eq!(loaded.input, InputPlacement::Dock);
+        assert!(loaded.sound && !loaded.show_inactive && loaded.layout == LAYOUT);
+        // Chosen again after the move, a placement stays.
+        let mut again = loaded.clone();
+        again.needs_placement = NeedsPlacement::Rail;
+        again.save();
+        assert_eq!(
+            OrchestratorSettings::load(&dir).needs_placement,
+            NeedsPlacement::Rail
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

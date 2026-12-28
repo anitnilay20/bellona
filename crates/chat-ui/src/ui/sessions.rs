@@ -1,6 +1,9 @@
 //! Managing past conversations from the sidebar: searching them (titles and messages),
 //! renaming, forking (a copy to take another way) and moving them to the Trash.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::TestSupportExt as _;
@@ -262,7 +265,7 @@ impl ChatView {
                 .filter(|(r, _)| r == &session.id)
                 .map(|(_, input)| input.clone());
             let title: AnyElement = match renaming {
-                Some(input) => Input::new(&input).small().into_any_element(),
+                Some(input) => Input::new(&input).field_sm().small().into_any_element(),
                 None => div()
                     .text_sm()
                     .truncate()
@@ -276,114 +279,119 @@ impl ChatView {
                     .anchor(Anchor::TopRight)
                     .trigger(
                         Button::new(("session-actions", i))
+                            .icon_sm()
+                            .dim()
                             .ghost()
-                            .xsmall()
                             .icon(Lucide::Ellipsis)
                             .cursor_pointer()
                             .tooltip("Rename, fork or delete"),
                     )
-                    .content(move |_, _window, cx| {
-                        let t = cx.theme();
-                        let pop_state = cx.entity().clone();
-                        let (w1, i1, s1) = (w.clone(), id.clone(), pop_state.clone());
-                        let (w2, i2, s2) = (w.clone(), id.clone(), pop_state.clone());
-                        let (w3, i3, s3) = (w.clone(), id.clone(), pop_state.clone());
-                        v_flex()
-                            .min_w(px(180.0))
-                            .gap(px(2.0))
-                            .child(
-                                ListItem::new("sess-rename")
-                                    .w_full()
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(bellona_components::radius::CONTROL)
-                                    .cursor_pointer()
-                                    .on_click(move |_, window, cx| {
-                                        s1.update(cx, |s, cx| s.dismiss(window, cx));
-                                        let _ = w1.update(cx, |this, cx| {
-                                            this.start_rename(i1.clone(), window, cx)
-                                        });
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                Icon::new(Lucide::Pencil)
-                                                    .size(px(13.0))
-                                                    .text_color(t.muted_foreground),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(t.foreground)
-                                                    .child("Rename"),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                ListItem::new("sess-fork")
-                                    .w_full()
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(bellona_components::radius::CONTROL)
-                                    .cursor_pointer()
-                                    .on_click(move |_, window, cx| {
-                                        s2.update(cx, |s, cx| s.dismiss(window, cx));
-                                        let _ = w2.update(cx, |this, cx| {
-                                            this.fork_session(i2.clone(), window, cx)
-                                        });
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                Icon::new(Lucide::GitFork)
-                                                    .size(px(13.0))
-                                                    .text_color(t.muted_foreground),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(t.foreground)
-                                                    .child("Fork"),
-                                            ),
-                                    ),
-                            )
-                            .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
-                            .child(
-                                ListItem::new("sess-trash")
-                                    .w_full()
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(bellona_components::radius::CONTROL)
-                                    .cursor_pointer()
-                                    .on_click(move |_, window, cx| {
-                                        s3.update(cx, |s, cx| s.dismiss(window, cx));
-                                        let _ = w3.update(cx, |this, cx| {
-                                            this.trash_session(i3.clone(), window, cx)
-                                        });
-                                    })
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                Icon::new(Lucide::Trash)
-                                                    .size(px(13.0))
-                                                    .text_color(t.muted_foreground),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(t.foreground)
-                                                    .child("Move to Trash"),
-                                            ),
-                                    ),
-                            )
-                            .into_any_element()
-                    })
+                    .content(bellona_components::motion::menu_content(
+                        "session-actions-popover-in",
+                        false,
+                        move |_, _window, cx| {
+                            let t = cx.theme();
+                            let pop_state = cx.entity().clone();
+                            let (w1, i1, s1) = (w.clone(), id.clone(), pop_state.clone());
+                            let (w2, i2, s2) = (w.clone(), id.clone(), pop_state.clone());
+                            let (w3, i3, s3) = (w.clone(), id.clone(), pop_state.clone());
+                            v_flex()
+                                .min_w(px(180.0))
+                                .gap(px(2.0))
+                                .child(
+                                    ListItem::new("sess-rename")
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(bellona_components::radius::CONTROL)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            s1.update(cx, |s, cx| s.dismiss(window, cx));
+                                            let _ = w1.update(cx, |this, cx| {
+                                                this.start_rename(i1.clone(), window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Icon::new(Lucide::Pencil)
+                                                        .size(px(13.0))
+                                                        .text_color(t.muted_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(t.foreground)
+                                                        .child("Rename"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    ListItem::new("sess-fork")
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(bellona_components::radius::CONTROL)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            s2.update(cx, |s, cx| s.dismiss(window, cx));
+                                            let _ = w2.update(cx, |this, cx| {
+                                                this.fork_session(i2.clone(), window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Icon::new(Lucide::GitFork)
+                                                        .size(px(13.0))
+                                                        .text_color(t.muted_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(t.foreground)
+                                                        .child("Fork"),
+                                                ),
+                                        ),
+                                )
+                                .child(div().my(px(4.0)).h(px(1.0)).w_full().bg(t.border))
+                                .child(
+                                    ListItem::new("sess-trash")
+                                        .w_full()
+                                        .px(px(10.0))
+                                        .py(px(8.0))
+                                        .rounded(bellona_components::radius::CONTROL)
+                                        .cursor_pointer()
+                                        .on_click(move |_, window, cx| {
+                                            s3.update(cx, |s, cx| s.dismiss(window, cx));
+                                            let _ = w3.update(cx, |this, cx| {
+                                                this.trash_session(i3.clone(), window, cx)
+                                            });
+                                        })
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    Icon::new(Lucide::Trash)
+                                                        .size(px(13.0))
+                                                        .text_color(t.muted_foreground),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(13.))
+                                                        .text_color(t.foreground)
+                                                        .child("Move to Trash"),
+                                                ),
+                                        ),
+                                )
+                                .into_any_element()
+                        },
+                    ))
             };
             list = list.child(
                 h_flex()
@@ -419,6 +427,7 @@ impl ChatView {
                             .group_hover(group, |s| s.opacity(1.))
                             .child(menu),
                     )
+                    .press()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_session(id.clone(), window, cx)
                     })),
@@ -455,12 +464,16 @@ impl ChatView {
             )
             .child(
                 div().px_2().pb_2().child(
-                    Input::new(&search).small().cleanable(true).prefix(
-                        div()
-                            .size_3p5()
-                            .text_color(theme.muted_foreground)
-                            .child(Lucide::Search),
-                    ),
+                    Input::new(&search)
+                        .field_sm()
+                        .small()
+                        .cleanable(true)
+                        .prefix(
+                            div()
+                                .size_3p5()
+                                .text_color(theme.muted_foreground)
+                                .child(Lucide::Search),
+                        ),
                 ),
             )
             .child(list)

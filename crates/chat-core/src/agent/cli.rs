@@ -214,6 +214,7 @@ impl TurnProtocol for Plain {
     fn command(&mut self, text: &str) -> Result<(Command, Option<String>)> {
         let mut command = child::command(&self.options, "")?;
         command.args(with_prompt(&self.options.extra_args, text));
+        let command = child::placed(command, &self.options)?;
         self.turn += 1;
         self.blocks = Blocks::new(format!("cli-{}", self.turn));
         self.started = Instant::now();
@@ -313,6 +314,45 @@ mod tests {
         assert_eq!(with_prompt(&args, "hi"), ["exec", "hi"]);
         let args = vec!["-p".to_string(), "say: {prompt}".to_string()];
         assert_eq!(with_prompt(&args, "hi"), ["-p", "say: hi"]);
+    }
+
+    /// Over SSH the program runs on that computer, in the folder there, without this
+    /// computer's environment variables.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_runs_over_ssh_in_the_folder_there() {
+        let mut options = AgentOptions::new("~/work/shop");
+        options.kind = AgentKind::Cli;
+        options.program = Some("/opt/tools/bin/echo".into());
+        options.env = vec![("SECRET".into(), "x".into())];
+        options.extra_args = vec!["you said:".into()];
+        options.environment = crate::Environment::Ssh {
+            host: "me@box".into(),
+        };
+        if crate::env::find_program("ssh").is_none() {
+            return;
+        }
+        let mut plain = Plain {
+            options,
+            turn: 0,
+            blocks: Blocks::new("t"),
+            started: Instant::now(),
+        };
+        let (command, _) = plain.command("hi there").unwrap();
+        assert!(command.get_program().to_string_lossy().ends_with("ssh"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(args.contains(&"me@box".to_string()));
+        let remote = args.last().unwrap();
+        assert!(remote.contains("cd \"$HOME\"/work/shop &&"), "{remote}");
+        assert!(remote.contains("exec echo"), "{remote}");
+        assert!(remote.contains("hi there"), "{remote}");
+        assert!(!command.get_envs().any(|(k, _)| k == "SECRET"));
+
+        plain.options.sandbox_profile = Some("(version 1)".into());
+        assert!(plain.command("hi").is_err());
     }
 
     /// `echo` as an agent: the message comes back as the reply.

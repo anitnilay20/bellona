@@ -24,6 +24,9 @@ pub struct TopBar {
     pub on_browser_full_width: Option<TopBarClickCallback>,
     pub on_setup: Option<TopBarClickCallback>,
     pub on_quit: Option<TopBarClickCallback>,
+    /// A back arrow to the Command Center before the title (every screen but the
+    /// Command Center itself and onboarding).
+    pub on_back: Option<TopBarClickCallback>,
 }
 
 impl TopBar {
@@ -42,8 +45,18 @@ impl TopBar {
             on_toggle_terminal: None,
             on_setup: None,
             on_quit: None,
+            on_back: None,
             on_browser_full_width: None,
         }
+    }
+
+    /// Shows the back arrow to the Command Center.
+    pub fn on_back(
+        mut self,
+        f: impl Fn(&gpui_kit::ClickEvent, &mut gpui_kit::Window, &mut gpui_kit::App) + 'static,
+    ) -> Self {
+        self.on_back = Some(std::rc::Rc::new(f));
+        self
     }
 
     pub fn project(mut self, picker: impl IntoElement) -> Self {

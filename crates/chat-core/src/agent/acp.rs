@@ -262,8 +262,9 @@ pub(super) fn spawn(options: &AgentOptions) -> Result<(Arc<dyn Agent>, Updates)>
         return Err(anyhow!("The agent has no program."));
     }
     let mut command = child::command(options, "")?;
+    command.args(&options.extra_args);
+    let mut command = child::placed(command, options)?;
     command
-        .args(&options.extra_args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

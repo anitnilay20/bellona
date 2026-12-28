@@ -1,8 +1,8 @@
 //! The digest bar (spec §5 main island 2): `Since you left (09:40) · 4 PRs merged · …`
 //! with Open feed and Dismiss, on the muted surface.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
-    Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -61,18 +61,22 @@ impl RenderOnce for DigestBar {
             .when_some(self.on_open_feed, |el, f| {
                 el.child(
                     Button::new("digest-open-feed")
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .label("Open feed")
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })
             .when_some(self.on_dismiss, |el, f| {
                 el.child(
                     Button::new("digest-dismiss")
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .label("Dismiss")
+                        .cursor_pointer()
                         .on_click(move |_, w, cx| f(w, cx)),
                 )
             })

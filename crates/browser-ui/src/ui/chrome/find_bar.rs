@@ -1,5 +1,6 @@
 //! Find in page: a small floating island over the top right of the page.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
     IconName, Sizable as _,
     button::{Button, ButtonVariants as _},
@@ -59,26 +60,32 @@ impl BrowserWindow {
                 )
                 .child(
                     Button::new("find-prev")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::ChevronUp)
                         .tooltip("Previous match")
+                        .cursor_pointer()
                         .on_click(step(true)),
                 )
                 .child(
                     Button::new("find-next")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::ChevronDown)
                         .tooltip("Next match")
+                        .cursor_pointer()
                         .on_click(step(false)),
                 )
                 .child(
                     Button::new("find-close")
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(IconName::Close)
                         .tooltip("Close")
+                        .cursor_pointer()
                         .on_click(cx.listener(|this, _, w, cx| this.close_find(&CloseFind, w, cx))),
                 ),
         )

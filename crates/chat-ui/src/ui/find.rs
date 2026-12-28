@@ -1,6 +1,8 @@
 //! Searching the conversation (⌘F): a bar over the transcript, the matching rows
 //! marked, Enter and ⇧Enter (or ⌘G, ⌘⇧G) to step through them.
 
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -180,7 +182,7 @@ impl ChatView {
                         .gap_1()
                         .child(
                             div().flex_1().child(
-                                Input::new(&find.input).small().prefix(
+                                Input::new(&find.input).field_sm().small().prefix(
                                     div()
                                         .size_3p5()
                                         .text_color(theme.muted_foreground)
@@ -197,20 +199,24 @@ impl ChatView {
                         )
                         .child(
                             Button::new("find-prev")
+                                .icon_sm()
+                                .dim()
                                 .ghost()
-                                .xsmall()
                                 .icon(Lucide::ChevronUp)
                                 .tooltip("Previous (⇧Enter)")
                                 .disabled(n == 0)
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))),
                         )
                         .child(
                             Button::new("find-next")
+                                .icon_sm()
+                                .dim()
                                 .ghost()
-                                .xsmall()
                                 .icon(Lucide::ChevronDown)
                                 .tooltip("Next (Enter)")
                                 .disabled(n == 0)
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))),
                         )
                         .child(

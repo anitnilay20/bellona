@@ -94,6 +94,11 @@ pub fn inbox_needs(s: &Snapshot, now: UnixSecs, filter: InboxFilter) -> Vec<&Nee
     needs
 }
 
+/// Whether `need` is a Bot's question or failure that went to its Mate first.
+fn is_with_mate(need: &Need) -> bool {
+    (need.id.starts_with("gate:") || need.id.starts_with("failed:")) && !need.coordinator.is_empty()
+}
+
 /// The one-line receipt a handled item collapses to: `Answered “Keep ios” · 10:26`.
 pub fn receipt(need: &Need) -> String {
     match need.state {
@@ -102,15 +107,25 @@ pub fn receipt(need: &Need) -> String {
             Some(until) => format!("Snoozed until {}", text::clock(until)),
             None => "Snoozed".into(),
         },
-        NeedState::Delegated => "Handed to the orchestrator · it will ping you".into(),
+        // A Bot's question or failure its Mate is looking at first.
+        NeedState::Delegated if is_with_mate(need) => {
+            format!(
+                "With {} · it asks you if it can't settle it",
+                need.coordinator
+            )
+        }
+        NeedState::Delegated => format!(
+            "Handed to the {} · it will ping you",
+            crate::agent::shown().captain
+        ),
         NeedState::Answered => {
             let Some(answer) = &need.answer else {
                 return "Answered".into();
             };
             let who = match answer.by.kind {
-                ActorKind::User => "",
-                ActorKind::Rule => "A rule ",
-                _ => "The orchestrator ",
+                ActorKind::User => String::new(),
+                ActorKind::Rule => "A rule ".to_string(),
+                _ => format!("The {} ", crate::agent::shown().captain),
             };
             let verb = if who.is_empty() {
                 "Answered"
@@ -184,11 +199,11 @@ pub fn quest_need<'a>(s: &'a Snapshot, q: &Quest, now: UnixSecs) -> Option<&'a N
 /// `info` (`bad` while CI fails or the quest is in conflict), later ones `border`; all
 /// `ok` once merged.
 pub fn stage_track(q: &Quest) -> [Token; 7] {
-    let current = Stage::ALL.iter().position(|s| *s == q.stage).unwrap_or(0);
+    let current = crate::text::stage_index(q.stage);
     let failing = q.prs.iter().any(|p| !p.merged && p.ci == CiState::Failing)
         || matches!(q.side, Some(SideState::Conflict | SideState::Failed));
     std::array::from_fn(|i| {
-        if q.stage == Stage::Merged {
+        if q.stage.is_done() {
             Token::Ok
         } else if i < current {
             Token::SidebarForeground

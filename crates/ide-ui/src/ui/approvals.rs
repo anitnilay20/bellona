@@ -1,12 +1,13 @@
 //! The card that asks the user to allow an agent's edit, with its diff. One per IDE
 //! (window or panel); requests wait in line and the card shows the first.
 
+use bellona_components::DesignButton as _;
 use std::collections::VecDeque;
 
 use futures::channel::oneshot;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -267,26 +268,26 @@ impl Render for Approvals {
                     .child(div().text_xs().text_color(muted).child(format!("Lands in the editor, where {} undoes it.", shortcut("Z"))))
                     .child(div().flex_1())
                     .child(
-                        Button::new("agent-deny")
+                        Button::new("agent-deny").sm().quiet()
                             .ghost()
-                            .small()
                             .label("Deny")
                             .tooltip("Esc in the editor")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.answer(Decision::Deny, cx))),
                     )
                     .child(
-                        Button::new("agent-allow-all")
+                        Button::new("agent-allow-all").sm().quiet()
                             .ghost()
-                            .small()
                             .label("Allow all edits")
                             .tooltip(format!("Allow this and later edits without asking, until the IDE quits ({})", shortcut("⇧↵")))
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.answer(Decision::AllowAlways, cx))),
                     )
                     .child(
-                        Button::new("agent-allow")
+                        Button::new("agent-allow").sm().strong()
                             .primary()
-                            .small()
                             .label(format!("Allow  {}", shortcut("↵")))
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.answer(Decision::Allow, cx))),
                     ),
             )

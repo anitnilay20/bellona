@@ -11,7 +11,11 @@ fixtures = ["orchestrator-core/fixtures"]
 [dependencies]
 anyhow = { workspace = true }
 orchestrator-core = { path = "../orchestrator-core" }
+# Markdown marks for the orchestrator input (std-only; the same the chat box uses).
+chat-core = { path = "../chat-core" }
 gpui-kit = { workspace = true }
+# Links open in Bellona's own browser.
+bellona-components = { path = "../bellona-components" }
 image = "0.25"
 uuid = { workspace = true }
 serde = { workspace = true }

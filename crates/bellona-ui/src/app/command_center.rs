@@ -16,6 +16,35 @@ use crate::settings::SettingsStore;
 const RELOAD_EVERY: Duration = Duration::from_secs(10);
 
 /// The onboarded projects and agents, as the adapter needs them.
+/// Tells the Command Center's input which agents the user onboarded, each with the models
+/// the chat box offers for it.
+fn set_agent_choices(cx: &mut gpui_kit::App) {
+    let settings = &cx.global::<SettingsStore>().settings;
+    let (_, accounts) = refs(settings);
+    let mut choices: Vec<orchestrator_ui::AgentChoice> = Vec::new();
+    for account in accounts {
+        if choices.iter().any(|c| c.id == account.agent) {
+            continue;
+        }
+        let Ok(options) = account.run else { continue };
+        let models = chat_ui::default_models_for(&options)
+            .into_iter()
+            .map(|m| orchestrator_ui::ModelChoice {
+                value: m.value,
+                name: m.display_name,
+                description: m.description,
+                efforts: m.efforts,
+            })
+            .collect();
+        choices.push(orchestrator_ui::AgentChoice {
+            id: account.agent,
+            name: account.label,
+            models,
+        });
+    }
+    orchestrator_ui::set_agent_choices(choices, cx);
+}
+
 fn refs(settings: &BellonaSettings) -> (Vec<ProjectRef>, Vec<AccountRef>) {
     let agent_of = |id: &uuid::Uuid| {
         settings.agents.get(id).map(|a| match &a.agent_type {
@@ -139,9 +168,7 @@ impl super::App {
             return runtime.clone();
         }
         let (projects, accounts) = refs(&cx.global::<SettingsStore>().settings);
-        let unonboarded = orchestrator::unonboarded(&projects);
-        let (snapshot, index) =
-            orchestrator::load(&projects, &accounts, unonboarded, Clock::System.now());
+        let (snapshot, index) = orchestrator::load(&projects, &accounts, Clock::System.now());
         let store = Store::new(snapshot, Clock::System);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let runtime = Arc::new(CoreRuntime::new(
@@ -150,6 +177,7 @@ impl super::App {
             tx,
             super::mcp::runtime(),
         ));
+        runtime.keep_handle();
         // Workers get the browser too, with the built-in browser skill's guide unless the
         // user turned that skill off.
         let browser = browser_ui::agent_dispatch(cx);
@@ -159,6 +187,7 @@ impl super::App {
             .disabled_skills
             .iter()
             .any(|d| d.eq_ignore_ascii_case("browser"));
+        store::install(store.with_runtime(runtime.clone()), cx);
         runtime.set_worker_tools(orchestrator::WorkerTools {
             browser_guide: (browser.is_some() && !guide_off).then(|| {
                 bellona_core::skills::browser_mcp_instructions(
@@ -166,9 +195,36 @@ impl super::App {
                 )
             }),
             browser,
+            // Setup coordinators' workers change Bellona's setup with them.
+            orchestrator: orchestrator_ui::agent::dispatch(cx),
         });
-        store::install(store.with_runtime(runtime.clone()), cx);
         self.core_runtime = Some(runtime.clone());
+        // Where workers can run, kept up to date with the Environments settings.
+        runtime.set_environments(&cx.global::<SettingsStore>().settings);
+        // Every project has a coordinator for Bellona's own setup.
+        runtime.keep_setup_coordinators();
+        // Machines the user agreed to add (a setup worker asked): saved to settings here,
+        // where the settings live.
+        let (env_tx, mut env_rx) = tokio::sync::mpsc::unbounded_channel();
+        runtime.set_environment_sink(env_tx);
+        cx.spawn(async move |_, cx| {
+            while let Some(entry) = env_rx.recv().await {
+                cx.update(|cx| {
+                    cx.update_global::<SettingsStore, _>(|store, _| {
+                        store.update(|s| s.environments.push(entry));
+                    });
+                });
+            }
+        })
+        .detach();
+        set_agent_choices(cx);
+        cx.observe_global::<SettingsStore>(|this, cx| {
+            if let Some(runtime) = &this.core_runtime {
+                runtime.set_environments(&cx.global::<SettingsStore>().settings);
+            }
+            set_agent_choices(cx);
+        })
+        .detach();
 
         // Events that arrive later: the engines' buses and the merge gate.
         cx.spawn(async move |_, cx| {
@@ -209,8 +265,7 @@ impl super::App {
         cx.spawn(async move |_, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    let unonboarded = orchestrator::unonboarded(&projects);
-                    orchestrator::load(&projects, &accounts, unonboarded, Clock::System.now())
+                    orchestrator::load(&projects, &accounts, Clock::System.now())
                 })
                 .await;
             let (mut next, index) = loaded;
@@ -220,6 +275,8 @@ impl super::App {
                 }
                 runtime.set_index(index);
                 store::set_snapshot(next, cx);
+                // A project onboarded since gets its Bellona coordinator too.
+                runtime.keep_setup_coordinators();
             });
         })
         .detach();
@@ -258,7 +315,7 @@ impl super::App {
     pub(crate) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.update_global::<Router, _>(|r, _| r.push(Route::Orchestrator));
         let view = self.ensure_command_center(window, cx);
-        view.update(cx, |cc, cx| cc.open_inbox_at(None, cx));
+        view.update(cx, |cc, cx| cc.open_inbox_page(cx));
         cx.notify();
     }
 
@@ -273,6 +330,10 @@ impl super::App {
         }
         self.ensure_core_runtime(cx);
         let view = orchestrator_ui::command_center(window, cx);
+        // Pasted images go with Bellona's data, where workers can read them later.
+        if let Some(root) = bellona_core::config_dir::config_root() {
+            view.update(cx, |cc, _| cc.set_attachments_dir(root.join("attachments")));
+        }
         cx.subscribe_in(
             &view,
             window,
@@ -295,9 +356,43 @@ impl super::App {
                     r.push(Route::Settings(SettingRoutes::Rules))
                 }),
                 CommandCenterEvent::OpenProjectOnboarding => {
-                    cx.update_global::<Router, _>(|r, _| {
-                        r.push(Route::Settings(SettingRoutes::ProjectOnboarding))
-                    })
+                    crate::setup_route::open_setup(crate::setup_route::SetupStart::NewProject, cx)
+                }
+                CommandCenterEvent::ScanProject { project } => {
+                    let (projects, _) = refs(&cx.global::<SettingsStore>().settings);
+                    match projects.into_iter().find(|p| &p.id == project) {
+                        Some(p) if p.settings_id.is_some() => crate::setup_route::open_setup(
+                            crate::setup_route::SetupStart::EditProject {
+                                id: p.settings_id.map(|u| u.to_string()).unwrap_or_default(),
+                                path: p.root,
+                                step: onboarding_core::model::ProjectStep::Domains,
+                            },
+                            cx,
+                        ),
+                        _ => crate::setup_route::open_setup(
+                            crate::setup_route::SetupStart::NewProject,
+                            cx,
+                        ),
+                    }
+                }
+                CommandCenterEvent::SplitCoordinator { project, title, .. } => {
+                    let (projects, _) = refs(&cx.global::<SettingsStore>().settings);
+                    match projects.into_iter().find(|p| &p.id == project) {
+                        Some(p) if p.settings_id.is_some() => crate::setup_route::open_setup(
+                            crate::setup_route::SetupStart::SplitDomain {
+                                id: p.settings_id.map(|u| u.to_string()).unwrap_or_default(),
+                                path: p.root,
+                                domain: title.clone(),
+                            },
+                            cx,
+                        ),
+                        _ => view.update(cx, |cc, cx| {
+                            cc.show_toast(
+                                format!("Can't split here: {project} isn't a project of this app"),
+                                cx,
+                            )
+                        }),
+                    }
                 }
                 CommandCenterEvent::LinkOrchestrator => this.link_orchestrator(view, window, cx),
                 CommandCenterEvent::RequestLink { project } => {

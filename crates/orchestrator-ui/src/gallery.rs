@@ -1,6 +1,7 @@
 //! Every shared component on the fixtures, with the gamification level, density and
 //! theme switchable, for checking them by eye (`--gallery` in the example).
 
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
     Selectable as _, Sizable as _, Theme, ThemeMode, TitleBar,
     button::{Button, ButtonVariants as _},
@@ -79,10 +80,12 @@ impl Render for Gallery {
             .children(
                 [Gamification::Off, Gamification::Light, Gamification::Full].map(|g| {
                     Button::new(SharedString::from(format!("g-{g:?}")))
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .selected(self.gamification == g)
                         .label(format!("{g:?}"))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.gamification = g;
                             cx.notify();
@@ -93,10 +96,12 @@ impl Render for Gallery {
             .children(
                 [Density::Calm, Density::Standard, Density::Detailed].map(|d| {
                     Button::new(SharedString::from(format!("d-{d:?}")))
-                        .xsmall()
+                        .sm()
+                        .quiet()
                         .ghost()
                         .selected(self.density == d)
                         .label(format!("{d:?}"))
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.density = d;
                             cx.notify();
@@ -106,9 +111,9 @@ impl Render for Gallery {
             .child(div().w(px(1.)).h(px(16.)).bg(theme.border))
             .child(
                 Button::new("theme")
-                    .xsmall()
-                    .outline()
+                    .sm()
                     .label(if theme.is_dark() { "Latte" } else { "Dark" })
+                    .cursor_pointer()
                     .on_click(|_, window, cx| {
                         let dark = gpui_kit::component::ActiveTheme::theme(cx).is_dark();
                         let mode = if dark {

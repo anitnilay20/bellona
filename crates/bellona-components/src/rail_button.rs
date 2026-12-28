@@ -48,18 +48,20 @@ impl RailButton {
 }
 
 impl RenderOnce for RailButton {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let on_click = self.on_click;
         let tip = self.tooltip;
         let t = cx.theme();
         let active_bg = t.secondary;
-        let border = t.border;
         let hover_bg = t.accent;
         let fg = if self.active {
             t.foreground
         } else {
             t.muted_foreground
         };
+        let rest = self.active.then_some(active_bg);
+        let (fill, on_hover) = crate::press::eased_hover(&self.id, rest, hover_bg, window, cx);
+        let press = crate::press::press_bg();
 
         div()
             .id(self.id)
@@ -70,10 +72,16 @@ impl RenderOnce for RailButton {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .when(self.active, |this| {
-                this.bg(active_bg).border_1().border_color(border)
+            .bg(fill)
+            .on_hover(on_hover)
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| {
+                crate::scale::apply(
+                    s.bg(press),
+                    &crate::scale::Shape::fixed(36.0, 36.0),
+                    crate::scale::PRESS,
+                )
             })
-            .hover(move |s| s.bg(hover_bg))
             .when_some(tip, |this, t| {
                 this.tooltip(move |_, cx| cx.new(|_| Tooltip::new(t.clone())).into())
             })

@@ -6,6 +6,7 @@
 //! message and everything after it. Messages get their ids from Claude Code echoing them
 //! (`--replay-user-messages`), or from the saved session.
 
+use bellona_components::DesignButton as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -424,19 +425,22 @@ impl ChatView {
             .when(self.capabilities().rewind, |el| {
                 el.child(
                     Button::new(("edit-user", ix))
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(Lucide::Pencil)
                         .tooltip(if ready { "Edit and resend" } else { why_not })
                         .disabled(!ready)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.edit_message(ix, window, cx)
                         })),
                 )
                 .child(
                     Button::new(("rewind-user", ix))
+                        .icon_sm()
+                        .dim()
                         .ghost()
-                        .xsmall()
                         .icon(Lucide::RotateCcw)
                         .tooltip(if ready {
                             "Rewind to before this message"
@@ -444,6 +448,7 @@ impl ChatView {
                             why_not
                         })
                         .disabled(!ready)
+                        .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| this.ask_rewind(ix, cx))),
                 )
             });
@@ -492,6 +497,7 @@ impl ChatView {
                         p.insertions,
                         p.deletions
                     ))
+                    .cursor_pointer()
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Some(e) = this.editing.as_mut() {
                             e.undo_files = *checked;
@@ -535,19 +541,23 @@ impl ChatView {
                             .justify_end()
                             .child(
                                 Button::new("edit-cancel")
+                                    .sm()
+                                    .quiet()
                                     .ghost()
-                                    .small()
                                     .label("Cancel")
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.cancel_edit(window, cx)
                                     })),
                             )
                             .child(
                                 Button::new("edit-send")
+                                    .sm()
+                                    .strong()
                                     .primary()
-                                    .small()
                                     .label(if busy { "Going back…" } else { "Send" })
                                     .disabled(busy || !self.can_rewind())
+                                    .cursor_pointer()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.send_edit(window, cx)
                                     })),
@@ -606,23 +616,22 @@ impl ChatView {
                 h_flex()
                     .gap_1()
                     .justify_end()
-                    .child(Button::new("rewind-cancel").ghost().small().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_rewind(cx))))
+                    .child(Button::new("rewind-cancel").sm().quiet().ghost().label("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_rewind(cx))))
                     .when(can_files, |el| {
                         el.child(
-                            Button::new("rewind-chat-only")
-                                .outline()
-                                .small()
+                            Button::new("rewind-chat-only").sm()
                                 .label("Keep files, rewind chat")
                                 .disabled(busy)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| this.rewind_to(ix, false, cx))),
                         )
                     })
                     .child(
-                        Button::new("rewind-confirm")
+                        Button::new("rewind-confirm").sm()
                             .danger()
-                            .small()
                             .label(if busy { "Going back…" } else { "Rewind" })
                             .disabled(busy || preview.is_none())
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| this.rewind_to(ix, can_files, cx))),
                     ),
             )

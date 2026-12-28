@@ -41,11 +41,114 @@ pub struct Snapshot {
     /// What cleanup did today, for the recap.
     #[serde(default)]
     pub cleanup: Cleanup,
+    /// The conversation with the orchestrator, oldest first: the user's questions, its
+    /// answers, and what it reports on its own (a task sent, a worker finished).
+    #[serde(default)]
+    pub talk: Vec<TalkLine>,
+    /// Where workers can run, as set up in Bellona's settings.
+    #[serde(default)]
+    pub environments: Vec<RunEnvironment>,
+    /// What the agents posted, every version, oldest first (see [`crate::record`]). The
+    /// Live feed shows the latest per task, and the board takes its columns from them.
+    #[serde(default)]
+    pub feed: Vec<crate::record::FeedPost>,
+    /// Structured plans (drafting, proposed, started, discarded), saved with the snapshot.
+    #[serde(default)]
+    pub plans: Vec<crate::plan::Plan>,
+}
+
+/// Somewhere workers can run: this computer, another one over SSH, or a cloud service.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnvironment {
+    pub id: String,
+    pub name: String,
+    pub kind: RunEnvironmentKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunEnvironmentKind {
+    Local,
+    Ssh,
+    Cloud,
+}
+
+impl RunEnvironmentKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Local => "this computer",
+            Self::Ssh => "SSH",
+            Self::Cloud => "cloud",
+        }
+    }
+}
+
+/// Who said a [`TalkLine`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TalkFrom {
+    User,
+    Orchestrator,
+}
+
+/// One message in the conversation with the orchestrator.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkLine {
+    /// Matched on update: a reply that's still being written is replaced by the answer.
+    pub id: String,
+    pub at: UnixSecs,
+    pub from: TalkFrom,
+    pub text: String,
+    #[serde(default)]
+    pub project: Option<ProjectId>,
+    /// The quest it's about, for "Open quest".
+    #[serde(default)]
+    pub quest: Option<QuestId>,
+    /// The worker it's about, for "Open chat": (coordinator, worker).
+    #[serde(default)]
+    pub worker: Option<(CoordinatorId, String)>,
+    /// Still being written (an agent is answering).
+    #[serde(default)]
+    pub pending: bool,
+    /// For a reply to a question: the question, so it can still be sent as a task.
+    #[serde(default)]
+    pub asked: Option<String>,
+    /// Said in a coordinator's own chat rather than to the orchestrator.
+    #[serde(default)]
+    pub coordinator: Option<CoordinatorId>,
+    /// Work the orchestrator offers to hand out (what discovery found), for "Start these".
+    #[serde(default)]
+    pub tasks: Vec<ProposedTask>,
+}
+
+/// A task the orchestrator would hand out, and the coordinator it would go to (`None`:
+/// routed when it starts).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProposedTask {
+    pub text: String,
+    pub coordinator: Option<CoordinatorId>,
+    /// The routing rule that picked the coordinator ("it owns web/"), for the row's
+    /// tooltip.
+    #[serde(default)]
+    pub reason: Option<String>,
 }
 
 impl Snapshot {
     pub fn project(&self, id: &str) -> Option<&Project> {
         self.projects.iter().find(|p| p.id == id)
+    }
+
+    /// The role names to show for `project`; for no project, the names every local project
+    /// shares, else the default ones.
+    pub fn words(&self, project: Option<&str>) -> crate::agent::RoleWords {
+        if let Some(p) = project.and_then(|p| self.project(p)) {
+            return p.names.clone();
+        }
+        let mut local = self.projects.iter().filter(|p| !p.linked).map(|p| &p.names);
+        match local.next() {
+            Some(first) if local.all(|n| n == first) => first.clone(),
+            _ => Default::default(),
+        }
     }
 
     pub fn coordinator(&self, id: &str) -> Option<&Coordinator> {
@@ -134,6 +237,9 @@ pub struct Project {
     /// The SVG pieces the project picked for its tabletop map.
     #[serde(default)]
     pub icons: RoleIcons,
+    /// The names the user sees for its roles.
+    #[serde(default)]
+    pub names: crate::agent::RoleWords,
 }
 
 /// A project's own SVG pieces for the tabletop map, one per role. `None`: the built-in
@@ -235,6 +341,10 @@ pub struct Guards {
     pub agent: Option<AgentId>,
     /// Who created it; `None` for one from the project's own areas.
     pub created_by: Option<ActorKind>,
+    /// The environment its workers run on (by name), unless a task says where; `None`:
+    /// this computer.
+    #[serde(default)]
+    pub environment: Option<String>,
 }
 
 impl Guards {
@@ -246,6 +356,7 @@ impl Guards {
             || self.budget_usd.is_some()
             || self.max_workers.is_some()
             || self.ask_before_merge
+            || self.environment.is_some()
     }
 }
 
@@ -380,6 +491,8 @@ pub enum Stage {
     PrOpen,
     Ci,
     Merged,
+    /// Finished without merging: its workers changed nothing, or the user closed it.
+    Closed,
 }
 
 impl Stage {
@@ -402,7 +515,13 @@ impl Stage {
             Self::PrOpen => "PR open",
             Self::Ci => "CI",
             Self::Merged => "Merged",
+            Self::Closed => "Done",
         }
+    }
+
+    /// Nothing more happens to it: merged, or closed.
+    pub fn is_done(self) -> bool {
+        self >= Self::Merged
     }
 }
 
@@ -415,6 +534,8 @@ pub enum SideState {
     Paused,
     Blocked,
     Failed,
+    /// The user cancelled it: done, not failed.
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

@@ -9,6 +9,7 @@ pub mod env;
 pub mod environment;
 pub mod files;
 pub mod history;
+pub mod markdown_edit;
 pub mod markdown_marks;
 pub mod notify;
 pub mod plugins;

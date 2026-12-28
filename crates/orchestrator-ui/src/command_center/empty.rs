@@ -2,13 +2,14 @@
 //!
 //! - No projects: Onboard a project · Link another orchestrator.
 //! - No quests: "Give the orchestrator its first task", four example prompts that fill the
-//!   input, the ⌘K hint, and the coordinators asleep (`zz`).
+//!   input, the ⌘K hint, and the coordinators ready for work.
 //! - Cross-project: the open access items as inline cards over the orchestrator input,
 //!   one choice each, and one Continue that sends them all with one receipt.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -71,22 +72,96 @@ impl CommandCenter {
                         .gap_2()
                         .child(
                             Button::new("empty-onboard")
-                                .small()
+                                .sm()
+                                .strong()
                                 .primary()
                                 .icon(IconName::Plus)
                                 .label("Onboard a project")
+                                .cursor_pointer()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::OpenProjectOnboarding)
                                 })),
                         )
                         .child(
                             Button::new("empty-link")
-                                .small()
-                                .outline()
+                                .sm()
                                 .icon(IconName::ExternalLink)
-                                .label("Link another orchestrator")
+                                .label(format!("Link another {}", crate::words::words().captain))
+                                .cursor_pointer()
                                 .on_click(cx.listener(|_, _, _, cx| {
                                     cx.emit(CommandCenterEvent::LinkOrchestrator)
+                                })),
+                        ),
+                ),
+        )
+    }
+
+    /// Projects, but no coordinators yet: scan the project, or add one by hand.
+    pub(super) fn no_coordinators(
+        &self,
+        s: &Snapshot,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // The project to fill: the first one this orchestrator owns.
+        let project = s
+            .projects
+            .iter()
+            .find(|p| !p.linked)
+            .or(s.projects.first())
+            .map(|p| (p.id.clone(), p.name.clone()));
+        let (id, name) = project.unwrap_or_default();
+        let scan = id.clone();
+        v_flex().size_full().items_center().justify_center().child(
+            v_flex()
+                .w(px(420.))
+                .p_5()
+                .gap_3()
+                .rounded(px(14.))
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("No {} yet", crate::words::words().mates())),
+                )
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Scan {name} to find its parts, and Bellona suggests {} \
+                     for each. Or add one yourself.",
+                            crate::words::words().a_mate()
+                        )),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Button::new("empty-scan")
+                                .sm()
+                                .strong()
+                                .primary()
+                                .icon(IconName::Search)
+                                .label("Scan the project")
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.emit(CommandCenterEvent::ScanProject {
+                                        project: scan.clone(),
+                                    })
+                                })),
+                        )
+                        .child(
+                            Button::new("empty-add-coordinator")
+                                .sm()
+                                .icon(IconName::Plus)
+                                .label(format!("Add {}", crate::words::words().a_mate()))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.new_coordinator(&id, window, cx)
                                 })),
                         ),
                 ),
@@ -102,18 +177,11 @@ impl CommandCenter {
         cx: &mut Context<Self>,
     ) -> Div {
         let _ = window;
-        let sleepers = s.coordinators.iter().take(8).map(|c| {
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(mono_chip(c.id.clone(), theme))
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("zz"),
-                )
-        });
+        let sleepers = s
+            .coordinators
+            .iter()
+            .take(8)
+            .map(|c| mono_chip(c.id.clone(), theme));
         v_flex().size_full().items_center().justify_center().child(
             v_flex()
                 .w(px(480.))
@@ -127,21 +195,32 @@ impl CommandCenter {
                     div()
                         .text_lg()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("Give the orchestrator its first task"),
+                        .child(format!(
+                            "Give the {} its first task",
+                            crate::words::words().captain
+                        )),
                 )
-                .child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Describe the work, or paste a ticket or link. It picks the coordinators \
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!(
+                            "Describe the work, or paste a ticket or link. It picks the {} \
                      and asks you only what it must.",
-                ))
+                            crate::words::words().mates()
+                        )),
+                )
                 .child(
                     v_flex()
                         .gap_1()
                         .children(EXAMPLE_PROMPTS.iter().enumerate().map(|(ix, prompt)| {
                             Button::new(("example-prompt", ix))
-                                .small()
+                                .sm()
+                                .quiet()
                                 .ghost()
                                 .icon(IconName::ArrowRight)
                                 .label(*prompt)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.fill_input(prompt, window, cx)
                                 }))
@@ -151,7 +230,10 @@ impl CommandCenter {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Press ⌘K anywhere to hand the orchestrator a task."),
+                        .child(format!(
+                            "Press ⌘K anywhere to hand the {} a task.",
+                            crate::words::words().captain
+                        )),
                 )
                 .when(!s.coordinators.is_empty(), |el| {
                     el.child(h_flex().flex_wrap().gap_2().children(sleepers))
@@ -238,10 +320,11 @@ impl CommandCenter {
                                 option.clone()
                             };
                             Button::new(SharedString::from(format!("access-{}-{ix}", n.id)))
-                                .xsmall()
+                                .sm()
                                 .when(ix == chosen, |b| b.primary())
                                 .when(ix != chosen, |b| b.outline())
                                 .label(label)
+                                .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.access_choices.insert(id.clone(), ix);
                                     cx.notify();
@@ -265,9 +348,11 @@ impl CommandCenter {
                     ))
                     .child(
                         Button::new("access-continue")
-                            .small()
+                            .sm()
+                            .strong()
                             .primary()
                             .label("Continue")
+                            .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| this.send_access(cx))),
                     ),
             ),

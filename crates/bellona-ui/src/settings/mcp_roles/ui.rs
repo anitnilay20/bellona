@@ -1,3 +1,5 @@
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -5,7 +7,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -40,16 +42,14 @@ impl Render for McpRegistrySettingsPage {
                 v_flex()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("MCP Server Registry & Coordinator Role Bindings"),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Discover project (.mcp.json, .bellona/mcp.json) and global (~/.bellona/mcp.json) MCP servers, and attach skills or MCP servers per role."),
+                        bellona_components::hint_label(
+                            "hint-mcp-server-registry-coordinator-role-bin",
+                            "MCP Server Registry & Coordinator Role Bindings",
+                            "Discover project (.mcp.json, .bellona/mcp.json) and global (~/.bellona/mcp.json) MCP servers, and attach skills or MCP servers per role.",
+                            cx,
+                        )
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .when_some(self.status_banner.clone(), |col, (ok, msg)| {
@@ -91,7 +91,7 @@ impl Render for McpRegistrySettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Name"),
                                         )
-                                        .child(Input::new(&self.name_input)),
+                                        .child(Input::new(&self.name_input).field()),
                                 )
                                 .child(
                                     v_flex()
@@ -103,7 +103,7 @@ impl Render for McpRegistrySettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Command"),
                                         )
-                                        .child(Input::new(&self.cmd_input)),
+                                        .child(Input::new(&self.cmd_input).field()),
                                 )
                                 .child(
                                     v_flex()
@@ -115,7 +115,7 @@ impl Render for McpRegistrySettingsPage {
                                                 .text_color(theme.muted_foreground)
                                                 .child("Args"),
                                         )
-                                        .child(Input::new(&self.args_input)),
+                                        .child(Input::new(&self.args_input).field()),
                                 ),
                         )
                         .child(
@@ -126,17 +126,18 @@ impl Render for McpRegistrySettingsPage {
                                     Switch::new("mcp-global-target")
                                         .checked(self.global_target)
                                         .label("Save to global registry (~/.bellona/mcp.json)")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                             this.global_target = *checked;
                                             cx.notify();
                                         })),
                                 )
                                 .child(
-                                    Button::new("mcp-save-btn")
-                                        .small()
+                                    Button::new("mcp-save-btn").sm().strong()
                                         .primary()
                                         .icon(IconName::Plus)
                                         .label("Add MCP Server")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.add_server(window, cx);
                                         })),
@@ -162,10 +163,10 @@ impl Render for McpRegistrySettingsPage {
                                         )),
                                 )
                                 .child(
-                                    Button::new("mcp-rescan-btn")
-                                        .xsmall()
+                                    Button::new("mcp-rescan-btn").sm().quiet()
                                         .ghost()
                                         .label("Rescan")
+                                        .cursor_pointer()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.refresh(cx);
                                         })),
@@ -234,6 +235,7 @@ impl Render for McpRegistrySettingsPage {
                                         .child(
                                             Switch::new(("mcp-en-sw", ix))
                                                 .checked(srv.enabled)
+                                                .cursor_pointer()
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let n = s_name.clone();
                                                     cx.update_global::<SettingsStore, _>(
@@ -330,9 +332,7 @@ impl Render for McpRegistrySettingsPage {
                                                     .p(px(6.0))
                                                     .anchor(Anchor::BottomRight)
                                                     .trigger(
-                                                        Button::new(("role-skill-btn", role_ix))
-                                                            .xsmall()
-                                                            .outline()
+                                                        Button::new(("role-skill-btn", role_ix)).sm()
                                                             .icon(IconName::Sparkles)
                                                             .label(format!(
                                                                 "Skills ({})",
@@ -341,7 +341,7 @@ impl Render for McpRegistrySettingsPage {
                                                             .dropdown_caret(true)
                                                             .cursor_pointer(),
                                                     )
-                                                    .content(move |_, _win, cx| {
+                                                    .content(bellona_components::motion::menu_content("role-skill-pop-in", true, move |_, _win, cx| {
                                                         let t = cx.theme();
                                                         if sk_all.is_empty() {
                                                             return div()
@@ -369,8 +369,8 @@ impl Render for McpRegistrySettingsPage {
                                                                             ix,
                                                                         ))
                                                                         .w_full()
-                                                                        .px(px(8.0))
-                                                                        .py(px(6.0))
+                                                                        .px(px(10.0))
+                                                                        .py(px(8.0))
                                                                         .rounded(radius::CONTROL)
                                                                         .selected(checked)
                                                                         .cursor_pointer()
@@ -396,7 +396,7 @@ impl Render for McpRegistrySettingsPage {
                                                                                 .items_center()
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_xs()
+                                                                                        .text_size(px(13.))
                                                                                         .text_color(t.foreground)
                                                                                         .child(sk_name.clone()),
                                                                                 )
@@ -415,16 +415,14 @@ impl Render for McpRegistrySettingsPage {
                                                                 ),
                                                             )
                                                             .into_any_element()
-                                                    }),
+                                                    })),
                                             )
                                             .child(
                                                 Popover::new(("role-mcp-pop", role_ix))
                                                     .p(px(6.0))
                                                     .anchor(Anchor::BottomRight)
                                                     .trigger(
-                                                        Button::new(("role-mcp-btn", role_ix))
-                                                            .xsmall()
-                                                            .outline()
+                                                        Button::new(("role-mcp-btn", role_ix)).sm()
                                                             .icon(IconName::Server)
                                                             .label(format!(
                                                                 "MCP ({})",
@@ -433,7 +431,7 @@ impl Render for McpRegistrySettingsPage {
                                                             .dropdown_caret(true)
                                                             .cursor_pointer(),
                                                     )
-                                                    .content(move |_, _win, cx| {
+                                                    .content(bellona_components::motion::menu_content("role-mcp-pop-in", true, move |_, _win, cx| {
                                                         let t = cx.theme();
                                                         if mcp_all.is_empty() {
                                                             return div()
@@ -460,8 +458,8 @@ impl Render for McpRegistrySettingsPage {
                                                                             ix,
                                                                         ))
                                                                         .w_full()
-                                                                        .px(px(8.0))
-                                                                        .py(px(6.0))
+                                                                        .px(px(10.0))
+                                                                        .py(px(8.0))
                                                                         .rounded(radius::CONTROL)
                                                                         .selected(checked)
                                                                         .cursor_pointer()
@@ -487,7 +485,7 @@ impl Render for McpRegistrySettingsPage {
                                                                                 .items_center()
                                                                                 .child(
                                                                                     div()
-                                                                                        .text_xs()
+                                                                                        .text_size(px(13.))
                                                                                         .text_color(t.foreground)
                                                                                         .child(m_name.clone()),
                                                                                 )
@@ -506,7 +504,7 @@ impl Render for McpRegistrySettingsPage {
                                                                 ),
                                                             )
                                                             .into_any_element()
-                                                    }),
+                                                    })),
                                             ),
                                     )
                             }),

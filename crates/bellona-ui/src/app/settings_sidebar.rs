@@ -1,6 +1,8 @@
-//! The integrations in the settings sidebar. The one that is open unfolds to list its
-//! pages, which pick the page its settings show.
+//! The settings sidebar's rows: plain links to one page, and the integrations, where
+//! the one that is open unfolds to list its pages, which pick the page its settings
+//! show.
 
+use bellona_components::Pressable;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -10,9 +12,24 @@ use gpui_kit::{
 };
 
 use crate::app::App;
-use crate::components::radius;
+use crate::components::{SidebarRow, radius};
 use crate::router::{Route, Router, SettingRoutes};
 use crate::settings::Settings;
+
+/// A settings sidebar row that opens `route` (no sub-pages), lit while it is open.
+pub(crate) fn settings_link(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    route: SettingRoutes,
+    open_tab: SettingRoutes,
+) -> SidebarRow {
+    SidebarRow::new(id, icon, label)
+        .active(open_tab == route)
+        .on_click(move |_, _, cx| {
+            cx.update_global::<Router, _>(|r, _| r.push(Route::Settings(route)));
+        })
+}
 
 impl App {
     pub(crate) fn settings_integration(
@@ -66,6 +83,7 @@ impl App {
                         },
                     )))
                 })
+                .press()
                 .on_click(move |_, _, cx| {
                     cx.update_global::<Router, _>(|r, _| r.push(Route::Settings(route)));
                 });
@@ -96,6 +114,7 @@ impl App {
                         .when(active, |s| s.bg(active_bg))
                         .hover(move |s| s.bg(hover_bg))
                         .child(title)
+                        .press()
                         .on_click(move |_, _, cx| {
                             settings
                                 .update(cx, |settings, cx| settings.select_sub_page(route, ix, cx));

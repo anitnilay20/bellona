@@ -1,3 +1,11 @@
+mod form;
+mod pickers;
+mod sign_ins;
+
+use bellona_components::DesignButton as _;
+use bellona_components::DesignInput as _;
+use pickers::{color_for_key, icon_for_key};
+
 use bellona_core::settings::{
     CloudEnvironmentProvider, EnvironmentEntry, EnvironmentKind, SshHostPreset,
     discover_ssh_presets,
@@ -13,6 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use uuid::Uuid;
 
+use crate::app::orchestrator::signin;
 use crate::components::{IconButton, SquircleCard, radius};
 use crate::settings::SettingsStore;
 
@@ -20,70 +29,6 @@ use crate::settings::SettingsStore;
 enum EnvFormTab {
     Ssh,
     Cloud,
-}
-
-const ENVIRONMENT_ICONS: &[(&str, &str, IconName)] = &[
-    ("terminal", "Terminal", IconName::Terminal),
-    ("server", "Server", IconName::Server),
-    ("cloud", "Cloud", IconName::Cloud),
-    ("globe", "Globe", IconName::Globe),
-    ("code", "Code", IconName::Code),
-    ("bot", "Agent", IconName::Bot),
-    ("sparkles", "Sparkles", IconName::Sparkles),
-    ("shield", "Shield", IconName::ShieldCheck),
-    ("folder", "Workspace", IconName::Folder),
-    ("palette", "Studio", IconName::Palette),
-    ("settings", "System", IconName::Settings),
-];
-
-fn icon_for_key(key: &str) -> IconName {
-    ENVIRONMENT_ICONS
-        .iter()
-        .find(|(k, _, _)| *k == key)
-        .map(|(_, _, icon)| *icon)
-        .unwrap_or(IconName::Server)
-}
-
-fn icon_label_for_key(key: &str) -> &'static str {
-    ENVIRONMENT_ICONS
-        .iter()
-        .find(|(k, _, _)| *k == key)
-        .map(|(_, label, _)| *label)
-        .unwrap_or("Server")
-}
-
-const ENVIRONMENT_COLORS: &[(&str, &str)] = &[
-    ("primary", "Theme Primary"),
-    ("blue", "Blue"),
-    ("green", "Green"),
-    ("amber", "Amber"),
-    ("purple", "Purple"),
-    ("pink", "Pink"),
-    ("red", "Red"),
-    ("cyan", "Cyan"),
-    ("muted", "Neutral"),
-];
-
-fn color_for_key(key: Option<&str>, theme: &Theme) -> Hsla {
-    match key.unwrap_or("primary") {
-        "blue" => rgb(0x3b82f6).into(),
-        "green" => rgb(0x22c55e).into(),
-        "amber" => rgb(0xf59e0b).into(),
-        "purple" => rgb(0xa855f7).into(),
-        "pink" => rgb(0xec4899).into(),
-        "red" => rgb(0xef4444).into(),
-        "cyan" => rgb(0x06b6d4).into(),
-        "muted" => theme.muted_foreground,
-        _ => theme.primary,
-    }
-}
-
-fn color_label_for_key(key: &str) -> &'static str {
-    ENVIRONMENT_COLORS
-        .iter()
-        .find(|(k, _)| *k == key)
-        .map(|(_, label)| *label)
-        .unwrap_or("Theme Primary")
 }
 
 pub struct EnvironmentsSettingsPage {
@@ -104,6 +49,13 @@ pub struct EnvironmentsSettingsPage {
     scanning_ssh: bool,
     testing: bool,
     status_banner: Option<(bool, String)>,
+    /// The code a sign-in page gives back, for an agent that asks for it pasted.
+    code_input: Entity<InputState>,
+    /// SSH environments whose agents' sign-ins are being checked.
+    checking: std::collections::HashSet<Uuid>,
+    checked_once: bool,
+    /// Redrawing while checks and sign-ins are under way.
+    watching: bool,
 }
 
 impl EnvironmentsSettingsPage {
@@ -138,272 +90,14 @@ impl EnvironmentsSettingsPage {
                 scanning_ssh: false,
                 testing: false,
                 status_banner: None,
+                code_input: make(window, cx, "Paste the code from the sign-in page", ""),
+                checking: std::collections::HashSet::new(),
+                checked_once: false,
+                watching: false,
             };
             page.refresh_ssh_presets(cx);
             page
         })
-    }
-
-    fn refresh_ssh_presets(&mut self, cx: &mut Context<Self>) {
-        if self.scanning_ssh {
-            return;
-        }
-        self.scanning_ssh = true;
-        cx.spawn(async move |this, cx| {
-            let presets = cx
-                .background_spawn(async move { discover_ssh_presets() })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.ssh_presets = presets;
-                this.scanning_ssh = false;
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn apply_ssh_preset(
-        &mut self,
-        preset: &SshHostPreset,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.form_tab = EnvFormTab::Ssh;
-        self.selected_preset = Some(preset.alias.clone());
-        self.selected_icon = "server".to_string();
-        self.name_input.update(cx, |st, cx| {
-            st.set_value(preset.alias.clone(), window, cx);
-        });
-        self.host_input.update(cx, |st, cx| {
-            st.set_value(preset.alias.clone(), window, cx);
-        });
-        self.user_input.update(cx, |st, cx| {
-            st.set_value(preset.user.clone().unwrap_or_default(), window, cx);
-        });
-        self.port_input.update(cx, |st, cx| {
-            st.set_value(
-                preset
-                    .port
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "22".into()),
-                window,
-                cx,
-            );
-        });
-        self.identity_input.update(cx, |st, cx| {
-            st.set_value(preset.identity_file.clone().unwrap_or_default(), window, cx);
-        });
-        self.status_banner = Some((
-            true,
-            format!(
-                "Loaded SSH config for `{}` — customize or test connection below.",
-                preset.alias
-            ),
-        ));
-        cx.notify();
-    }
-
-    fn load_for_edit(
-        &mut self,
-        env: &EnvironmentEntry,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if env.is_local() {
-            return;
-        }
-        self.editing_id = Some(env.id);
-        self.selected_preset = None;
-        self.selected_icon = env.effective_icon_key().to_string();
-        self.selected_color = env
-            .icon_color
-            .clone()
-            .filter(|c| !c.is_empty())
-            .unwrap_or_else(|| "primary".to_string());
-        self.name_input.update(cx, |st, cx| {
-            st.set_value(env.name.clone(), window, cx);
-        });
-        match &env.kind {
-            EnvironmentKind::Local => {}
-            EnvironmentKind::Ssh {
-                host,
-                user,
-                port,
-                identity_file,
-            } => {
-                self.form_tab = EnvFormTab::Ssh;
-                self.host_input
-                    .update(cx, |st, cx| st.set_value(host.clone(), window, cx));
-                self.user_input
-                    .update(cx, |st, cx| st.set_value(user.clone(), window, cx));
-                self.port_input
-                    .update(cx, |st, cx| st.set_value(port.to_string(), window, cx));
-                self.identity_input.update(cx, |st, cx| {
-                    st.set_value(identity_file.clone().unwrap_or_default(), window, cx);
-                });
-            }
-            EnvironmentKind::Cloud {
-                provider,
-                org,
-                env_id,
-            } => {
-                self.form_tab = EnvFormTab::Cloud;
-                self.cloud_provider = *provider;
-                self.org_input.update(cx, |st, cx| {
-                    st.set_value(org.clone().unwrap_or_default(), window, cx);
-                });
-                self.env_id_input.update(cx, |st, cx| {
-                    st.set_value(env_id.clone().unwrap_or_default(), window, cx);
-                });
-            }
-        }
-        self.status_banner = Some((true, format!("Editing `{}`", env.name)));
-        cx.notify();
-    }
-
-    fn reset_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editing_id = None;
-        self.selected_preset = None;
-        self.selected_icon = match self.form_tab {
-            EnvFormTab::Ssh => "server".to_string(),
-            EnvFormTab::Cloud => "cloud".to_string(),
-        };
-        self.selected_color = "primary".to_string();
-        for input in [
-            &self.name_input,
-            &self.host_input,
-            &self.user_input,
-            &self.identity_input,
-            &self.org_input,
-            &self.env_id_input,
-        ] {
-            input.update(cx, |st, cx| st.set_value(String::new(), window, cx));
-        }
-        self.port_input
-            .update(cx, |st, cx| st.set_value("22".to_string(), window, cx));
-        self.status_banner = None;
-        cx.notify();
-    }
-
-    fn build_entry(&self, cx: &App) -> EnvironmentEntry {
-        let raw_name = self.name_input.read(cx).value().trim().to_string();
-        let id = self.editing_id.unwrap_or_else(Uuid::new_v4);
-        let icon = Some(self.selected_icon.clone());
-        let icon_color = (self.selected_color != "primary").then(|| self.selected_color.clone());
-        match self.form_tab {
-            EnvFormTab::Ssh => {
-                let host = self.host_input.read(cx).value().trim().to_string();
-                let user = self.user_input.read(cx).value().trim().to_string();
-                let port = self
-                    .port_input
-                    .read(cx)
-                    .value()
-                    .trim()
-                    .parse::<u16>()
-                    .unwrap_or(22);
-                let identity = self.identity_input.read(cx).value().trim().to_string();
-                let name = if raw_name.is_empty() {
-                    if host.is_empty() {
-                        "SSH Environment".into()
-                    } else {
-                        format!("{host} (SSH)")
-                    }
-                } else {
-                    raw_name
-                };
-                EnvironmentEntry {
-                    id,
-                    name,
-                    kind: EnvironmentKind::Ssh {
-                        host,
-                        user,
-                        port,
-                        identity_file: (!identity.is_empty()).then_some(identity),
-                    },
-                    icon,
-                    icon_color: icon_color.clone(),
-                }
-            }
-            EnvFormTab::Cloud => {
-                let org = self.org_input.read(cx).value().trim().to_string();
-                let env_id = self.env_id_input.read(cx).value().trim().to_string();
-                let name = if raw_name.is_empty() {
-                    self.cloud_provider.label().to_string()
-                } else {
-                    raw_name
-                };
-                EnvironmentEntry {
-                    id,
-                    name,
-                    kind: EnvironmentKind::Cloud {
-                        provider: self.cloud_provider,
-                        org: (!org.is_empty()).then_some(org),
-                        env_id: (!env_id.is_empty()).then_some(env_id),
-                    },
-                    icon,
-                    icon_color,
-                }
-            }
-        }
-    }
-
-    fn run_connection_test(
-        &mut self,
-        entry: EnvironmentEntry,
-        save_on_success: bool,
-        cx: &mut Context<Self>,
-    ) {
-        if self.testing {
-            return;
-        }
-        self.testing = true;
-        self.status_banner = Some((true, format!("Checking `{}`…", entry.name)));
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let entry_for_check = entry.clone();
-            let result = cx
-                .background_spawn(async move { entry_for_check.check_connection() })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                this.testing = false;
-                match result {
-                    Ok((title, detail)) => {
-                        if save_on_success {
-                            let name = entry.name.clone();
-                            let editing = this.editing_id.is_some();
-                            cx.update_global::<SettingsStore, _>(|store, _| {
-                                store.update(|s| {
-                                    if let Some(existing) =
-                                        s.environments.iter_mut().find(|e| e.id == entry.id)
-                                    {
-                                        *existing = entry.clone();
-                                    } else {
-                                        s.environments.push(entry.clone());
-                                    }
-                                });
-                            });
-                            this.editing_id = None;
-                            this.selected_preset = None;
-                            this.status_banner = Some((
-                                true,
-                                if editing {
-                                    format!("Updated {name} — {title}")
-                                } else {
-                                    format!("Added {name} — {title}")
-                                },
-                            ));
-                        } else {
-                            this.status_banner = Some((true, format!("{title} — {detail}")));
-                        }
-                    }
-                    Err((title, detail)) => {
-                        this.status_banner = Some((false, format!("{title}: {detail}")));
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 
@@ -414,6 +108,17 @@ impl Render for EnvironmentsSettingsPage {
         let active_env = cx.global::<SettingsStore>().settings.active_environment;
         let preview_entry = self.build_entry(cx);
         let is_editing = self.editing_id.is_some();
+        // Whether each SSH computer's agents are signed in, asked once the page shows.
+        if !self.checked_once {
+            self.checked_once = true;
+            self.check_sign_ins(envs.clone(), cx);
+        }
+        let rows: Vec<Option<AnyElement>> = envs
+            .iter()
+            .enumerate()
+            .map(|(ix, env)| self.render_sign_ins(ix, env, &theme, cx))
+            .collect();
+        let mut sign_in_rows = rows.into_iter();
 
         v_flex()
             .size_full()
@@ -423,16 +128,14 @@ impl Render for EnvironmentsSettingsPage {
                 v_flex()
                     .gap(px(4.0))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Environments"),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("Your local PC is onboarded by default. Import existing ~/.ssh/config hosts, add custom SSH remotes, or connect Claude / Codex Cloud agent environments."),
+                        bellona_components::hint_label(
+                            "hint-environments",
+                            "Environments",
+                            "Your local PC is onboarded by default. Import existing ~/.ssh/config hosts, add custom SSH remotes, or connect Claude / Codex Cloud agent environments.",
+                            cx,
+                        )
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
             .child(
@@ -447,6 +150,7 @@ impl Render for EnvironmentsSettingsPage {
                         let icon_color = color_for_key(env.icon_color.as_deref(), &theme);
                         let env_for_test = env.clone();
                         let env_for_edit = env.clone();
+                        let sign_ins = sign_in_rows.next().flatten();
                         SquircleCard::new()
                             .padding(px(12.0))
                             .child(
@@ -494,12 +198,15 @@ impl Render for EnvironmentsSettingsPage {
                                             .gap(px(6.0))
                                             .items_center()
                                             .child(
-                                                Button::new(("env-test-card", ix))
-                                                    .xsmall()
+                                                Button::new(("env-test-card", ix)).sm().quiet()
                                                     .ghost()
                                                     .cursor_pointer()
                                                     .label("Test")
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.check_sign_ins(
+                                                            vec![env_for_test.clone()],
+                                                            cx,
+                                                        );
                                                         this.run_connection_test(
                                                             env_for_test.clone(),
                                                             false,
@@ -509,8 +216,7 @@ impl Render for EnvironmentsSettingsPage {
                                             )
                                             .when(!is_local, |row| {
                                                 row.child(
-                                                    Button::new(("env-edit-card", ix))
-                                                        .xsmall()
+                                                    Button::new(("env-edit-card", ix)).sm().quiet()
                                                         .ghost()
                                                         .cursor_pointer()
                                                         .label("Edit")
@@ -526,8 +232,7 @@ impl Render for EnvironmentsSettingsPage {
                                                 )
                                             })
                                             .child(
-                                                Button::new(("env-default", ix))
-                                                    .xsmall()
+                                                Button::new(("env-default", ix)).sm()
                                                     .when(is_default, |b| b.primary())
                                                     .when(!is_default, |b| b.outline())
                                                     .cursor_pointer()
@@ -569,6 +274,7 @@ impl Render for EnvironmentsSettingsPage {
                                             }),
                                     ),
                             )
+                            .when_some(sign_ins, |card, rows| card.child(rows))
                     })),
             )
             .child(
@@ -595,8 +301,7 @@ impl Render for EnvironmentsSettingsPage {
                                         h_flex()
                                             .gap(px(6.0))
                                             .child(
-                                                Button::new("env-tab-ssh")
-                                                    .xsmall()
+                                                Button::new("env-tab-ssh").sm()
                                                     .when(self.form_tab == EnvFormTab::Ssh, |b| {
                                                         b.primary()
                                                     })
@@ -615,8 +320,7 @@ impl Render for EnvironmentsSettingsPage {
                                                     })),
                                             )
                                             .child(
-                                                Button::new("env-tab-cloud")
-                                                    .xsmall()
+                                                Button::new("env-tab-cloud").sm()
                                                     .when(self.form_tab == EnvFormTab::Cloud, |b| {
                                                         b.primary()
                                                     })
@@ -674,8 +378,7 @@ impl Render for EnvironmentsSettingsPage {
                                         .children(CloudEnvironmentProvider::ALL.into_iter().enumerate().map(
                                             |(ix, prov)| {
                                                 let active = self.cloud_provider == prov;
-                                                Button::new(("cloud-prov", ix))
-                                                    .xsmall()
+                                                Button::new(("cloud-prov", ix)).sm()
                                                     .when(active, |b| b.primary())
                                                     .when(!active, |b| b.outline())
                                                     .cursor_pointer()
@@ -754,8 +457,7 @@ impl Render for EnvironmentsSettingsPage {
                                     .gap(px(8.0))
                                     .when(is_editing, |row| {
                                         row.child(
-                                            Button::new("env-cancel-edit")
-                                                .small()
+                                            Button::new("env-cancel-edit").sm().quiet()
                                                 .ghost()
                                                 .cursor_pointer()
                                                 .label("Cancel")
@@ -765,9 +467,7 @@ impl Render for EnvironmentsSettingsPage {
                                         )
                                     })
                                     .child(
-                                        Button::new("env-test")
-                                            .small()
-                                            .outline()
+                                        Button::new("env-test").sm()
                                             .cursor_pointer()
                                             .label(if self.testing {
                                                 "Testing…"
@@ -780,8 +480,7 @@ impl Render for EnvironmentsSettingsPage {
                                             })),
                                     )
                                     .child(
-                                        Button::new("env-save")
-                                            .small()
+                                        Button::new("env-save").sm().strong()
                                             .primary()
                                             .cursor_pointer()
                                             .label(if is_editing {
@@ -800,394 +499,17 @@ impl Render for EnvironmentsSettingsPage {
     }
 }
 
-impl EnvironmentsSettingsPage {
-    fn render_icon_picker(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let weak = cx.entity().downgrade();
-        let current_icon = self.selected_icon.clone();
-        let current_color = self.selected_color.clone();
-        let preview_color = color_for_key(Some(&current_color), theme);
+/// What a button on a sign-in under way does.
+type CardAction = dyn Fn(&mut EnvironmentsSettingsPage, &mut Context<EnvironmentsSettingsPage>);
 
-        h_flex()
-            .gap(px(10.0))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Icon"),
-                    )
-                    .child(
-                        Popover::new("env-icon-popover")
-                            .p(px(6.0))
-                            .anchor(Anchor::TopLeft)
-                            .trigger(
-                                Button::new("env-icon-dropdown")
-                                    .small()
-                                    .outline()
-                                    .cursor_pointer()
-                                    .icon(icon_for_key(&current_icon))
-                                    .label(icon_label_for_key(&current_icon))
-                                    .dropdown_caret(true),
-                            )
-                            .content(move |_, _window, cx| {
-                                let t = cx.theme();
-                                let pop_state = cx.entity().clone();
-                                v_flex()
-                                    .min_w(px(200.0))
-                                    .max_h(px(300.0))
-                                    .overflow_y_scrollbar()
-                                    .gap(px(2.0))
-                                    .children(ENVIRONMENT_ICONS.iter().enumerate().map(
-                                        |(ix, (key, label, icon))| {
-                                            let w = weak.clone();
-                                            let st = pop_state.clone();
-                                            let key_owned = (*key).to_string();
-                                            let checked = current_icon == *key;
-                                            ListItem::new(("env-icon-opt", ix))
-                                                .w_full()
-                                                .px(px(8.0))
-                                                .py(px(6.0))
-                                                .rounded(radius::CONTROL)
-                                                .selected(checked)
-                                                .cursor_pointer()
-                                                .on_click(move |_, window, cx| {
-                                                    st.update(cx, |s, cx| s.dismiss(window, cx));
-                                                    let _ = w.update(cx, |this, cx| {
-                                                        this.selected_icon = key_owned.clone();
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .justify_between()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .child(
-                                                            h_flex()
-                                                                .items_center()
-                                                                .gap(px(8.0))
-                                                                .child(
-                                                                    Icon::new(*icon)
-                                                                        .size(px(14.0))
-                                                                        .text_color(t.foreground),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(t.foreground)
-                                                                        .child(*label),
-                                                                ),
-                                                        )
-                                                        .when(checked, |row| {
-                                                            row.child(
-                                                                Icon::new(IconName::Check)
-                                                                    .size_3()
-                                                                    .text_color(t.foreground),
-                                                            )
-                                                        }),
-                                                )
-                                        },
-                                    ))
-                                    .into_any_element()
-                            }),
-                    ),
-            )
-            .child({
-                let weak = cx.entity().downgrade();
-                let current_color = self.selected_color.clone();
-                v_flex()
-                    .flex_1()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("Icon Color"),
-                    )
-                    .child(
-                        Popover::new("env-color-popover")
-                            .p(px(6.0))
-                            .anchor(Anchor::TopLeft)
-                            .trigger(
-                                Button::new("env-color-dropdown")
-                                    .small()
-                                    .outline()
-                                    .cursor_pointer()
-                                    .dropdown_caret(true)
-                                    .child(
-                                        h_flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .w(px(10.0))
-                                                    .h(px(10.0))
-                                                    .rounded_full()
-                                                    .bg(preview_color),
-                                            )
-                                            .child(color_label_for_key(&current_color)),
-                                    ),
-                            )
-                            .content(move |_, _window, cx| {
-                                let t = cx.theme();
-                                let pop_state = cx.entity().clone();
-                                v_flex()
-                                    .min_w(px(190.0))
-                                    .max_h(px(300.0))
-                                    .overflow_y_scrollbar()
-                                    .gap(px(2.0))
-                                    .children(ENVIRONMENT_COLORS.iter().enumerate().map(
-                                        |(ix, (key, label))| {
-                                            let w = weak.clone();
-                                            let st = pop_state.clone();
-                                            let key_owned = (*key).to_string();
-                                            let checked = current_color == *key;
-                                            let swatch = color_for_key(Some(key), t);
-                                            ListItem::new(("env-color-opt", ix))
-                                                .w_full()
-                                                .px(px(8.0))
-                                                .py(px(6.0))
-                                                .rounded(radius::CONTROL)
-                                                .selected(checked)
-                                                .cursor_pointer()
-                                                .on_click(move |_, window, cx| {
-                                                    st.update(cx, |s, cx| s.dismiss(window, cx));
-                                                    let _ = w.update(cx, |this, cx| {
-                                                        this.selected_color = key_owned.clone();
-                                                        cx.notify();
-                                                    });
-                                                })
-                                                .child(
-                                                    h_flex()
-                                                        .w_full()
-                                                        .justify_between()
-                                                        .items_center()
-                                                        .gap(px(8.0))
-                                                        .child(
-                                                            h_flex()
-                                                                .items_center()
-                                                                .gap(px(8.0))
-                                                                .child(
-                                                                    div()
-                                                                        .w(px(10.0))
-                                                                        .h(px(10.0))
-                                                                        .rounded_full()
-                                                                        .bg(swatch),
-                                                                )
-                                                                .child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(t.foreground)
-                                                                        .child(*label),
-                                                                ),
-                                                        )
-                                                        .when(checked, |row| {
-                                                            row.child(
-                                                                Icon::new(IconName::Check)
-                                                                    .size_3()
-                                                                    .text_color(t.foreground),
-                                                            )
-                                                        }),
-                                                )
-                                        },
-                                    ))
-                                    .into_any_element()
-                            }),
-                    )
-            })
-    }
-
-    fn render_ssh_presets(
-        &self,
-        envs: &[EnvironmentEntry],
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let weak = cx.entity().downgrade();
-        let presets = self.ssh_presets.clone();
-        let selected = self.selected_preset.clone();
-        let envs_snapshot = envs.to_vec();
-        let trigger_label = selected
-            .clone()
-            .unwrap_or_else(|| "Select from ~/.ssh/config…".to_string());
-
-        v_flex()
-            .gap(px(4.0))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child("Existing SSH connections (~/.ssh/config)"),
-            )
-            .child(
-                h_flex()
-                    .gap(px(8.0))
-                    .items_center()
-                    .child(
-                        Popover::new("ssh-preset-popover")
-                            .p(px(6.0))
-                            .anchor(Anchor::TopLeft)
-                            .trigger(
-                                Button::new("ssh-preset-dropdown")
-                                    .small()
-                                    .outline()
-                                    .cursor_pointer()
-                                    .icon(IconName::Server)
-                                    .label(trigger_label)
-                                    .dropdown_caret(true),
-                            )
-                            .content(move |_, _window, cx| {
-                                let t = cx.theme();
-                                let pop_state = cx.entity().clone();
-                                if presets.is_empty() {
-                                    return div()
-                                        .min_w(px(240.0))
-                                        .px(px(8.0))
-                                        .py(px(6.0))
-                                        .text_xs()
-                                        .text_color(t.muted_foreground)
-                                        .child("No hosts found in ~/.ssh/config")
-                                        .into_any_element();
-                                }
-                                v_flex()
-                                    .min_w(px(280.0))
-                                    .max_h(px(300.0))
-                                    .overflow_y_scrollbar()
-                                    .gap(px(2.0))
-                                    .children(presets.iter().enumerate().map(|(ix, preset)| {
-                                        let already_added =
-                                            envs_snapshot.iter().any(|e| match &e.kind {
-                                                EnvironmentKind::Ssh { host, .. } => {
-                                                    host.eq_ignore_ascii_case(&preset.alias)
-                                                        || preset.host_name.as_deref().is_some_and(
-                                                            |hn| host.eq_ignore_ascii_case(hn),
-                                                        )
-                                                }
-                                                _ => false,
-                                            });
-                                        let detail = format!(
-                                            "{}{}{}",
-                                            preset
-                                                .user
-                                                .as_deref()
-                                                .map(|u| format!("{u}@"))
-                                                .unwrap_or_default(),
-                                            preset.host_name.as_deref().unwrap_or(&preset.alias),
-                                            preset
-                                                .port
-                                                .map(|p| format!(":{p}"))
-                                                .unwrap_or_default()
-                                        );
-                                        let w = weak.clone();
-                                        let st = pop_state.clone();
-                                        let preset_clone = preset.clone();
-                                        let checked = selected.as_deref() == Some(&preset.alias);
-                                        ListItem::new(("ssh-preset-opt", ix))
-                                            .w_full()
-                                            .px(px(8.0))
-                                            .py(px(6.0))
-                                            .rounded(radius::CONTROL)
-                                            .selected(checked)
-                                            .cursor_pointer()
-                                            .on_click(move |_, window, cx| {
-                                                st.update(cx, |s, cx| s.dismiss(window, cx));
-                                                let _ = w.update(cx, |this, cx| {
-                                                    this.apply_ssh_preset(
-                                                        &preset_clone,
-                                                        window,
-                                                        cx,
-                                                    );
-                                                });
-                                            })
-                                            .child(
-                                                h_flex()
-                                                    .w_full()
-                                                    .justify_between()
-                                                    .items_center()
-                                                    .gap(px(10.0))
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap(px(8.0))
-                                                            .child(
-                                                                Icon::new(IconName::Server)
-                                                                    .size(px(13.0))
-                                                                    .text_color(t.muted_foreground),
-                                                            )
-                                                            .child(
-                                                                v_flex()
-                                                                    .gap(px(1.0))
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .font_weight(
-                                                                                FontWeight::MEDIUM,
-                                                                            )
-                                                                            .text_color(
-                                                                                t.foreground,
-                                                                            )
-                                                                            .child(
-                                                                                preset
-                                                                                    .alias
-                                                                                    .clone(),
-                                                                            ),
-                                                                    )
-                                                                    .child(
-                                                                        div()
-                                                                            .text_xs()
-                                                                            .text_color(
-                                                                                t.muted_foreground,
-                                                                            )
-                                                                            .child(detail),
-                                                                    ),
-                                                            ),
-                                                    )
-                                                    .child(
-                                                        h_flex()
-                                                            .items_center()
-                                                            .gap(px(6.0))
-                                                            .when(already_added, |el| {
-                                                                el.child(
-                                                                    div()
-                                                                        .text_xs()
-                                                                        .text_color(
-                                                                            t.muted_foreground,
-                                                                        )
-                                                                        .child("Added"),
-                                                                )
-                                                            })
-                                                            .when(checked, |el| {
-                                                                el.child(
-                                                                    Icon::new(IconName::Check)
-                                                                        .size_3()
-                                                                        .text_color(t.foreground),
-                                                                )
-                                                            }),
-                                                    ),
-                                            )
-                                    }))
-                                    .into_any_element()
-                            }),
-                    )
-                    .child(
-                        Button::new("ssh-rescan")
-                            .small()
-                            .ghost()
-                            .cursor_pointer()
-                            .label(if self.scanning_ssh {
-                                "Scanning…"
-                            } else {
-                                "Rescan"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_ssh_presets(cx);
-                            })),
-                    ),
-            )
+/// A status color that reads as text: themes differ in whether the base or its
+/// `*_foreground` is the vivid one, so take whichever stands out from the background.
+fn readable(base: Hsla, foreground: Hsla, theme: &Theme) -> Hsla {
+    let bg = theme.background.l;
+    if foreground.s > 0.3 && (foreground.l - bg).abs() > (base.l - bg).abs() {
+        foreground
+    } else {
+        base
     }
 }
 
@@ -1214,5 +536,5 @@ fn labeled(label: &'static str, state: &Entity<InputState>, label_color: Hsla) -
     v_flex()
         .gap(px(4.0))
         .child(div().text_xs().text_color(label_color).child(label))
-        .child(Input::new(state))
+        .child(Input::new(state).field())
 }

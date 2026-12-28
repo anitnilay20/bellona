@@ -7,6 +7,7 @@
 //! Identity colors only mark identity (border, initial, the agent dot); status is shown by
 //! fills and rings from theme tokens.
 
+use bellona_components::Pressable;
 use std::time::Duration;
 
 use gpui_kit::component::{h_flex, v_flex};
@@ -14,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, Emote, Token},
-    model::{Coordinator, Snapshot, UnixSecs, Worker},
+    model::{Coordinator, Snapshot, UnixSecs, Worker, WorkerStatus},
     text,
 };
 
@@ -81,6 +82,28 @@ pub struct CoordinatorNode {
     gates: Gates,
     label_gap: Pixels,
     on_click: Option<Handler>,
+    /// Any of its workers is running (its ring glows).
+    running: bool,
+    level: u32,
+}
+
+thread_local! {
+    /// The level each coordinator showed last, and how many level-ups played.
+    static LEVELS: std::cell::RefCell<std::collections::HashMap<String, (u32, u32)>> =
+        Default::default();
+}
+
+/// How many level-ups `id` has had since it first showed (a new one plays the halo).
+fn level_ups(id: &str, level: u32) -> u32 {
+    LEVELS.with(|l| {
+        let mut l = l.borrow_mut();
+        let e = l.entry(id.to_string()).or_insert((level, 0));
+        if level > e.0 {
+            e.1 += 1;
+        }
+        e.0 = level;
+        e.1
+    })
 }
 
 impl CoordinatorNode {
@@ -96,6 +119,11 @@ impl CoordinatorNode {
             gates,
             label_gap: px(4.),
             on_click: None,
+            running: c
+                .workers
+                .iter()
+                .any(|w| derive::effective_status(s, c, w) == WorkerStatus::Running),
+            level: c.level as u32,
         }
     }
 
@@ -123,8 +151,10 @@ impl CoordinatorNode {
 }
 
 impl RenderOnce for CoordinatorNode {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = theme(cx);
+        let ambient = bellona_components::motion::ambient(window, cx);
+        let ups = level_ups(&self.id, self.level);
         let accent = identity(&self.id, &theme);
         let badge_fill = self
             .emote
@@ -135,7 +165,10 @@ impl RenderOnce for CoordinatorNode {
             Some(_) => theme.background,
             None => theme.foreground,
         };
-        let motion = self.gates.motion;
+        // Pops follow the gamification gate; the spec's loops only need motion allowed
+        // and the window in front.
+        let motion = self.gates.motion && ambient;
+        let needs_you = self.emote == Emote::NeedsYou;
         let badge = if self.gates.glyphs {
             div()
                 .size(px(17.))
@@ -165,23 +198,37 @@ impl RenderOnce for CoordinatorNode {
                 })
                 .into_any_element()
         };
-        // Full only (spec §8): the badge pops once when the emote changes, then drifts.
-        let badge = if motion && self.gates.glyphs {
-            let pop = div().child(badge).with_animation(
-                SharedString::from(format!("pop-{}-{}", self.id, self.emote.glyph())),
-                Animation::new(Duration::from_millis(500)).with_easing(ease_out_back),
-                |el, d| el.opacity(d.clamp(0.0, 1.0)).mt(px((1.0 - d) * 4.0)),
-            );
-            div()
-                .absolute()
-                .right(px(-6.))
-                .child(pop)
-                .with_animation(
-                    SharedString::from(format!("drift-{}", self.id)),
-                    Animation::new(Duration::from_secs(6)).repeat(),
-                    |el, d| el.top(px(-6. + 1.5 * (d * std::f32::consts::TAU).sin())),
+        // The badge pops once when the emote changes; the needs-you marker then bobs
+        // 3 px every 3.6 s until it is answered. Other marks stand still.
+        let badge = if ambient && self.gates.glyphs {
+            let pop = div().child(badge);
+            let pop = if !motion {
+                pop.into_any_element()
+            } else {
+                pop.with_animation(
+                    SharedString::from(format!("pop-{}-{}", self.id, self.emote.glyph())),
+                    Animation::new(Duration::from_millis(500)).with_easing(ease_out_back),
+                    |el, d| el.opacity(d.clamp(0.0, 1.0)).mt(px((1.0 - d) * 4.0)),
                 )
                 .into_any_element()
+            };
+            let holder = div().absolute().right(px(-6.)).top(px(-6.)).child(pop);
+            if needs_you {
+                holder
+                    .with_animation(
+                        SharedString::from(format!("bob-{}", self.id)),
+                        Animation::new(Duration::from_millis(3600)).repeat(),
+                        |el, d| {
+                            let k = bellona_components::motion::ease_in_out(
+                                1.0 - (2.0 * d - 1.0).abs(),
+                            );
+                            el.top(px(-6. - 3.0 * k))
+                        },
+                    )
+                    .into_any_element()
+            } else {
+                holder.into_any_element()
+            }
         } else if self.gates.glyphs {
             div()
                 .absolute()
@@ -192,17 +239,31 @@ impl RenderOnce for CoordinatorNode {
         } else {
             badge
         };
+        let ok = color(Token::Ok, &theme);
+        let glow = ambient && self.running && !self.selected;
+        let halo = (ups > 0 && self.gates.levels)
+            .then(|| {
+                bellona_components::motion::halo(
+                    SharedString::from(format!("halo-{}-{ups}", self.id)),
+                    theme.ring,
+                    cx,
+                )
+            })
+            .flatten();
         v_flex()
             .id(SharedString::from(format!("node-{}", self.id)))
             .items_center()
             .gap(self.label_gap)
             .when_some(self.on_click, |el, f| {
-                el.cursor_pointer().on_click(move |_, w, cx| f(w, cx))
+                el.pressable().on_click(move |_, w, cx| f(w, cx))
             })
             .tooltip(tip(text::emote_label(self.emote)))
             .child(
                 div()
+                    .id(SharedString::from(format!("node-tile-{}", self.id)))
                     .relative()
+                    // Hover lifts the piece 5 px.
+                    .hover(|s| s.top(px(-5.)))
                     .size(px(40.))
                     .rounded(px(13.))
                     .bg(if self.selected {
@@ -225,15 +286,18 @@ impl RenderOnce for CoordinatorNode {
                     .text_color(accent)
                     .child(initial(&self.id))
                     .child(badge)
+                    .children(halo)
                     .map(|el| {
-                        if motion {
-                            // Breathe: a slow, slight fade, 4 s a cycle.
+                        if glow {
+                            // Running: the ring glows mint, softly, every 3.2 s.
                             el.with_animation(
-                                SharedString::from(format!("breathe-{}", self.id)),
-                                Animation::new(Duration::from_secs(4)).repeat(),
-                                |el, d| {
-                                    let wave = 0.5 - 0.5 * (d * std::f32::consts::TAU).cos();
-                                    el.opacity(1.0 - 0.12 * wave)
+                                SharedString::from(format!("glow-{}", self.id)),
+                                Animation::new(Duration::from_millis(3200)).repeat(),
+                                move |el, d| {
+                                    let k = bellona_components::motion::ease_in_out(
+                                        1.0 - (2.0 * d - 1.0).abs(),
+                                    );
+                                    el.border_1().border_color(ok.opacity(0.25 + 0.5 * k))
                                 },
                             )
                             .into_any_element()
@@ -262,6 +326,9 @@ impl RenderOnce for CoordinatorNode {
 #[derive(IntoElement)]
 pub struct WorkerUnit {
     id: SharedString,
+    running: bool,
+    /// Where it stands among its neighbours: offsets its breathing.
+    index: usize,
     fill: Token,
     ring: Option<Token>,
     agent: String,
@@ -270,9 +337,12 @@ pub struct WorkerUnit {
 
 impl WorkerUnit {
     pub fn new(s: &Snapshot, c: &Coordinator, w: &Worker) -> Self {
-        let style = derive::unit_style(derive::effective_status(s, c, w));
+        let status = derive::effective_status(s, c, w);
+        let style = derive::unit_style(status);
         Self {
             id: format!("unit-{}-{}", c.id, w.slug).into(),
+            running: status == WorkerStatus::Running && s.workspace.paused.is_none(),
+            index: c.workers.iter().position(|x| x.slug == w.slug).unwrap_or(0),
             fill: style.fill,
             ring: style.ring,
             agent: w.agent.clone(),
@@ -282,9 +352,13 @@ impl WorkerUnit {
 }
 
 impl RenderOnce for WorkerUnit {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = theme(cx);
-        div()
+        let breathe = self.running && bellona_components::motion::ambient(window, cx);
+        // Neighbours breathe 0.5 s and 1.1 s apart.
+        let shift = [0.0, 0.5, 1.1][self.index % 3] / 3.4;
+        let anim_id = SharedString::from(format!("{}-breathe", self.id));
+        let unit = div()
             .id(self.id)
             .flex_none()
             .size(px(10.))
@@ -302,7 +376,25 @@ impl RenderOnce for WorkerUnit {
                     .size(px(3.))
                     .rounded_full()
                     .bg(agent_color(&self.agent, &theme)),
-            )
+            );
+        if !breathe {
+            return unit.into_any_element();
+        }
+        // Running: 1 → 1.16 → 1 in size and 1 → 0.78 → 1 in opacity, 3.4 s, about its
+        // centre (negative margins keep its place).
+        unit.with_animation(
+            anim_id,
+            Animation::new(Duration::from_millis(3400)).repeat(),
+            move |el, d| {
+                let t = (d + shift).fract();
+                let k = bellona_components::motion::ease_in_out(1.0 - (2.0 * t - 1.0).abs());
+                let grow = 10.0 * 0.16 * k;
+                el.size(px(10.0 + grow))
+                    .m(px(-grow / 2.0))
+                    .opacity(1.0 - 0.22 * k)
+            },
+        )
+        .into_any_element()
     }
 }
 

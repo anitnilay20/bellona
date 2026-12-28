@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["vendor"]
 members = [
     "crates/bellona-components",
     "crates/bellona-core",
@@ -10,6 +11,8 @@ members = [
     "crates/chat-ui",
     "crates/ide-core",
     "crates/ide-ui",
+    "crates/onboarding-core",
+    "crates/onboarding-ui",
     "crates/orchestrator-core",
     "crates/orchestrator-ui",
     "crates/terminal-core",
@@ -35,3 +38,9 @@ gpui-kit = { version = "1", features = ["gpui-fast"] }
 
 [profile.dev.package."*"]
 opt-level = 2
+
+# A local copy of the UI kit's component library with Bellona's design sizes
+# (switch, menus, popover corners, button label sizes). See
+# vendor/gpui-component/BELLONA-PATCHES.md.
+[patch.crates-io]
+gpui-component = { path = "vendor/gpui-component" }

@@ -16,6 +16,7 @@ pub struct Sidebar {
     footer: Option<AnyElement>,
     on_close: Option<crate::ClickHandler>,
     fill: bool,
+    headless: bool,
     children: Vec<AnyElement>,
 }
 
@@ -28,6 +29,7 @@ impl Sidebar {
             footer: None,
             on_close: None,
             fill: false,
+            headless: false,
             children: Vec::new(),
         }
     }
@@ -51,6 +53,12 @@ impl Sidebar {
     /// list), with no padding, instead of a padded, scrolling column of rows.
     pub fn fill(mut self, fill: bool) -> Self {
         self.fill = fill;
+        self
+    }
+
+    /// No header row: the rows start at the top (the collapse button goes in the footer).
+    pub fn headless(mut self, headless: bool) -> Self {
+        self.headless = headless;
         self
     }
 
@@ -83,39 +91,41 @@ impl RenderOnce for Sidebar {
             .border_1()
             .border_color(t.border)
             .overflow_hidden()
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .items_center()
-                    .px(px(12.0))
-                    .py(px(10.0))
-                    .border_b_1()
-                    .border_color(t.border)
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.foreground)
-                            .child(self.title),
-                    )
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .when_some(self.header_action, |row, act| row.child(act))
-                            .child(
-                                IconButton::new(
-                                    "collapse-sidebar-btn",
-                                    IconName::PanelLeft,
-                                    "Collapse Sidebar",
-                                )
-                                .when_some(on_close, |btn, cb| {
-                                    btn.on_click(move |ev, win, cx| cb(ev, win, cx))
-                                }),
-                            ),
-                    ),
-            )
+            .when(!self.headless, |col| {
+                col.child(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .items_center()
+                        .px(px(12.0))
+                        .py(px(10.0))
+                        .border_b_1()
+                        .border_color(t.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.foreground)
+                                .child(self.title),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .when_some(self.header_action, |row, act| row.child(act))
+                                .child(
+                                    IconButton::new(
+                                        "collapse-sidebar-btn",
+                                        IconName::PanelLeft,
+                                        "Collapse Sidebar",
+                                    )
+                                    .when_some(on_close, |btn, cb| {
+                                        btn.on_click(move |ev, win, cx| cb(ev, win, cx))
+                                    }),
+                                ),
+                        ),
+                )
+            })
             .map(|col| {
                 if self.fill {
                     col.child(

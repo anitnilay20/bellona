@@ -1,8 +1,8 @@
 //! The health line (spec §4, §5 main island 1): counts on the left, the orchestrator's
 //! state on the right, or the neutral paused line while the workspace is paused.
 
+use bellona_components::DesignButton as _;
 use gpui_kit::component::{
-    Sizable as _,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -84,9 +84,11 @@ impl RenderOnce for HealthLine {
                 .when_some(self.on_resume, |el, f| {
                     el.child(
                         Button::new("health-resume")
-                            .xsmall()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .label("Resume")
+                            .cursor_pointer()
                             .on_click(move |_, w, cx| f(w, cx)),
                     )
                 });
@@ -142,9 +144,13 @@ impl RenderOnce for HealthLine {
                     .text_color(theme.muted_foreground)
                     .child(div().size(px(6.)).rounded_full().bg(theme.success))
                     .child(if self.routing > 0 {
-                        format!("Orchestrator · free · dispatcher routing {}", self.routing)
+                        format!(
+                            "{} · free · dispatcher routing {}",
+                            crate::words::words().captain,
+                            self.routing
+                        )
                     } else {
-                        "Orchestrator · free".to_string()
+                        format!("{} · free", crate::words::words().captain)
                     }),
             )
     }

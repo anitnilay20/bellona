@@ -1,5 +1,7 @@
 //! ⌘P: type part of a file's path, pick it with the arrow keys and Enter.
 
+use bellona_components::DesignInput as _;
+use bellona_components::Pressable;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -114,7 +116,7 @@ impl Render for QuickOpen {
             .bg(theme.popover)
             .shadow_lg()
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(QuickOpenEvent::Dismiss)))
-            .child(Input::new(&self.input).cleanable(false))
+            .child(Input::new(&self.input).field().cleanable(false))
             .child(if count == 0 {
                 div()
                     .px_2()
@@ -191,6 +193,7 @@ impl Render for QuickOpen {
                                             .text_color(muted)
                                             .child(StyledText::new(dir).with_highlights(dir_hl)),
                                     )
+                                    .pressable()
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.selected = i;
                                         this.confirm(cx);

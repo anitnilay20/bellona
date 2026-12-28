@@ -7,6 +7,8 @@
 //! back to front, so nearer ones cover farther ones. Base rings show status the way the
 //! flat map's fills do, and a ring pulses while a worker runs or something waits on you.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_1_SQRT_2, TAU};
 use std::path::Path;
@@ -16,7 +18,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Theme,
     button::{Button, ButtonVariants as _},
     h_flex,
 };
@@ -29,9 +31,17 @@ use orchestrator_core::{
     text,
 };
 
-use super::{MapState, dashes, line_color};
+use super::{Anchor, MapState, dashes, dim, line_color};
 use crate::command_center::CommandCenter;
+use crate::command_center::Who;
+use crate::command_center::bubbles::Rect;
 use crate::components::{Gates, agent_color, bar, color, identity, tip};
+
+mod palette;
+mod pieces;
+
+use palette::*;
+use pieces::*;
 
 /// World units of table around the layout.
 const MARGIN: f32 = 40.0;
@@ -78,7 +88,7 @@ struct Iso {
 
 impl Iso {
     fn new(map: &MapState, l: &MapLayout, zoom: f32) -> Self {
-        let (w, h) = map.size.get();
+        let (w, h) = map.view();
         let (min, max) = board_rect(l);
         let (cx, cy) = ((min.x + max.x) / 2.0, (min.y + max.y) / 2.0);
         let center = Self {
@@ -243,52 +253,6 @@ fn board_canvas(
     .size_full()
 }
 
-/// The colors of the table, from the theme.
-struct Palette {
-    shadow: Hsla,
-    frame: Hsla,
-    frame_left: Hsla,
-    frame_right: Hsla,
-    felt: Hsla,
-    grid: Hsla,
-    glow: Hsla,
-    tile: Hsla,
-    tile_left: Hsla,
-    tile_right: Hsla,
-    edge: Hsla,
-    base: Hsla,
-    base_side: Hsla,
-}
-
-impl Palette {
-    fn new(theme: &Theme) -> Self {
-        let dark = theme.is_dark();
-        let frame = shade(theme.muted, if dark { 0.06 } else { -0.05 });
-        let felt = shade(theme.background, if dark { 0.03 } else { -0.035 });
-        let tile = shade(felt, if dark { 0.055 } else { 0.045 });
-        let base = if dark {
-            shade(theme.muted, 0.12)
-        } else {
-            shade(theme.background, -0.01)
-        };
-        Self {
-            shadow: hsla(0.0, 0.0, 0.0, if dark { 0.32 } else { 0.10 }),
-            frame,
-            frame_left: shade(frame, if dark { -0.07 } else { -0.12 }),
-            frame_right: shade(frame, if dark { -0.12 } else { -0.2 }),
-            felt,
-            grid: theme.foreground.opacity(0.05),
-            glow: hsla(0.0, 0.0, 1.0, if dark { 0.035 } else { 0.4 }),
-            tile,
-            tile_left: shade(tile, if dark { -0.07 } else { -0.1 }),
-            tile_right: shade(tile, if dark { -0.11 } else { -0.16 }),
-            edge: hsla(0.0, 0.0, 1.0, if dark { 0.10 } else { 0.7 }),
-            base,
-            base_side: shade(base, if dark { -0.1 } else { -0.16 }),
-        }
-    }
-}
-
 /// A slab: its top face `top` (back, right, front, left) and its two front sides, `depth`
 /// pixels down.
 fn slab(shapes: &mut Vec<Shape>, top: [(f32, f32); 4], depth: f32, colors: (Hsla, Hsla, Hsla)) {
@@ -342,110 +306,6 @@ enum Role {
     Worker,
 }
 
-/// The built-in piece for `role`, in `accent`.
-fn builtin(cache: &mut HashMap<String, Arc<Image>>, role: Role, accent: Hsla) -> Arc<Image> {
-    let (name, svg) = match role {
-        Role::Orchestrator => ("orchestrator", ORCHESTRATOR_SVG),
-        Role::Coordinator => ("coordinator", COORDINATOR_SVG),
-        Role::Worker => ("worker", WORKER_SVG),
-    };
-    let white = hsla(0.0, 0.0, 1.0, 1.0);
-    let black = hsla(0.0, 0.0, 0.0, 1.0);
-    let main = hex(accent.into());
-    let key = format!("builtin:{name}:{main}");
-    cache
-        .entry(key)
-        .or_insert_with(|| {
-            let svg = svg
-                .replace("{{accent_light}}", &hex(mix(accent, white, 0.4)))
-                .replace("{{accent_dark}}", &hex(mix(accent, black, 0.35)))
-                .replace("{{accent}}", &main);
-            Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()))
-        })
-        .clone()
-}
-
-/// A project's own piece, read again when the file changes. `None` when it can't be read
-/// or isn't an SVG.
-fn from_file(cache: &mut HashMap<String, Arc<Image>>, path: &Path) -> Option<Arc<Image>> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > 1_000_000 {
-        return None;
-    }
-    let key = format!("file:{}:{:?}", path.display(), meta.modified().ok());
-    if let Some(image) = cache.get(&key) {
-        return Some(image.clone());
-    }
-    let svg = sized(&std::fs::read_to_string(path).ok()?)?;
-    let image = Arc::new(Image::from_bytes(ImageFormat::Svg, svg.into_bytes()));
-    cache.insert(key, image.clone());
-    Some(image)
-}
-
-/// The range of `name="…"` (or `'…'`) in an SVG's opening tag, with the space before it,
-/// and its value.
-fn attr(tag: &str, name: &str) -> Option<(std::ops::Range<usize>, String)> {
-    let mut from = 0;
-    while let Some(i) = tag[from..].find(name) {
-        let start = from + i;
-        from = start + name.len();
-        let before = tag[..start].chars().next_back();
-        if !before.is_some_and(char::is_whitespace) {
-            continue;
-        }
-        let rest = tag[from..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else {
-            continue;
-        };
-        let rest = rest.trim_start();
-        let quote = rest.chars().next().filter(|q| *q == '"' || *q == '\'')?;
-        let body = &rest[1..];
-        let close = body.find(quote)?;
-        let value_end = tag.len() - body.len() + close + 1;
-        return Some((start - 1..value_end, body[..close].to_string()));
-    }
-    None
-}
-
-/// The SVG with its size set to 192 px on its longer side, so it stays sharp when a piece
-/// is drawn large (pictures are rasterized at their own size). `None`: not an SVG.
-fn sized(svg: &str) -> Option<String> {
-    let start = svg.find("<svg")?;
-    svg.rfind("</svg>")?;
-    let end = start + svg[start..].find('>')?;
-    let mut tag = svg[start..end].to_string();
-    let number = |v: &str| v.trim().trim_end_matches("px").trim().parse::<f32>().ok();
-    let view_box = attr(&tag, "viewBox").and_then(|(_, v)| {
-        let n: Vec<f32> = v
-            .split(|c: char| c.is_whitespace() || c == ',')
-            .filter_map(|s| s.parse().ok())
-            .collect();
-        (n.len() == 4 && n[2] > 0.0 && n[3] > 0.0).then(|| (n[2], n[3]))
-    });
-    let width = attr(&tag, "width").and_then(|(_, v)| number(&v));
-    let height = attr(&tag, "height").and_then(|(_, v)| number(&v));
-    let (w, h) = match (view_box, width, height) {
-        (Some(vb), _, _) => vb,
-        (None, Some(w), Some(h)) if w > 0.0 && h > 0.0 => {
-            tag.push_str(&format!(" viewBox=\"0 0 {w} {h}\""));
-            (w, h)
-        }
-        _ => return Some(svg.to_string()),
-    };
-    for name in ["width", "height"] {
-        if let Some((range, _)) = attr(&tag, name) {
-            tag.replace_range(range, "");
-        }
-    }
-    let scale = 192.0 / w.max(h);
-    tag.push_str(&format!(
-        " width=\"{:.0}\" height=\"{:.0}\"",
-        w * scale,
-        h * scale
-    ));
-    Some(format!("{}{tag}{}", &svg[..start], &svg[end..]))
-}
-
 /// One piece and what floats with it, anchored where it stands; sorted back to front.
 struct Placed {
     depth: f32,
@@ -463,7 +323,7 @@ impl CommandCenter {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let zoom = self.map.zoom.unwrap_or_else(|| fit(l, self.map.size.get()));
+        let zoom = self.map.zoom.unwrap_or_else(|| fit(l, self.map.view()));
         let iso = Iso::new(&self.map, l, zoom);
         let pal = Palette::new(theme);
         // Pieces shrink less than the board, so they stay readable when it's zoomed out.
@@ -565,8 +425,12 @@ impl CommandCenter {
                     Some((5.0, 4.0)),
                 ));
             }
-            // The placard hangs on the tile's front corner.
+            // The placard hangs on the tile's front corner (one project: the map's
+            // bottom pill names it instead).
             let (fx, fy) = (q[2].0, q[2].1 + tile_depth + 6.0);
+            if l.plates.len() < 2 {
+                continue;
+            }
             placards.push(
                 h_flex()
                     .absolute()
@@ -622,10 +486,15 @@ impl CommandCenter {
                                         "new-coordinator-{}",
                                         project.id
                                     )))
-                                    .xsmall()
+                                    .icon_sm()
+                                    .dim()
                                     .ghost()
                                     .icon(IconName::Plus)
-                                    .tooltip(format!("New coordinator in {}", project.name))
+                                    .tooltip(format!(
+                                        "New {} in {}",
+                                        project.names.mate, project.name
+                                    ))
+                                    .cursor_pointer()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.new_coordinator(&pid, window, cx)
                                     })),
@@ -660,8 +529,31 @@ impl CommandCenter {
 
         let mut pieces: Vec<Placed> = Vec::new();
         let mut pulsing = false;
-        let selected = self.map.selected.clone();
+        // The open drawer's Mate is the selected piece (the drawer replaced the card).
+        let selected = self
+            .drawer
+            .as_ref()
+            .and_then(|d| d.who.mate().map(str::to_string));
+        let focus = self.map.focus.clone();
+        self.map.anchors.clear();
+        let hovered = self.map.hovered.clone();
         let this = cx.entity().downgrade();
+        // Hovering a piece rings it and brightens its plate.
+        let hover = |key: String| {
+            let this = this.clone();
+            move |on: &bool, _: &mut Window, cx: &mut App| {
+                let _ = this.update(cx, |this, cx| {
+                    if *on {
+                        this.map.hovered = Some(key.clone());
+                    } else if this.map.hovered.as_deref() == Some(key.as_str()) {
+                        this.map.hovered = None;
+                    } else {
+                        return;
+                    }
+                    cx.notify();
+                });
+            }
+        };
         let show_slugs = zoom >= 1.6;
         // Name plates go over every piece, so a ring of workers never hides one.
         let mut labels: Vec<AnyElement> = Vec::new();
@@ -687,16 +579,42 @@ impl CommandCenter {
             theme.foreground.opacity(0.7),
             2.0,
         );
+        let orch_hovered = hovered.as_deref() == Some("orchestrator");
+        if orch_hovered {
+            shapes.push(Shape::Outline(
+                ellipse(center, 30.0 * sz * 1.3, 30.0 * sz * 0.65),
+                theme.foreground.opacity(0.6),
+                1.5,
+                None,
+            ));
+        }
         let size = 92.0 * sz;
-        let workspace = s.workspace.name.clone();
         let logo = crate::logo(cx);
+        self.map.anchors.insert(
+            "orchestrator".into(),
+            Anchor {
+                piece: Rect::new(center.0 - size / 2.0, center.1 - size * FEET, size, size),
+                ground: center,
+                ring: (30.0 * sz * 1.3, 30.0 * sz * 0.65),
+            },
+        );
+        let tower = figure("piece-orchestrator", image, size)
+            .tooltip(tip(format!(
+                "{} · click to talk",
+                crate::words::words().captain
+            )))
+            .on_hover(hover("orchestrator".into()))
+            .on_click(
+                cx.listener(|this, _, window, cx| this.toggle_drawer(Who::Captain, window, cx)),
+            );
+        let tower = self.piece_keys(tower, Who::Captain, cx);
         pieces.push(Placed {
             depth: center.1,
             el: div()
                 .absolute()
                 .left(px(center.0))
                 .top(px(center.1))
-                .child(figure("piece-orchestrator", image, size))
+                .child(tower)
                 .into_any_element(),
         });
         labels.push(
@@ -706,13 +624,17 @@ impl CommandCenter {
                 .top(px(center.1))
                 .child(plate_label(
                     15.0 * sz + 8.0,
-                    theme.border,
+                    if orch_hovered {
+                        theme.muted_foreground
+                    } else {
+                        theme.border
+                    },
                     theme,
                     div()
                         .when_some(logo, |el, logo| {
                             el.child(img(logo).size(px(14.)).rounded(px(3.)))
                         })
-                        .child(format!("Orchestrator {workspace}")),
+                        .child(crate::words::words().captain),
                 ))
                 .into_any_element(),
         );
@@ -749,11 +671,14 @@ impl CommandCenter {
                 .left(px(g.0 - r * 1.5))
                 .top(px(g.1 - r * 1.5))
                 .size(px(r * 3.0))
+                .cursor_pointer()
                 .tooltip(tip(if routing {
-                    "dispatcher · routing"
+                    "Dispatcher · routing: click to see what it's routing"
                 } else {
-                    "dispatcher · idle"
+                    "Dispatcher · idle"
                 }))
+                .pressable()
+                .on_click(cx.listener(|this, _, _, cx| this.open_dispatcher(cx)))
                 .into_any_element(),
         });
 
@@ -769,8 +694,17 @@ impl CommandCenter {
             let at = (x, y - tile_depth);
             let accent = identity(&c.id, theme);
             let is_selected = selected.as_deref() == Some(id.as_str());
+            let is_hovered = hovered.as_deref() == Some(id.as_str());
             let emote = derive::emote(s, c, now);
             base(&mut shapes, &pal, at, 21.0 * sz, accent, 2.0);
+            if is_hovered && !is_selected {
+                shapes.push(Shape::Outline(
+                    ellipse(at, 21.0 * sz * 1.28, 21.0 * sz * 0.64),
+                    accent.opacity(0.9),
+                    1.5,
+                    None,
+                ));
+            }
             if is_selected {
                 shapes.push(Shape::Outline(
                     ellipse(at, 21.0 * sz * 1.28, 21.0 * sz * 0.64),
@@ -788,67 +722,94 @@ impl CommandCenter {
                 .and_then(|path| from_file(&mut self.map.pieces, path))
                 .unwrap_or_else(|| builtin(&mut self.map.pieces, Role::Coordinator, accent));
             let size = 62.0 * sz;
+            self.map.anchors.insert(
+                id.clone(),
+                Anchor {
+                    piece: Rect::new(at.0 - size / 2.0, at.1 - size * FEET, size, size),
+                    ground: at,
+                    ring: (21.0 * sz * 1.45, 21.0 * sz * 0.72),
+                },
+            );
+            // A click opens its drawer; a second click closes it.
             let on_click = {
                 let this = this.clone();
                 let id = id.clone();
-                move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     let _ = this.update(cx, |this, cx| {
-                        this.map.selected = if this.map.selected.as_deref() == Some(id.as_str()) {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
-                        cx.notify();
+                        this.toggle_drawer(Who::Mate(id.clone()), window, cx)
                     });
                 }
             };
             let health = gates.stats.then(|| derive::stats(s, c).health);
+            // Shown while idle ("Show inactive coordinators"): dimmed.
+            let idle = !derive::is_active(s, c);
+            let workers = c.workers.len();
+            let piece = figure(SharedString::from(format!("piece-{id}")), image, size)
+                .cursor_pointer()
+                .when(is_hovered, |el| el.top(px(-size * FEET - 3.0)))
+                .tooltip(tip(format!("{} · click for details", c.id)))
+                .on_hover(hover(id.clone()))
+                .on_click(on_click);
+            let piece = self.piece_keys(piece, Who::Mate(id.clone()), cx);
             pieces.push(Placed {
                 depth: at.1,
-                el: div()
-                    .absolute()
-                    .left(px(at.0))
-                    .top(px(at.1))
-                    .child(
-                        figure(SharedString::from(format!("piece-{id}")), image, size)
-                            .cursor_pointer()
-                            .on_click(on_click),
-                    )
-                    .child(marker(
-                        SharedString::from(format!("marker-{id}")),
-                        emote,
-                        health,
-                        size * FEET + 6.0,
-                        gates,
-                        theme,
-                    ))
-                    .into_any_element(),
+                el: dim(
+                    div()
+                        .absolute()
+                        .left(px(at.0))
+                        .top(px(at.1))
+                        .when(idle, |el| el.opacity(0.55))
+                        .child(piece)
+                        .child(marker(
+                            SharedString::from(format!("marker-{id}")),
+                            emote,
+                            health,
+                            size * FEET + 6.0,
+                            gates,
+                            theme,
+                        )),
+                    id,
+                    &focus,
+                    cx,
+                ),
             });
-            labels.push(
+            labels.push(dim(
                 div()
                     .absolute()
                     .left(px(at.0))
                     .top(px(at.1))
+                    .when(idle, |el| el.opacity(0.55))
                     .child(plate_label(
                         11.0 * sz + 8.0,
                         if is_selected {
                             theme.foreground
+                        } else if is_hovered {
+                            accent
                         } else {
                             theme.border
                         },
                         theme,
                         div()
-                            .text_color(accent)
                             .font_weight(FontWeight::SEMIBOLD)
-                            // Its workers stand around it, so just the name (and level).
+                            // The name, its workers when it has any (and the level).
                             .child(if gates.levels {
                                 format!("{} · Lv {}", c.id, c.level)
                             } else {
                                 c.id.clone()
+                            })
+                            .when(workers > 0, |el| {
+                                el.child(
+                                    div()
+                                        .font_weight(FontWeight::NORMAL)
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("· {workers}")),
+                                )
                             }),
-                    ))
-                    .into_any_element(),
-            );
+                    )),
+                id,
+                &focus,
+                cx,
+            ));
 
             // Workers stand in rings around it, on the same tile.
             for (w, off) in c.workers.iter().zip(worker_spots(c.workers.len())) {
@@ -861,6 +822,16 @@ impl CommandCenter {
                     _ => style.ring.map_or(theme.border, |t| color(t, theme)),
                 };
                 base(&mut shapes, &pal, at, 10.0 * sz, ring_color, 1.5);
+                let key = format!("worker:{}:{}", c.id, w.slug);
+                let w_hovered = hovered.as_deref() == Some(key.as_str());
+                if w_hovered {
+                    shapes.push(Shape::Outline(
+                        ellipse(at, 10.0 * sz * 1.45, 10.0 * sz * 0.72),
+                        theme.foreground.opacity(0.8),
+                        1.5,
+                        None,
+                    ));
+                }
                 if status == WorkerStatus::Running || status.is_waiting() {
                     shapes.push(Shape::Pulse(at, 10.0 * sz, ring_color));
                     pulsing = true;
@@ -877,42 +848,72 @@ impl CommandCenter {
                     });
                 let size = 30.0 * sz;
                 let finished = matches!(status, WorkerStatus::Terminated | WorkerStatus::Failed);
+                self.map.anchors.insert(
+                    key.clone(),
+                    Anchor {
+                        piece: Rect::new(at.0 - size / 2.0, at.1 - size * FEET, size, size),
+                        ground: at,
+                        ring: (10.0 * sz * 1.6, 10.0 * sz * 0.8),
+                    },
+                );
+                let who = Who::Bot {
+                    mate: c.id.clone(),
+                    bot: w.slug.clone(),
+                };
+                let unit = figure(
+                    SharedString::from(format!("unit-{}-{}", c.id, w.slug)),
+                    image,
+                    size,
+                )
+                .cursor_pointer()
+                .when(w_hovered, |el| el.top(px(-size * FEET - 2.0)))
+                .tooltip(tip(format!(
+                    "{}\nClick to open its chat",
+                    text::worker_tooltip(s, c, w)
+                )))
+                .on_hover(hover(key.clone()))
+                .on_click({
+                    let this = this.clone();
+                    let who = who.clone();
+                    move |_, window, cx| {
+                        let _ =
+                            this.update(cx, |this, cx| this.toggle_drawer(who.clone(), window, cx));
+                    }
+                });
+                let unit = self.piece_keys(unit, who, cx);
                 pieces.push(Placed {
                     depth: at.1,
-                    el: div()
-                        .absolute()
-                        .left(px(at.0))
-                        .top(px(at.1))
-                        .when(finished, |el| el.opacity(0.55))
-                        .child(
-                            figure(
-                                SharedString::from(format!("unit-{}-{}", c.id, w.slug)),
-                                image,
-                                size,
-                            )
-                            .tooltip(tip(text::worker_tooltip(s, c, w))),
-                        )
-                        .when(status.is_waiting(), |el| {
-                            el.child(bubble("!", color(Token::Warn, theme), size * FEET + 4.0))
-                        })
-                        .when(status == WorkerStatus::Failed, |el| {
-                            el.child(bubble("✕", color(Token::Bad, theme), size * FEET + 4.0))
-                        })
-                        .when(show_slugs, |el| {
-                            el.child(
-                                div()
-                                    .absolute()
-                                    .left(px(-45.))
-                                    .top(px(5.0 * sz + 4.0))
-                                    .w(px(90.))
-                                    .text_center()
-                                    .text_size(px(9.))
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(w.slug.clone()),
-                            )
-                        })
-                        .into_any_element(),
+                    el: dim(
+                        div()
+                            .absolute()
+                            .left(px(at.0))
+                            .top(px(at.1))
+                            .when(finished, |el| el.opacity(0.55))
+                            .child(unit)
+                            .when(status.is_waiting(), |el| {
+                                el.child(bubble("!", color(Token::Warn, theme), size * FEET + 4.0))
+                            })
+                            .when(status == WorkerStatus::Failed, |el| {
+                                el.child(bubble("✕", color(Token::Bad, theme), size * FEET + 4.0))
+                            })
+                            .when(show_slugs, |el| {
+                                el.child(
+                                    div()
+                                        .absolute()
+                                        .left(px(-45.))
+                                        .top(px(5.0 * sz + 4.0))
+                                        .w(px(90.))
+                                        .text_center()
+                                        .text_size(px(9.))
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(w.slug.clone()),
+                                )
+                            }),
+                        &c.id,
+                        &focus,
+                        cx,
+                    ),
                 });
             }
         }
@@ -944,181 +945,5 @@ impl CommandCenter {
     }
 }
 
-/// Where `n` workers stand around their coordinator, in world units: rings of 8, 12, 16…
-/// pieces, each ring a little farther out and turned half a step.
-fn worker_spots(n: usize) -> Vec<(f32, f32)> {
-    let mut spots = Vec::with_capacity(n);
-    let mut ring = 0;
-    while spots.len() < n {
-        let cap = 8 + 4 * ring;
-        let here = cap.min(n - spots.len());
-        let r = 50.0 + 28.0 * ring as f32;
-        let turn = if ring % 2 == 1 { 0.5 } else { 0.0 };
-        for i in 0..here {
-            let a = -TAU / 4.0 + TAU * (i as f32 + turn) / here as f32;
-            spots.push((r * a.cos(), r * a.sin()));
-        }
-        ring += 1;
-    }
-    spots
-}
-
-/// A piece's picture, its feet at its anchor.
-fn figure(id: impl Into<ElementId>, image: Arc<Image>, size: f32) -> Stateful<Div> {
-    div()
-        .id(id)
-        .absolute()
-        .left(px(-size / 2.0))
-        .top(px(-size * FEET))
-        .size(px(size))
-        .child(img(image).size_full().object_fit(ObjectFit::Contain))
-}
-
-/// The name plate under a piece, `below` pixels under its anchor.
-fn plate_label(below: f32, border: Hsla, theme: &Theme, content: Div) -> Div {
-    h_flex()
-        .absolute()
-        .left(px(-110.))
-        .top(px(below))
-        .w(px(220.))
-        .justify_center()
-        .child(
-            content
-                .flex()
-                .gap_1()
-                .items_center()
-                .px_2()
-                .py(px(1.))
-                .rounded(px(8.))
-                .bg(theme.popover.opacity(0.94))
-                .border_1()
-                .border_color(border)
-                .text_xs()
-                .whitespace_nowrap(),
-        )
-}
-
-/// A small round marker floating `above` pixels over a piece's anchor.
-fn bubble(glyph: &'static str, fill: Hsla, above: f32) -> Div {
-    div()
-        .absolute()
-        .left(px(-7.))
-        .top(px(-above - 14.))
-        .size(px(14.))
-        .rounded_full()
-        .bg(fill)
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_size(px(9.))
-        .font_weight(FontWeight::BOLD)
-        .text_color(hsla(0.0, 0.0, 1.0, 1.0))
-        .child(glyph)
-}
-
-/// Over a coordinator: its emote (as on the flat map's node) and, in Full, a health bar.
-fn marker(
-    id: SharedString,
-    emote: Emote,
-    health: Option<u8>,
-    above: f32,
-    gates: Gates,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let fill = emote.fill().map_or(theme.popover, |t| color(t, theme));
-    let fg = if emote.fill().is_some() {
-        hsla(0.0, 0.0, 1.0, 1.0)
-    } else {
-        theme.muted_foreground
-    };
-    div()
-        .id(id)
-        .absolute()
-        .left(px(-30.))
-        .top(px(-above - 18.))
-        .w(px(60.))
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(3.))
-        .tooltip(tip(text::emote_label(emote)))
-        .child(
-            div()
-                .h(px(16.))
-                .min_w(px(16.))
-                .px(px(4.))
-                .rounded_full()
-                .bg(fill)
-                .border_1()
-                .border_color(theme.border)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.))
-                .font_weight(FontWeight::BOLD)
-                .text_color(fg)
-                .child(if gates.glyphs { emote.glyph() } else { "" }),
-        )
-        .when_some(health, |el, pct| {
-            el.child(bar(
-                pct,
-                px(34.),
-                if pct < 25 {
-                    theme.danger
-                } else {
-                    theme.sidebar_foreground
-                },
-                theme,
-            ))
-        })
-}
-
 #[cfg(test)]
-mod tests {
-    use super::{Iso, sized, worker_spots};
-
-    #[test]
-    fn a_small_svg_is_drawn_at_192_px_and_keeps_its_drawing() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><path stroke-width="2" d="M0 0"/></svg>"#;
-        let out = sized(svg).unwrap();
-        assert!(out.contains(r#"width="192" height="192""#), "{out}");
-        assert!(out.contains(r#"viewBox="0 0 64 64""#));
-        assert!(out.contains(r#"stroke-width="2""#));
-        assert!(!out.contains(r#"width="64""#));
-    }
-
-    #[test]
-    fn an_svg_without_a_view_box_gets_one_from_its_size() {
-        let out = sized(r#"<svg width="32px" height="16px"><g/></svg>"#).unwrap();
-        assert!(out.contains(r#"viewBox="0 0 32 16""#), "{out}");
-        assert!(out.contains(r#"width="192" height="96""#), "{out}");
-    }
-
-    #[test]
-    fn what_is_not_an_svg_is_not_a_piece() {
-        assert!(sized("<html></html>").is_none());
-        assert!(sized("<svg width='1'>").is_none());
-    }
-
-    #[test]
-    fn many_workers_stand_in_more_than_one_ring() {
-        let spots = worker_spots(16);
-        assert_eq!(spots.len(), 16);
-        let r = |p: &(f32, f32)| (p.0 * p.0 + p.1 * p.1).sqrt();
-        assert!(spots[..8].iter().all(|p| (r(p) - 50.0).abs() < 0.01));
-        assert!(spots[8..].iter().all(|p| (r(p) - 78.0).abs() < 0.01));
-        assert!(worker_spots(0).is_empty());
-    }
-
-    #[test]
-    fn the_board_turns_the_layout_45_degrees_at_2_to_1() {
-        let iso = Iso {
-            zoom: 1.0,
-            origin: (0.0, 0.0),
-        };
-        let (x, y) = iso.at(100.0, 0.0);
-        assert!((x - 70.71).abs() < 0.1 && (y - 35.36).abs() < 0.1);
-        let (x, y) = iso.at(0.0, 100.0);
-        assert!((x + 70.71).abs() < 0.1 && (y - 35.36).abs() < 0.1);
-    }
-}
+mod tests;

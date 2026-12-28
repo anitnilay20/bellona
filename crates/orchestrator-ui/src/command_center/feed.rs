@@ -1,10 +1,12 @@
 //! The Mission feed (§5.3): one card per quest with activity, newest first. Opened from the
 //! since-you-looked chip or the digest, it sits over the map or board with a way back.
 
+use bellona_components::DesignButton as _;
+use bellona_components::Pressable;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    Selectable as _, Sizable as _, Theme,
+    Selectable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -42,10 +44,12 @@ impl CommandCenter {
                     .items_center()
                     .children(FeedFilter::ALL.into_iter().map(|f| {
                         Button::new(SharedString::from(format!("feed-{}", f.label())))
-                            .xsmall()
+                            .sm()
+                            .quiet()
                             .ghost()
                             .selected(f == filter)
                             .label(f.label())
+                            .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.feed_overlay.is_some() {
                                     this.feed_overlay = Some(f);
@@ -59,9 +63,9 @@ impl CommandCenter {
                     .when_some(back, |el, label| {
                         el.child(
                             Button::new("feed-back")
-                                .xsmall()
-                                .outline()
+                                .sm()
                                 .label(label)
+                                .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.feed_overlay = None;
                                     cx.notify();
@@ -114,6 +118,7 @@ impl CommandCenter {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .cursor_pointer()
                                             .hover(|s| s.underline())
+                                            .press()
                                             .on_click(move |_, w, cx| open(w, cx))
                                             .child(q.title.clone()),
                                     )

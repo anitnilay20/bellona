@@ -8,8 +8,18 @@
 //!
 //! [`MapStyle::Tabletop`] draws the same layout as a 2.5D board instead ([`tabletop`]).
 
+mod detail;
+mod focus;
+mod layers;
+mod overlays;
 mod tabletop;
 
+use bellona_components::DesignButton as _;
+pub(super) use detail::{guard_pills, stat_bars};
+pub(super) use focus::{Anchor, dim, spotlight_canvas};
+use overlays::{legend, minimap};
+
+use bellona_components::Pressable;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -18,7 +28,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    Sizable as _, Theme,
+    Icon, Sizable as _, Theme,
     button::{Button, ButtonVariants as _},
     h_flex, v_flex,
 };
@@ -27,17 +37,13 @@ use gpui_kit::*;
 use orchestrator_core::{
     derive::{self, LineColor, Token},
     layout::{self, MapLayout},
-    model::{Coordinator, Snapshot, UnixSecs},
-    text,
+    model::{Snapshot, UnixSecs},
 };
 
 use super::CommandCenter;
-use crate::components::{
-    CoordinatorAvatar, CoordinatorNode, Gates, WorkerUnit, agent_color, bar, color, identity,
-    mono_chip, pill, tip,
-};
+use crate::components::{CoordinatorNode, Gates, WorkerUnit, bar, color, identity, pill, tip};
 use crate::iso::{IsoGridCanvas, PlateSprites};
-use crate::settings::{MapStyle, OrchestratorSettings};
+use crate::settings::{MapStyle, OrchestratorSettings, update_settings};
 
 pub const MIN_ZOOM: f32 = 0.4;
 
@@ -136,15 +142,28 @@ pub struct MapState {
     /// Pixels the user dragged the map by.
     pub pan: (f32, f32),
     pub selected: Option<String>,
+    /// The piece under the pointer: a coordinator id, `worker:<coordinator>:<slug>`, or
+    /// `orchestrator`.
+    pub hovered: Option<String>,
+    /// Follows the `show_inactive` setting (set at each render).
     pub show_inactive: bool,
     /// The map's size at the last layout, for fitting and the minimap.
     size: Rc<Cell<(f32, f32)>>,
+    /// Pixels at the bottom the dock covers: the map fits and centers above them.
+    pub(super) bottom: f32,
     drag: Option<(Point<Pixels>, (f32, f32))>,
     sprites: Option<Rc<PlateSprites>>,
     /// Drawn as the tabletop (set from the settings at each render).
     tabletop: bool,
     /// The tabletop's piece pictures, by role and color or by file.
     pieces: HashMap<String, Arc<Image>>,
+    /// Where each piece stood this frame, by its key (for bubbles, tags and the
+    /// spotlight).
+    pub(super) anchors: HashMap<String, Anchor>,
+    /// What's lit this frame; the rest dims.
+    pub(super) focus: super::spotlight::Focus,
+    /// Each piece's place in the Tab order.
+    piece_focus: HashMap<String, FocusHandle>,
 }
 
 impl Default for MapState {
@@ -153,12 +172,17 @@ impl Default for MapState {
             zoom: None,
             pan: (0.0, 0.0),
             selected: None,
-            show_inactive: true,
+            hovered: None,
+            show_inactive: false,
             size: Rc::new(Cell::new((960.0, 600.0))),
+            bottom: 0.0,
             drag: None,
             sprites: None,
             tabletop: false,
             pieces: HashMap::new(),
+            anchors: HashMap::new(),
+            focus: Default::default(),
+            piece_focus: HashMap::new(),
         }
     }
 }
@@ -180,11 +204,17 @@ impl Camera {
 }
 
 impl MapState {
+    /// The part of the map nothing floats over: its size less the dock's room.
+    fn view(&self) -> (f32, f32) {
+        let (w, h) = self.size.get();
+        (w, (h - self.bottom).max(160.0))
+    }
+
     fn fit(&self, l: &MapLayout) -> f32 {
         if self.tabletop {
-            return tabletop::fit(l, self.size.get());
+            return tabletop::fit(l, self.view());
         }
-        let (w, h) = self.size.get();
+        let (w, h) = self.view();
         let (min, max) = l.bounds();
         let fit = ((w - 80.0) / (max.x - min.x)).min((h - 80.0) / (max.y - min.y));
         // Below 70 % labels crowd; the rest is a drag away (and on the minimap).
@@ -193,7 +223,7 @@ impl MapState {
 
     fn camera(&self, l: &MapLayout) -> Camera {
         let zoom = self.zoom.unwrap_or_else(|| self.fit(l));
-        let (w, h) = self.size.get();
+        let (w, h) = self.view();
         let (min, max) = l.bounds();
         let cx = (min.x + max.x) / 2.0;
         let cy = (min.y + max.y) / 2.0;
@@ -224,7 +254,15 @@ impl MapState {
 
     fn layout(&self, s: &Snapshot) -> MapLayout {
         let show_inactive = self.show_inactive;
-        MapLayout::new(s, |c| show_inactive || derive::is_active(s, c))
+        MapLayout::new(s, |c| {
+            // The read-only plan Mate only shows on the map while it's actively drafting.
+            if orchestrator_core::coordinators::is_plan_id(&c.id) {
+                return s.plans.iter().any(|p| {
+                    p.drafting_now(s) && p.project.as_deref().is_none_or(|pr| pr == c.project)
+                }) || derive::is_active(s, c);
+            }
+            show_inactive || derive::is_active(s, c)
+        })
     }
 }
 
@@ -242,16 +280,129 @@ impl CommandCenter {
         now: UnixSecs,
         gates: Gates,
         theme: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         self.map.tabletop = OrchestratorSettings::get(cx).map_style == MapStyle::Tabletop;
         let l = self.map.layout(s);
-        let layers = if self.map.tabletop {
+        // Who speaks this frame. While a drawer is open the bubbles step aside; the
+        // ones about whoever it shows were read there and don't come back.
+        let candidates = self.bubble_candidates(s, now);
+        let open = self.drawer.as_ref().map(|d| d.who.clone());
+        let shown = match &open {
+            Some(who) => {
+                for b in candidates.iter().filter(|b| &b.who == who) {
+                    self.bubbles.dismissed.insert(b.key.clone());
+                }
+                Vec::new()
+            }
+            None => super::bubbles::pick(candidates),
+        };
+        self.map.focus = self.map_focus(s, &shown, open.is_some());
+        let mut layers = if self.map.tabletop {
             self.tabletop_layers(s, &l, now, gates, theme, cx)
         } else {
             self.flat_layers(s, &l, now, gates, theme, cx)
         };
         let tabletop = self.map.tabletop;
+        // The plate (and what stands on it) floats up 5 px and back over 7 s; the iso grid
+        // stays put. Not while workers are paused or the window is in the background.
+        let float = bellona_components::motion::allowed(cx)
+            && self.left_at.is_none()
+            && s.workspace.paused.is_none();
+        // The plan's tags and routes, and the spotlight on the table under the pieces.
+        let view = self.map.size.get();
+        let (tags, routes) = self.plan_overlay(s, &self.map.anchors, view, theme, cx);
+        if self.plans.fading() {
+            window.request_animation_frame();
+        }
+        let dashed = routes.iter().any(|r| r.dashed);
+        let moving = float && (dashed || !self.map.focus.ring.is_empty());
+        if let Some(spot) = spotlight_canvas(
+            &self.map.focus,
+            routes,
+            &self.map.anchors,
+            theme.primary,
+            moving,
+        ) {
+            // The ring breathes and the dashes flow: a redraw each frame while they do.
+            let spot = if moving {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .size_full()
+                    .child(spot)
+                    .with_animation(
+                        "map-spotlight",
+                        Animation::new(Duration::from_secs(1)).repeat(),
+                        |el, _| el,
+                    )
+                    .into_any_element()
+            } else {
+                spot
+            };
+            layers.insert(1.min(layers.len()), spot);
+        }
+        // Bubbles keep inside the map, off the dock and the decision card.
+        let (w, h) = view;
+        let mut avoid = Vec::new();
+        if self.map.bottom > 0.0 {
+            let dock_h = bellona_components::scale::last_size("cc-dock").map_or(64.0, |s| s.1);
+            avoid.push(super::bubbles::Rect::new(
+                0.0,
+                h - super::FLOAT_INSET - dock_h,
+                w,
+                dock_h + super::FLOAT_INSET,
+            ));
+        }
+        if let Some((cw, ch)) = bellona_components::scale::last_size("cc-floating-card")
+            && !derive::open_needs(s, now).is_empty()
+        {
+            avoid.push(super::bubbles::Rect::new(
+                w - cw - 2.0 * super::FLOAT_INSET,
+                h - ch - 2.0 * super::FLOAT_INSET,
+                cw + 2.0 * super::FLOAT_INSET,
+                ch + 2.0 * super::FLOAT_INSET,
+            ));
+        }
+        let anchors = self.map.anchors.clone();
+        let bubbles = self.bubble_layer(
+            shown,
+            &anchors,
+            super::bubbles::Rect::new(8.0, 8.0, (w - 16.0).max(0.0), (h - 16.0).max(0.0)),
+            avoid,
+            theme,
+            window,
+            cx,
+        );
+        let layers: Vec<AnyElement> = if float {
+            let mut it = layers.into_iter();
+            let back = if tabletop { None } else { it.next() };
+            let rest: Vec<AnyElement> = it.collect();
+            back.into_iter()
+                .chain(std::iter::once(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .children(rest)
+                        .with_animation(
+                            "map-plate-float",
+                            Animation::new(Duration::from_secs(7)).repeat(),
+                            |el, d| {
+                                let k = bellona_components::motion::ease_in_out(
+                                    1.0 - (2.0 * d - 1.0).abs(),
+                                );
+                                el.top(px(-5.0 * k))
+                            },
+                        )
+                        .into_any_element(),
+                ))
+                .collect()
+        } else {
+            layers
+        };
+        let legend_open = OrchestratorSettings::get(cx).legend_open;
         let cam = self.map.camera(&l);
         let dragging = self.map.drag.is_some();
         div()
@@ -266,8 +417,12 @@ impl CommandCenter {
             .when(dragging, |el| el.cursor_grabbing())
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                     this.map.drag = Some((ev.position, this.map.pan));
+                    // A click on the map puts a started plan's tags away.
+                    if this.plans.clicked_map() {
+                        cx.notify();
+                    }
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
@@ -301,699 +456,52 @@ impl CommandCenter {
                 cx.notify();
             }))
             .children(layers)
-            .child(legend(theme))
+            .child(if legend_open {
+                super::chrome::fade_in(
+                    legend(theme).pr(px(28.)).child(
+                        div().absolute().top(px(4.)).right(px(4.)).child(
+                            Button::new("legend-close")
+                                .icon_sm()
+                                .dim()
+                                .ghost()
+                                .icon(IconName::Close)
+                                .tooltip("Hide the legend")
+                                .cursor_pointer()
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    update_settings(cx, |s| s.legend_open = false)
+                                })),
+                        ),
+                    ),
+                    "legend-fade",
+                    gates.motion,
+                )
+            } else {
+                div()
+                    .absolute()
+                    .top(px(12.))
+                    .left(px(12.))
+                    .child(
+                        Button::new("legend-open")
+                            .icon_sm()
+                            .dim()
+                            .ghost()
+                            .icon(IconName::Info)
+                            .tooltip("What the lines mean")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                update_settings(cx, |s| s.legend_open = true)
+                            })),
+                    )
+                    .into_any_element()
+            })
+            .children(self.project_pill(s, &l, theme, cx))
             // The minimap follows the flat camera; the tabletop fits on screen.
             .when(!tabletop, |el| {
-                el.child(minimap(&l, cam, self.map.size.get(), theme))
-            })
-            .when_some(
-                self.map
-                    .selected
-                    .as_deref()
-                    .and_then(|id| s.coordinator(id)),
-                |el, c| el.child(self.detail_card(s, c, gates, theme, cx)),
-            )
-    }
-
-    /// The flat map's layers, back to front.
-    fn flat_layers(
-        &mut self,
-        s: &Snapshot,
-        l: &MapLayout,
-        now: UnixSecs,
-        gates: Gates,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Vec<AnyElement> {
-        let full_iso = gates.levels && theme.is_dark();
-        let sprites = if full_iso {
-            Some(
-                self.map
-                    .sprites
-                    .get_or_insert_with(|| Rc::new(PlateSprites::bake()))
-                    .clone(),
-            )
-        } else {
-            None
-        };
-        let cam = self.map.camera(l);
-        let zoom = cam.zoom;
-        let size = self.map.size.clone();
-
-        // Lines in pixels, drawn under the nodes.
-        let lines: Vec<Segment> = derive::map_lines(s, now)
-            .iter()
-            .filter_map(|line| {
-                let a = cam.at(l.point(&line.from)?);
-                let b = cam.at(l.point(&line.to)?);
-                let c = line_color(&line.color(), theme).opacity(line.opacity());
-                Some((a, b, c, line.dash()))
-            })
-            .collect();
-        // Full (Dark): each coordinator stands on the baked iso sprite, a pedestal under its
-        // node. Project plates stay flat: they hold several nodes, the sprite one.
-        let pedestals: Vec<(Bounds<Pixels>, bool)> = if sprites.is_some() {
-            l.coordinators
-                .iter()
-                .filter_map(|(id, p)| {
-                    let c = s.coordinator(id)?;
-                    let paused = s.project(&c.project).is_some_and(|p| p.paused);
-                    let (x, y) = cam.at(*p);
-                    let (w, h) = (PEDESTAL.0, PEDESTAL.1);
-                    Some((
-                        Bounds::new(
-                            point(px(x - w / 2.0), px(y + 10.0 - h * 0.42)),
-                            gpui_kit::size(px(w), px(h)),
-                        ),
-                        paused,
-                    ))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // Full: dashed lines flow, one dash period every 1.6 s (spec §8).
-        let flow = gates.motion && lines.iter().any(|l| l.3.is_some());
-        let paint = if flow {
-            div()
-                .absolute()
-                .inset_0()
-                .size_full()
-                .with_animation(
-                    "map-dash-flow",
-                    Animation::new(Duration::from_millis(1600)).repeat(),
-                    move |el, d| {
-                        el.child(lines_canvas(
-                            lines.clone(),
-                            pedestals.clone(),
-                            sprites.clone(),
-                            size.clone(),
-                            d,
-                        ))
-                    },
+                el.child(
+                    minimap(&l, cam, self.map.size.get(), theme).bottom(px(12.0 + self.map.bottom)),
                 )
-                .into_any_element()
-        } else {
-            lines_canvas(lines, pedestals, sprites, size, 0.0).into_any_element()
-        };
-
-        let selected = self.map.selected.clone();
-        let this = cx.entity().downgrade();
-        let show_units = zoom > 0.6;
-        let show_slugs = zoom >= 1.4;
-
-        let plates = l.plates.iter().filter_map(|p| {
-            let project = s.project(&p.project)?;
-            let (x, y) = cam.at(p.center);
-            let (w, h) = (p.w * zoom, p.h * zoom);
-            Some(
-                div()
-                    .absolute()
-                    .left(px(x - w / 2.0))
-                    .top(px(y - h / 2.0))
-                    .w(px(w))
-                    .h(px(h + 40.0))
-                    .when(project.paused, |el| el.opacity(0.5))
-                    .child(
-                        div()
-                            .w(px(w))
-                            .h(px(h))
-                            .rounded(px(16.0 * zoom.max(0.6)))
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(theme.muted.opacity(if full_iso { 0.2 } else { 0.35 }))
-                            .when(project.linked, |el| el.border_dashed()),
-                    )
-                    .child(
-                        h_flex()
-                            .w(px(w))
-                            .pt_1()
-                            .gap_1()
-                            .justify_center()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(project.name.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(project.stack.clone()),
-                            )
-                            .when(project.linked, |el| {
-                                el.child(pill("linked", Token::MutedForeground, theme))
-                            })
-                            .when(project.paused, |el| {
-                                el.child(pill("paused", Token::MutedForeground, theme))
-                            }),
-                    ),
-            )
-        });
-
-        let nodes = l.coordinators.iter().filter_map(|(id, p)| {
-            let c = s.coordinator(id)?;
-            let (x, y) = cam.at(*p);
-            let on_click = {
-                let this = this.clone();
-                let id = id.clone();
-                Rc::new(move |_: &mut Window, cx: &mut App| {
-                    let _ = this.update(cx, |this, cx| {
-                        this.map.selected = if this.map.selected.as_deref() == Some(id.as_str()) {
-                            None
-                        } else {
-                            Some(id.clone())
-                        };
-                        cx.notify();
-                    });
-                })
-            };
-            let offsets = layout::unit_offsets(c.workers.len());
-            Some(
-                div()
-                    .absolute()
-                    .left(px(x - 110.0))
-                    .top(px(y - layout::NODE_SIZE / 2.0))
-                    .w(px(220.0))
-                    .child(
-                        v_flex().items_center().child(
-                            CoordinatorNode::new(s, c, now, gates)
-                                .when(zoom < 0.9, |node| {
-                                    node.label(format!("{} · {}", c.id, c.workers.len()))
-                                })
-                                .selected(selected.as_deref() == Some(id.as_str()))
-                                .label_gap(px(if show_units {
-                                    if c.workers.len() > 6 { 30.0 } else { 23.0 }
-                                } else {
-                                    4.0
-                                }))
-                                .on_click(on_click),
-                        ),
-                    )
-                    .when(show_units, |el| {
-                        el.children(c.workers.iter().zip(offsets).map(|(w, off)| {
-                            let ux = 110.0 + off.x - layout::UNIT_SIZE / 2.0;
-                            let uy = layout::NODE_SIZE / 2.0 + off.y - layout::UNIT_SIZE / 2.0;
-                            div()
-                                .absolute()
-                                .left(px(ux))
-                                .top(px(uy))
-                                .child(WorkerUnit::new(s, c, w))
-                                .when(show_slugs, |el| {
-                                    el.child(
-                                        div()
-                                            .absolute()
-                                            .top(px(11.))
-                                            .left(px(-30.))
-                                            .w(px(70.))
-                                            .text_center()
-                                            .text_size(px(9.))
-                                            .font_family(theme.mono_font_family.clone())
-                                            .text_color(theme.muted_foreground)
-                                            .child(w.slug.clone()),
-                                    )
-                                })
-                        }))
-                    }),
-            )
-        });
-
-        let (ox, oy) = cam.at(layout::Point::default());
-        let (dx, dy) = cam.at(l.dispatcher);
-        let routing = derive::dispatcher_routing(s) > 0;
-        let workspace = s.workspace.name.clone();
-        let orchestrator = div()
-            .absolute()
-            .left(px(ox - 110.0))
-            .top(px(oy - layout::ORCHESTRATOR_SIZE / 2.0))
-            .w(px(220.0))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .size(px(layout::ORCHESTRATOR_SIZE))
-                            .rounded_full()
-                            .bg(theme.popover)
-                            .border_1()
-                            .border_color(theme.border)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .text_size(px(22.))
-                            .text_color(theme.foreground)
-                            .child(match crate::logo(cx) {
-                                Some(logo) => img(logo)
-                                    .size_full()
-                                    .object_fit(ObjectFit::Cover)
-                                    .into_any_element(),
-                                None => "✦".into_any_element(),
-                            }),
-                    )
-                    .child(
-                        div()
-                            .px_2()
-                            .py(px(1.))
-                            .rounded(px(8.))
-                            .bg(theme.popover)
-                            .border_1()
-                            .border_color(theme.border)
-                            .text_xs()
-                            .whitespace_nowrap()
-                            .child(format!("Orchestrator {workspace}")),
-                    ),
-            );
-        let dispatcher = div()
-            .id("dispatcher")
-            .absolute()
-            .left(px(dx - layout::DISPATCHER_SIZE / 2.0))
-            .top(px(dy - layout::DISPATCHER_SIZE / 2.0))
-            .size(px(layout::DISPATCHER_SIZE))
-            .rounded_full()
-            .bg(theme.popover)
-            .border_1()
-            .border_color(if routing {
-                theme.foreground
-            } else {
-                theme.border
             })
-            .tooltip(tip(if routing {
-                "dispatcher · routing"
-            } else {
-                "dispatcher · idle"
-            }));
-
-        let mut layers = vec![
-            IsoGridCanvas {
-                cam_x: cam.origin.0,
-                cam_y: cam.origin.1,
-                cam_scale: zoom,
-            }
-            .into_any_element(),
-        ];
-        layers.extend(plates.map(IntoElement::into_any_element));
-        layers.push(paint);
-        layers.push(orchestrator.into_any_element());
-        layers.push(dispatcher.into_any_element());
-        layers.extend(nodes.map(IntoElement::into_any_element));
-        layers
+            .children(tags)
+            .children(bubbles)
     }
-
-    /// The node's detail card (bottom right, 300 px).
-    fn detail_card(
-        &self,
-        s: &Snapshot,
-        c: &Coordinator,
-        gates: Gates,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let project = s
-            .project(&c.project)
-            .map_or(c.project.clone(), |p| p.name.clone());
-        let account = s
-            .account(&c.account)
-            .map_or(String::new(), |a| format!(" ({})", a.label));
-        let (trees, bytes) = derive::worktrees(c);
-        let stats = derive::stats(s, c);
-        let id = c.id.clone();
-        let ask_id = c.id.clone();
-        let edit_id = c.id.clone();
-        let accent = identity(&c.id, theme);
-        div()
-            .absolute()
-            .right(px(12.))
-            .bottom(px(12.))
-            .w(px(300.))
-            .p_3()
-            .rounded(px(14.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_lg()
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(CoordinatorAvatar::new(c.id.clone(), px(26.)))
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        h_flex()
-                                            .gap_2()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(accent)
-                                                    .child(c.id.clone()),
-                                            )
-                                            .when(gates.levels, |el| {
-                                                el.child(
-                                                    div()
-                                                        .id("detail-level")
-                                                        .tooltip(tip(text::XP_DEFINITION))
-                                                        .child(pill(
-                                                            text::level_text(c),
-                                                            Token::MutedForeground,
-                                                            theme,
-                                                        )),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .truncate()
-                                            .child(format!("{project} › {}", c.scope.join(", "))),
-                                    ),
-                            )
-                            .child(
-                                Button::new("detail-close")
-                                    .xsmall()
-                                    .ghost()
-                                    .icon(IconName::Close)
-                                    .tooltip("Close")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.map.selected = None;
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .child(pill(
-                                format!("default · {}{account}", text::agent_name(&c.agent)),
-                                Token::MutedForeground,
-                                theme,
-                            ))
-                            .child(pill(
-                                format!("budget {}%", c.budget_pct),
-                                Token::MutedForeground,
-                                theme,
-                            ))
-                            .child(pill(c.autonomy.label(), Token::MutedForeground, theme))
-                            .child(pill(
-                                format!(
-                                    "{trees} {} · {}",
-                                    if trees == 1 { "worktree" } else { "worktrees" },
-                                    text::bytes(bytes)
-                                ),
-                                Token::MutedForeground,
-                                theme,
-                            )),
-                    )
-                    .child(v_flex().gap_1().children(c.workers.iter().map(|w| {
-                        let status = derive::effective_status(s, c, w);
-                        let style = derive::unit_style(status);
-                        // What it last reported, under its row.
-                        let report = (w.progress.is_some() || w.checks.is_some()).then(|| {
-                            h_flex()
-                                .pl(px(16.))
-                                .gap_1p5()
-                                .items_center()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .when_some(w.checks.as_ref(), |el, checks| {
-                                    let (label, tone) = derive::checks_pill(checks);
-                                    el.child(pill(label, tone, theme))
-                                })
-                                .when_some(w.progress.clone(), |el, progress| {
-                                    el.child(div().flex_1().min_w_0().truncate().child(progress))
-                                })
-                        });
-                        let row = h_flex()
-                            .gap_2()
-                            .items_center()
-                            .text_xs()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(8.))
-                                    .rounded(px(2.))
-                                    .bg(color(style.fill, theme))
-                                    .when_some(style.ring, |el, r| {
-                                        el.border_1().border_color(color(r, theme))
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .child(mono_chip(w.slug.clone(), theme)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(px(6.))
-                                    .rounded_full()
-                                    .bg(agent_color(&w.agent, theme)),
-                            )
-                            .child(
-                                div()
-                                    .w(px(44.))
-                                    .flex_none()
-                                    .child(text::agent_name(&w.agent).to_string()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(70.))
-                                    .flex_none()
-                                    .text_right()
-                                    .text_color(theme.muted_foreground)
-                                    .child(status.label()),
-                            );
-                        v_flex().gap(px(2.)).child(row).children(report)
-                    })))
-                    .when(c.guards.any(), |el| el.child(guard_pills(&c.guards, theme)))
-                    .when(gates.stats, |el| el.child(stat_bars(stats, theme)))
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .flex_wrap()
-                            .child(
-                                Button::new("detail-guards")
-                                    .xsmall()
-                                    .outline()
-                                    .label("Boundaries")
-                                    .tooltip("Change its folders, guards and brief")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.edit_coordinator(&edit_id, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-open")
-                                    .xsmall()
-                                    .outline()
-                                    .label("Open coordinator")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.open_coordinator(id.clone(), cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("detail-ask")
-                                    .xsmall()
-                                    .ghost()
-                                    .label("Ask orchestrator about it")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        let text = format!("About {}: ", ask_id);
-                                        this.dock.update(cx, |input, cx| {
-                                            input.set_value(text, window, cx);
-                                            input.focus(window, cx);
-                                        });
-                                        if crate::settings::OrchestratorSettings::get(cx).input
-                                            == crate::settings::InputPlacement::Cmdk
-                                        {
-                                            this.cmdk_open = true;
-                                        }
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-    }
-}
-
-/// A coordinator's guards, as pills: what it never changes, what it skips, its caps.
-pub(super) fn guard_pills(g: &orchestrator_core::model::Guards, theme: &Theme) -> Div {
-    let mut pills = Vec::new();
-    if !g.protected.is_empty() {
-        pills.push((format!("never · {}", g.protected.join(", ")), Token::Bad));
-    }
-    if !g.exclude.is_empty() {
-        pills.push((format!("skips · {}", g.exclude.join(", ")), Token::Warn));
-    }
-    if let Some(cap) = g.autonomy_cap {
-        pills.push((format!("cap · {}", cap.label()), Token::MutedForeground));
-    }
-    if let Some(usd) = g.budget_usd {
-        pills.push((format!("≤ ${usd}/day"), Token::MutedForeground));
-    }
-    if let Some(n) = g.max_workers {
-        pills.push((
-            format!("≤ {n} worker{}", if n == 1 { "" } else { "s" }),
-            Token::MutedForeground,
-        ));
-    }
-    if g.ask_before_merge {
-        pills.push(("asks before merge".to_string(), Token::MutedForeground));
-    }
-    h_flex()
-        .gap_1()
-        .flex_wrap()
-        .children(pills.into_iter().map(|(t, tone)| pill(t, tone, theme)))
-}
-
-/// Health, Stamina and Fuel (Full only).
-pub(super) fn stat_bars(stats: derive::Stats, theme: &Theme) -> Div {
-    let row = |label: &str, pct: u8, note: Option<&str>| {
-        h_flex()
-            .gap_2()
-            .items_center()
-            .text_xs()
-            .child(
-                div()
-                    .w(px(54.))
-                    .text_color(theme.muted_foreground)
-                    .child(label.to_string()),
-            )
-            .child(bar(
-                pct,
-                px(120.),
-                if pct < 25 {
-                    theme.danger
-                } else {
-                    theme.sidebar_foreground
-                },
-                theme,
-            ))
-            .child(div().text_color(theme.muted_foreground).child(match note {
-                Some(n) => format!("{pct}% · {n}"),
-                None => format!("{pct}%"),
-            }))
-    };
-    let fuel_note = match stats.fuel.limited_by {
-        derive::FuelLimit::Budget => "budget",
-        derive::FuelLimit::Window => "window",
-    };
-    v_flex()
-        .gap_1()
-        .child(row("Health", stats.health, Some("CI")))
-        .child(row("Stamina", stats.stamina, Some("context")))
-        .child(row("Fuel", stats.fuel.pct, Some(fuel_note)))
-}
-
-/// What the lines and units mean (top left).
-fn legend(theme: &Theme) -> Div {
-    let line = |c: Hsla, dashed: bool, label: &'static str| {
-        h_flex()
-            .gap_1p5()
-            .items_center()
-            .child(
-                div()
-                    .w(px(16.))
-                    .h(px(0.))
-                    .border_t_1()
-                    .border_color(c)
-                    .when(dashed, |el| el.border_dashed()),
-            )
-            .child(label)
-    };
-    v_flex()
-        .absolute()
-        .top(px(12.))
-        .left(px(12.))
-        .gap_1()
-        .p_2()
-        .rounded(px(10.))
-        .bg(theme.popover.opacity(0.9))
-        .border_1()
-        .border_color(theme.border)
-        .text_xs()
-        .text_color(theme.muted_foreground)
-        .child(line(theme.sidebar_foreground, false, "dispatch"))
-        .child(line(theme.warning, true, "waiting on you"))
-        .child(line(theme.sidebar_foreground, true, "shared quest"))
-        .child(line(theme.danger, true, "conflict"))
-}
-
-/// The minimap (bottom left, 120 × 78): plates, coordinators and the visible area.
-fn minimap(l: &MapLayout, cam: Camera, view: (f32, f32), theme: &Theme) -> Div {
-    const W: f32 = 120.0;
-    const H: f32 = 78.0;
-    let (min, max) = l.bounds();
-    let scale = ((W - 8.0) / (max.x - min.x)).min((H - 8.0) / (max.y - min.y));
-    let ox = (W - (max.x - min.x) * scale) / 2.0;
-    let oy = (H - (max.y - min.y) * scale) / 2.0;
-    let at = |x: f32, y: f32| (ox + (x - min.x) * scale, oy + (y - min.y) * scale);
-    // The visible area, back from pixels to world units.
-    let (vx0, vy0) = at(-cam.origin.0 / cam.zoom, -cam.origin.1 / cam.zoom);
-    let (vw, vh) = (view.0 / cam.zoom * scale, view.1 / cam.zoom * scale);
-    let (cx0, cy0) = at(0.0, 0.0);
-    div()
-        .absolute()
-        .left(px(12.))
-        .bottom(px(12.))
-        .w(px(W))
-        .h(px(H))
-        .rounded(px(10.))
-        .bg(theme.popover.opacity(0.9))
-        .border_1()
-        .border_color(theme.border)
-        .overflow_hidden()
-        .children(l.plates.iter().map(|p| {
-            let (x, y) = at(p.center.x - p.w / 2.0, p.center.y - p.h / 2.0);
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(p.w * scale))
-                .h(px(p.h * scale))
-                .rounded(px(3.))
-                .bg(theme.muted)
-        }))
-        .children(l.coordinators.iter().map(|(id, p)| {
-            let (x, y) = at(p.x, p.y);
-            div()
-                .absolute()
-                .left(px(x - 2.))
-                .top(px(y - 2.))
-                .size(px(4.))
-                .rounded_full()
-                .bg(identity(id, theme))
-        }))
-        .child(
-            div()
-                .absolute()
-                .left(px(cx0 - 3.))
-                .top(px(cy0 - 3.))
-                .size(px(6.))
-                .rounded_full()
-                .bg(theme.foreground),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(vx0.clamp(0.0, W - 6.0)))
-                .top(px(vy0.clamp(0.0, H - 6.0)))
-                .w(px(vw.clamp(6.0, W)))
-                .h(px(vh.clamp(6.0, H)))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(theme.muted_foreground),
-        )
 }

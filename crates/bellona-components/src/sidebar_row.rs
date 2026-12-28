@@ -15,6 +15,10 @@ pub struct SidebarRow {
     icon_color: Option<Hsla>,
     label: SharedString,
     trailing: Option<SharedString>,
+    trailing_element: Option<AnyElement>,
+    indent: Pixels,
+    strong: bool,
+    muted: bool,
     active: bool,
     on_click: Option<crate::ClickHandler>,
 }
@@ -31,9 +35,37 @@ impl SidebarRow {
             icon_color: None,
             label: label.into(),
             trailing: None,
+            trailing_element: None,
+            indent: px(0.0),
+            strong: false,
+            muted: false,
             active: false,
             on_click: None,
         }
+    }
+
+    /// Anything after the label (a badge, a mark), after the trailing text.
+    pub fn trailing_element(mut self, element: impl IntoElement) -> Self {
+        self.trailing_element = Some(element.into_any_element());
+        self
+    }
+
+    /// Nested under the row above it.
+    pub fn indent(mut self, indent: Pixels) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// The label in semibold foreground (a group's head row).
+    pub fn strong(mut self, strong: bool) -> Self {
+        self.strong = strong;
+        self
+    }
+
+    /// A quieter row (`+ New coordinator`, `6 idle hidden`).
+    pub fn muted(mut self, muted: bool) -> Self {
+        self.muted = muted;
+        self
     }
 
     pub fn icon_color(mut self, color: impl Into<Hsla>) -> Self {
@@ -73,13 +105,27 @@ impl RenderOnce for SidebarRow {
             self.icon_color.unwrap_or(muted)
         };
 
+        let label_fg = if active || self.strong {
+            fg
+        } else if self.muted {
+            muted.opacity(0.8)
+        } else {
+            muted
+        };
+        let strong = self.strong;
+        let indent = f32::from(self.indent);
         ListItem::new(self.id)
             .w_full()
-            .px(px(8.0))
+            .pl(px(8.0) + self.indent)
+            .pr(px(8.0))
             .py(px(5.0))
             .rounded(radius::PILL)
             .selected(active)
             .cursor_pointer()
+            // Press: scale to 0.96 (faked, see `scale`).
+            .active(move |s| {
+                crate::scale::apply(s, &row_shape(8.0 + indent, 8.0), crate::scale::PRESS)
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -101,13 +147,23 @@ impl RenderOnce for SidebarRow {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(if active { fg } else { muted })
+                                    .text_color(label_fg)
+                                    .when(strong, |d| d.font_weight(FontWeight::SEMIBOLD))
                                     .truncate()
                                     .child(self.label),
                             ),
                     )
                     .when_some(self.trailing.filter(|t| !t.is_empty()), |this, val| {
-                        this.child(div().text_xs().text_color(muted).child(val))
+                        this.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.5))
+                                .text_color(muted)
+                                .child(val),
+                        )
+                    })
+                    .when_some(self.trailing_element, |this, el| {
+                        this.child(div().flex_none().child(el))
                     }),
             )
             .when_some(on_click, |this, cb| {
@@ -173,6 +229,7 @@ impl RenderOnce for DomainHeader {
             .rounded(radius::PILL)
             .cursor_pointer()
             .hover(move |s| s.bg(hover_bg))
+            .active(|s| crate::scale::apply(s, &row_shape(6.0, 6.0), crate::scale::PRESS))
             .child(
                 h_flex()
                     .gap(px(6.0))
@@ -204,4 +261,10 @@ impl RenderOnce for DomainHeader {
                 this.on_click(move |ev, win, cx| cb(ev, win, cx))
             })
     }
+}
+
+/// A sidebar row for the press: it fills the sidebar (about 200 px) and is about
+/// 28 px tall, with 5 px padding above and below.
+fn row_shape(left: f32, right: f32) -> crate::scale::Shape {
+    crate::scale::Shape::padded((200.0, 28.0), [left, right, 5.0, 5.0]).stretch()
 }

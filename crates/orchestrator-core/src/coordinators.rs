@@ -1,17 +1,12 @@
-//! Creating coordinators and routing tasks to them.
+//! Creating coordinators (Mates) and describing what they look after.
 //!
-//! - [`CoordinatorDraft`] is what the New coordinator form, the orchestrator's
-//!   `create_coordinator` tool and a request typed to the orchestrator all produce, and
-//!   what [`crate::runtime::Runtime::save_coordinator`] takes.
-//! - [`route`] picks the coordinator a task goes to: the one it names, the one that owns a
-//!   path it mentions, or one of its keywords. When no coordinator owns the folder the
-//!   task is about, it drafts one for it ([`Route::Create`]); when nothing says where the
-//!   task belongs, it asks ([`Route::Ask`]).
-//! - [`parse_request`] reads "make a payments coordinator for services/payments, never
-//!   touch migrations, $20 budget" into a draft.
+//! - [`CoordinatorDraft`] is what the New coordinator form and the Captain's `create_mate`
+//!   tool produce, and what [`crate::runtime::Runtime::save_coordinator`] takes.
+//! - Which Mate takes a task is the Captain's call, not this module's: there's no keyword
+//!   or path routing here. [`suggest`] only lists Mates a task may be about, for the
+//!   user to pick from when reassigning a quest.
 //!
-//! Paths are relative to the project's folder. The host passes the project's folders
-//! (a few levels deep) so routing can tell which one a task is about.
+//! Paths are relative to the project's folder.
 
 use crate::model::*;
 
@@ -59,8 +54,17 @@ impl CoordinatorDraft {
             return Err("Give it a name.".into());
         }
         let scope: Vec<&String> = self.scope.iter().filter(|g| !g.trim().is_empty()).collect();
-        if scope.is_empty() {
-            return Err("Say which folders it owns, such as services/payments/**.".into());
+        // Folders, or a topic: work that isn't one folder (SSO, onboarding) is found by
+        // its words.
+        if scope.is_empty()
+            && self.guards.keywords.iter().all(|k| k.trim().is_empty())
+            && !is_plan_id(&self.id())
+        {
+            return Err(
+                "Say which folders it owns (such as services/payments/**), or what it's about \
+                 (words such as sso, saml) for work that isn't one folder."
+                    .into(),
+            );
         }
         for g in scope
             .into_iter()
@@ -80,7 +84,222 @@ impl CoordinatorDraft {
         if self.guards.max_workers == Some(0) {
             return Err("Let it run at least one worker.".into());
         }
+        if let Some(name) = self
+            .guards
+            .environment
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            match find_environment(s, name) {
+                None => {
+                    return Err(format!(
+                        "There's no environment called {name}. Add it first (Settings → \
+                         Environments), or pick one of: {}.",
+                        s.environments
+                            .iter()
+                            .map(|e| e.name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                Some(e) if e.kind == RunEnvironmentKind::Cloud => {
+                    return Err(
+                        "Workers can't run in the cloud yet: their changes have to come back \
+                         here for review. Pick this computer or an SSH machine."
+                            .into(),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
         Ok(())
+    }
+}
+
+/// The read-only coordinator that inspects the repo and drafts structured plans.
+pub const PLAN: &str = "plan";
+
+/// Whether `id` is a planning coordinator (`plan`, or `plan-<project>` when another
+/// project's took the plain name).
+pub fn is_plan_id(id: &str) -> bool {
+    id == PLAN || id.starts_with("plan-")
+}
+
+/// The read-only planning coordinator draft for `project`: no folders, `protected: ["**"]`
+/// so Bellona's guards block every file write and shell write while still allowing reads
+/// and Bellona's reporting/plan tools.
+pub fn plan_draft(s: &Snapshot, project: &str) -> CoordinatorDraft {
+    let taken = s
+        .coordinators
+        .iter()
+        .any(|c| c.id == PLAN && c.project != project);
+    CoordinatorDraft {
+        project: project.to_string(),
+        id: Some(if taken {
+            format!("{PLAN}-{}", slug(project))
+        } else {
+            PLAN.into()
+        }),
+        title: "Plan".into(),
+        scope: Vec::new(),
+        agent: None,
+        brief: "Planning only. Start a Bot to inspect the codebase and write a structured plan \
+                (title, goal, summary, ordered steps with owning Mate, scope, reason, effort, \
+                and depends_on, plus risks and open questions). Never modify repository files \
+                or open PRs. Hand the complete plan back with submit_plan."
+            .into(),
+        guards: Guards {
+            protected: vec!["**".into()],
+            max_workers: Some(1),
+            ..Guards::default()
+        },
+    }
+}
+
+/// The coordinator that looks into things and reports back instead of changing code:
+/// "look at all my open issues and see what can be done" goes to it, and the orchestrator
+/// hands out what it finds.
+pub const DISCOVERY: &str = "discovery";
+
+/// Whether `id` is a discovery coordinator (`discovery`, or `discovery-<project>` when
+/// another project's took the plain name).
+pub fn is_discovery_id(id: &str) -> bool {
+    id == DISCOVERY || id.starts_with("discovery-")
+}
+
+/// The coordinator that changes Bellona's own setup for a project: its coordinators,
+/// the machines workers run on, and its settings. The orchestrator and the other
+/// coordinators only answer and route; asking for such a change starts its worker,
+/// which has the Command Center's tools that make it.
+pub const SETUP: &str = "setup";
+
+/// Whether `id` is a setup coordinator (`setup`, or `setup-<project>` when another
+/// project's took the plain name).
+pub fn is_setup_id(id: &str) -> bool {
+    id == SETUP || id.starts_with("setup-")
+}
+
+/// The name every project's setup coordinator goes by.
+pub const SETUP_TITLE: &str = "Bellona";
+
+/// The setup coordinator for `project`, which every project has: Bellona-specific work
+/// (its coordinators, the machines workers run on) goes to it. It owns Bellona's own
+/// folder in the project and runs one worker at a time. Its id stays `setup` (or
+/// `setup-<project>` when another project's took that), whatever its name.
+pub fn setup_draft(s: &Snapshot, project: &str) -> CoordinatorDraft {
+    let taken = s
+        .coordinators
+        .iter()
+        .any(|c| c.id == SETUP && c.project != project);
+    CoordinatorDraft {
+        project: project.to_string(),
+        id: Some(if taken {
+            format!("{SETUP}-{}", slug(project))
+        } else {
+            SETUP.into()
+        }),
+        title: SETUP_TITLE.into(),
+        scope: vec![".bellona/**".into()],
+        agent: None,
+        brief: "Change Bellona's own setup when the user asks: its coordinators and the \
+                machines workers run on. Use Bellona's tools for it, never by editing \
+                Bellona's files."
+            .into(),
+        guards: Guards {
+            // It changes Bellona through its tools. No protected paths: Bellona applies
+            // those to every tool call, its own included. Its folders are Bellona's own,
+            // so writing anywhere else asks the user.
+            max_workers: Some(1),
+            ..Guards::default()
+        },
+    }
+}
+
+/// The environment called `name` (or with that id), ignoring case.
+pub fn find_environment<'a>(s: &'a Snapshot, name: &str) -> Option<&'a RunEnvironment> {
+    let name = name.trim();
+    s.environments
+        .iter()
+        .find(|e| e.id == name || e.name.trim().eq_ignore_ascii_case(name))
+}
+
+/// Where a task asks to run.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EnvironmentPick<'a> {
+    /// It doesn't say: where its coordinator's workers usually run.
+    Default,
+    To(&'a RunEnvironment),
+    /// "On SSH" with several set up: which one.
+    Ask(Vec<&'a RunEnvironment>),
+    /// It asks for a kind that isn't set up; the words say what to do.
+    Missing(String),
+}
+
+/// Where `text` asks its worker to run: an environment it names ("on anit-dev"), a kind
+/// ("over ssh", "in the cloud"), or [`EnvironmentPick::Default`].
+pub fn pick_environment<'a>(s: &'a Snapshot, text: &str) -> EnvironmentPick<'a> {
+    let lower = text.to_lowercase();
+    // A name counts where the task says to run there ("on devbox", "use gpu-box"), not
+    // where it's only mentioned ("fix the mobile-app login").
+    let named = |name: &str| {
+        let n = name.trim().to_lowercase();
+        n.len() >= 2
+            && ["on", "in", "via", "using", "use", "at", "to", "onto"]
+                .iter()
+                .flat_map(|p| [format!("{p} {n}"), format!("{p} the {n}")])
+                .any(|said| {
+                    lower.match_indices(&said).any(|(at, m)| {
+                        let before = lower[..at].chars().next_back();
+                        let after = lower[at + m.len()..].chars().next();
+                        !before.is_some_and(char::is_alphanumeric)
+                            && !after.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
+                    })
+                })
+    };
+    if let Some(e) = s
+        .environments
+        .iter()
+        .filter(|e| e.kind != RunEnvironmentKind::Local)
+        .find(|e| named(&e.name) || named(&e.id))
+    {
+        return EnvironmentPick::To(e);
+    }
+    let asks = |phrases: &[&str]| phrases.iter().any(|p| lower.contains(p));
+    let kind = if asks(&[
+        "in the cloud",
+        "on the cloud",
+        "on cloud",
+        "cloud env",
+        "to the cloud",
+    ]) {
+        RunEnvironmentKind::Cloud
+    } else if asks(&[
+        "over ssh",
+        "on ssh",
+        "via ssh",
+        "ssh env",
+        "ssh machine",
+        "ssh box",
+        "ssh host",
+        "remote machine",
+        "remote box",
+        "remote host",
+        "on a remote",
+    ]) {
+        RunEnvironmentKind::Ssh
+    } else {
+        return EnvironmentPick::Default;
+    };
+    let fits: Vec<&RunEnvironment> = s.environments.iter().filter(|e| e.kind == kind).collect();
+    match fits.as_slice() {
+        [one] => EnvironmentPick::To(one),
+        [] => EnvironmentPick::Missing(format!(
+            "No {} environment is set up. Add one in Settings → Environments, then send \
+             the task again.",
+            kind.label()
+        )),
+        _ => EnvironmentPick::Ask(fits),
     }
 }
 
@@ -136,12 +355,77 @@ pub fn glob_root(glob: &str) -> &str {
 /// Whether `path` is under `glob`'s folder (or is the file it names). Good enough to
 /// route a task; the merge gate checks the real glob.
 fn covers(glob: &str, path: &str) -> bool {
+    let glob = glob.trim().trim_start_matches("./");
     let root = glob_root(glob);
     let path = path.trim_matches('/');
     if root.is_empty() {
-        return matches!(glob.trim(), "**" | "**/*" | "*");
+        // Only `**` owns the whole project. A wildcard in the first folder (`*`, `.*`,
+        // `_tmp_*/**`) owns what that folder pattern matches: `*` is the files at the top.
+        if glob.starts_with("**") {
+            return true;
+        }
+        let (first, rest) = glob.split_once('/').unwrap_or((glob, ""));
+        let (head, tail) = path.split_once('/').unwrap_or((path, ""));
+        return !path.is_empty()
+            && wildcard(first, head)
+            && (if rest.is_empty() {
+                tail.is_empty()
+            } else {
+                true
+            });
     }
     path == root || path.starts_with(&format!("{root}/"))
+}
+
+/// `*` and `?` matching within one path segment.
+fn wildcard(pattern: &str, name: &str) -> bool {
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Positions to resume from after the last `*`.
+    let (mut pi, mut ni, mut star, mut mark) = (0, 0, None, 0);
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|c| *c == '*')
+}
+
+/// What `c` is called on the map and its cards: its id, except the setup coordinator,
+/// which goes by its name (Bellona).
+pub fn display_name(c: &Coordinator) -> &str {
+    if is_setup_id(&c.id) { &c.title } else { &c.id }
+}
+
+/// What `c` looks after, in words: its folders, else the topic its words name ("tasks
+/// about sso, saml").
+pub fn area(c: &Coordinator) -> String {
+    let folders: Vec<&str> = c
+        .scope
+        .iter()
+        .map(|g| g.trim())
+        .filter(|g| !g.is_empty())
+        .collect();
+    match (folders.is_empty(), c.guards.keywords.is_empty()) {
+        (false, _) => folders.join(", "),
+        (true, false) => format!("tasks about {}", c.guards.keywords.join(", ")),
+        (true, true) => "nothing yet".into(),
+    }
+}
+
+/// Whether `c` looks after a topic rather than folders.
+pub fn is_topic(c: &Coordinator) -> bool {
+    c.scope.iter().all(|g| g.trim().is_empty())
 }
 
 /// Whether `c` owns `path`: inside its scope and not taken out of it.
@@ -155,18 +439,7 @@ pub fn owns(c: &Coordinator, path: &str) -> bool {
             .any(|g| covers(g, path))
 }
 
-/// How specific `c`'s claim on `path` is: the length of its longest scope root that covers
-/// it.
-fn claim(c: &Coordinator, path: &str) -> usize {
-    c.scope
-        .iter()
-        .filter(|g| covers(g, path))
-        .map(|g| glob_root(g).len())
-        .max()
-        .unwrap_or(0)
-}
-
-/// Folder names too generic to route on.
+/// Folder names too generic to suggest a coordinator on.
 const GENERIC: &[&str] = &[
     "src", "lib", "libs", "app", "apps", "crates", "packages", "services", "pkg", "cmd",
     "internal", "test", "tests", "docs", "scripts", "bin", "main", "core", "common", "shared",
@@ -174,617 +447,52 @@ const GENERIC: &[&str] = &[
     "and", "for", "new", "add", "fix",
 ];
 
-/// Why a task goes to a coordinator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Reason {
-    /// The task names it.
-    Named,
-    /// It owns a path the task mentions, or the folder the task is about.
-    Path(String),
-    /// The task uses one of its words.
-    Keyword(String),
-    /// It's the project's only coordinator, or owns all of it.
-    Only,
-}
+/// Words too common in task text to suggest a coordinator on.
+const FILLER: &[&str] = &[
+    "about", "after", "before", "need", "needs", "help", "with", "this", "that", "what", "when",
+    "where", "which", "issue", "issues", "here", "lets", "let", "get", "got", "fixed", "make",
+    "please", "you", "your", "our", "from", "into", "https", "http", "www", "com", "app", "issue",
+    "critical", "high", "low", "bug", "task", "ticket", "linear", "github", "jira", "pull",
+];
 
-impl Reason {
-    /// For the quest's dispatch event: "it owns services/payments".
-    pub fn text(&self) -> String {
-        match self {
-            Self::Named => "the task names it".into(),
-            Self::Path(p) => format!("it owns {p}"),
-            Self::Keyword(k) => format!("the task is about {k}"),
-            Self::Only => "it owns the whole project".into(),
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Route<'a> {
-    To(&'a Coordinator, Reason),
-    /// No coordinator owns the folder the task is about: this one would.
-    Create(Box<CoordinatorDraft>),
-    /// Nothing says where the task belongs.
-    Ask,
-}
-
-/// The words of `text`, lowercased.
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|ch: char| !ch.is_alphanumeric() && ch != '-' && ch != '_')
-        .filter(|w| !w.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Path-like tokens in `text` (`services/payments/charge.rs`, `web/`), without quotes or
-/// trailing punctuation.
-pub fn paths_in(text: &str) -> Vec<String> {
-    text.split_whitespace()
-        .map(|t| {
-            t.trim_matches(|c: char| {
-                matches!(
-                    c,
-                    '`' | '"' | '\'' | '(' | ')' | ',' | ';' | ':' | '.' | '!' | '?'
-                )
-            })
-        })
-        .filter(|t| t.contains('/') && !t.contains("://") && !t.starts_with('@'))
-        .map(|t| t.trim_start_matches("./").to_string())
-        .filter(|t| !t.is_empty() && check_glob(t).is_ok())
-        .collect()
-}
-
-/// `path` as a folder glob: a folder becomes `folder/**`, a file its folder's.
-fn folder_glob(path: &str, folders: &[String]) -> String {
-    let p = path.trim_end_matches('/');
-    if p.contains(['*', '?', '[', '{']) {
-        return p.to_string();
-    }
-    let last = p.rsplit('/').next().unwrap_or(p);
-    let is_file = !folders.iter().any(|f| f == p) && last.contains('.');
-    let dir = if is_file {
-        p.rsplit_once('/').map_or("", |(d, _)| d)
-    } else {
-        p
-    };
-    if dir.is_empty() {
-        "**".into()
-    } else {
-        format!("{dir}/**")
-    }
-}
-
-/// A name for a coordinator of `glob`'s folder: its last part (`services/payments/**` →
-/// `payments`).
-fn name_for(glob: &str) -> String {
-    glob_root(glob)
-        .rsplit('/')
-        .find(|p| !p.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
-/// The coordinator a task in `project` goes to (see the module docs). `folders` are the
-/// project's folders, relative and a few levels deep.
-pub fn route<'a>(s: &'a Snapshot, project: &str, text: &str, folders: &[String]) -> Route<'a> {
-    let here: Vec<&Coordinator> = s
+/// Up to `n` of `project`'s coordinators a task that names none of them may still be
+/// about, best first: those sharing the most words with it, links included
+/// (`…/validate-api-key-lifecycle` counts `api` and `key`). None when nothing matches.
+pub fn suggest<'a>(s: &'a Snapshot, project: &str, text: &str, n: usize) -> Vec<&'a Coordinator> {
+    let keep = |w: &&str| w.len() >= 3 && !GENERIC.contains(w) && !FILLER.contains(w);
+    let lower = text.to_lowercase();
+    let task: std::collections::BTreeSet<&str> = lower
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(keep)
+        .collect();
+    let mut scored: Vec<(usize, &Coordinator)> = s
         .coordinators
         .iter()
         .filter(|c| c.project == project)
-        .collect();
-    let paths = paths_in(text);
-    // Words outside the paths: `web/vendor/lib.js` doesn't name the web coordinator.
-    let prose: String = text
-        .split_whitespace()
-        .filter(|t| !t.contains('/'))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let lower = prose.to_lowercase();
-    let ws = words(&prose);
-    let named = |name: &str| {
-        let name = name.trim().to_lowercase();
-        !name.is_empty()
-            && if name.contains(' ') {
-                lower.contains(&name)
-            } else {
-                ws.contains(&name)
-            }
-    };
-    // 1. The task names it.
-    if let Some(c) = here.iter().find(|c| named(&c.title) || named(&c.id)) {
-        return Route::To(c, Reason::Named);
-    }
-    // 2. It owns a path the task mentions (the most specific claim wins).
-    for p in &paths {
-        let root = glob_root(p);
-        let best = here
-            .iter()
-            .filter(|c| owns(c, root))
-            .max_by_key(|c| claim(c, root));
-        if let Some(c) = best {
-            return Route::To(c, Reason::Path(root.to_string()));
-        }
-    }
-    // 3. One of its words: its keywords, or its folder's own name.
-    for c in &here {
-        let own = c
-            .scope
-            .iter()
-            .map(|g| name_for(g))
-            .filter(|n| n.len() >= 3 && !GENERIC.contains(&n.to_lowercase().as_str()));
-        if let Some(k) = c
-            .guards
-            .keywords
-            .iter()
-            .cloned()
-            .chain(own)
-            .find(|k| named(k))
-        {
-            return Route::To(c, Reason::Keyword(k));
-        }
-    }
-    // 4. The folder the task is about: a path it mentions, else a folder it names.
-    let folder = paths.first().map(|p| folder_glob(p, folders)).or_else(|| {
-        folders
-            .iter()
-            .filter(|f| {
-                let last = f.rsplit('/').next().unwrap_or(f).to_lowercase();
-                last.len() >= 3 && !GENERIC.contains(&last.as_str()) && named(&last)
-            })
-            .min_by_key(|f| (f.matches('/').count(), f.len()))
-            .map(|f| format!("{f}/**"))
-    });
-    if let Some(glob) = folder {
-        let root = glob_root(&glob).to_string();
-        if let Some(c) = here
-            .iter()
-            .filter(|c| owns(c, &root))
-            .max_by_key(|c| claim(c, &root))
-        {
-            return Route::To(c, Reason::Path(root));
-        }
-        let title = match name_for(&glob) {
-            n if n.is_empty() => project.to_string(),
-            n => n,
-        };
-        return Route::Create(Box::new(CoordinatorDraft {
-            project: project.into(),
-            title,
-            scope: vec![glob],
-            guards: Guards {
-                created_by: Some(ActorKind::Orchestrator),
-                ..Default::default()
-            },
-            ..Default::default()
-        }));
-    }
-    // 5. The only coordinator, or one that owns the whole project.
-    match here.as_slice() {
-        [only] => Route::To(only, Reason::Only),
-        [] => Route::Create(Box::new(CoordinatorDraft {
-            project: project.into(),
-            title: project.into(),
-            scope: vec!["**".into()],
-            guards: Guards {
-                created_by: Some(ActorKind::Orchestrator),
-                ..Default::default()
-            },
-            ..Default::default()
-        })),
-        many => many
-            .iter()
-            .find(|c| c.scope.iter().any(|g| covers(g, "")))
-            .map_or(Route::Ask, |c| Route::To(c, Reason::Only)),
-    }
-}
-
-/// A coordinator for the folder `path` (a reply such as `services/payments`), named after
-/// it; `None` when `text` has no path in it.
-pub fn draft_for_folder(project: &str, text: &str, folders: &[String]) -> Option<CoordinatorDraft> {
-    let path = paths_in(text).into_iter().next().or_else(|| {
-        let t = text.trim().trim_matches('`');
-        (!t.is_empty() && !t.contains(char::is_whitespace) && check_glob(t).is_ok())
-            .then(|| t.to_string())
-    })?;
-    let glob = folder_glob(&path, folders);
-    let title = match name_for(&glob) {
-        n if n.is_empty() => project.to_string(),
-        n => n,
-    };
-    Some(CoordinatorDraft {
-        project: project.into(),
-        title,
-        scope: vec![glob],
-        guards: Guards {
-            created_by: Some(ActorKind::User),
-            ..Default::default()
-        },
-        ..Default::default()
-    })
-}
-
-/// Renames `d` ("payments 2") until no coordinator has its id.
-pub fn make_unique(s: &Snapshot, d: &mut CoordinatorDraft) {
-    let base = d.title.clone();
-    let mut n = 2;
-    while d.id.is_none() && s.coordinators.iter().any(|c| c.id == slug(&d.title)) {
-        d.title = format!("{base} {n}");
-        n += 1;
-    }
-}
-
-/// Whether `text` asks for a new coordinator ("create a coordinator…", "make a payments
-/// coordinator…", "new coordinator for web/").
-pub fn asks_for_one(text: &str) -> bool {
-    let ws = words(text);
-    let Some(at) = ws
-        .iter()
-        .position(|w| w == "coordinator" || w == "coordinators")
-    else {
-        return false;
-    };
-    const VERBS: &[&str] = &[
-        "create", "make", "add", "new", "spin", "set", "start", "build",
-    ];
-    ws[..at].iter().any(|w| VERBS.contains(&w.as_str()))
-}
-
-/// Reads a request for a coordinator into a draft, or `None` when `text` doesn't ask for
-/// one. The draft may still be incomplete; [`CoordinatorDraft::validate`] says what's
-/// missing.
-pub fn parse_request(
-    s: &Snapshot,
-    project: &str,
-    text: &str,
-    folders: &[String],
-) -> Option<CoordinatorDraft> {
-    if !asks_for_one(text) {
-        return None;
-    }
-    let mut d = CoordinatorDraft {
-        project: project.into(),
-        guards: Guards {
-            created_by: Some(ActorKind::User),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // Standing instructions: everything after "brief:" (or "instructions:").
-    let lower_all = text.to_ascii_lowercase();
-    let (body, brief) = ["brief:", "instructions:", "rules:"]
-        .iter()
-        .find_map(|k| lower_all.find(k).map(|i| (i, k.len())))
-        .map_or((text, ""), |(i, n)| (&text[..i], text[i + n..].trim()));
-    d.brief = brief.to_string();
-
-    let ws = words(body);
-    // Its name: "called X" / "named X", else the word before "coordinator".
-    let after = |key: &str| {
-        let i = ws.iter().position(|w| w == key)?;
-        ws.get(i + 1).cloned()
-    };
-    let before_coordinator = ws
-        .iter()
-        .position(|w| w == "coordinator")
-        .and_then(|i| i.checked_sub(1))
-        .map(|i| ws[i].clone())
-        .filter(|w| {
-            ![
-                "a", "an", "the", "new", "one", "another", "create", "make", "add",
-            ]
-            .contains(&w.as_str())
-        });
-    if let Some(name) = after("called")
-        .or_else(|| after("named"))
-        .or(before_coordinator)
-    {
-        d.title = name;
-    }
-
-    // Clauses: what it owns, what it must not touch, what it skips.
-    for clause in body
-        .split([',', ';', '.', '\n'])
-        .flat_map(|c| c.split(" and "))
-    {
-        let c = clause.to_lowercase();
-        let paths: Vec<String> = paths_in(clause)
-            .iter()
-            .map(|p| folder_glob(p, folders))
-            .collect();
-        let protect = [
-            "never touch",
-            "never change",
-            "never edit",
-            "don't touch",
-            "do not touch",
-            "dont touch",
-            "protect",
-            "leave alone",
-        ]
-        .iter()
-        .any(|k| c.contains(k));
-        let exclude = ["except", "exclude", "but not", "skip", "not "]
-            .iter()
-            .any(|k| c.contains(k));
-        if protect {
-            // "never touch migrations": a folder named by its name.
-            if paths.is_empty() {
-                d.guards
-                    .protected
-                    .extend(named_folders(&c, folders).into_iter().take(1));
-            } else {
-                d.guards.protected.extend(paths);
-            }
-        } else if exclude {
-            d.guards.exclude.extend(paths);
-        } else {
-            d.scope.extend(paths);
-        }
-        if let Some(n) = number_after(&c, '$') {
-            d.guards.budget_usd = Some(n);
-        } else if c.contains("budget")
-            && let Some(n) = first_number(&c)
-        {
-            d.guards.budget_usd = Some(n);
-        }
-        if c.contains("worker")
-            && let Some(n) = first_number(&c)
-        {
-            d.guards.max_workers = u8::try_from(n.min(32)).ok();
-        }
-        if c.contains("before merg") || c.contains("before it merg") {
-            d.guards.ask_before_merge = true;
-        }
-    }
-    // A scope from the name when no path was given ("a payments coordinator").
-    if d.scope.is_empty() && !d.title.is_empty() {
-        d.scope = named_folders(&d.title.to_lowercase(), folders);
-        d.scope.truncate(1);
-    }
-    if d.title.is_empty()
-        && let Some(g) = d.scope.first()
-    {
-        d.title = name_for(g);
-    }
-    let lower = body.to_lowercase();
-    d.guards.autonomy_cap = if lower.contains("read-only") || lower.contains("read only") {
-        Some(Autonomy::ReadOnlyPlan)
-    } else if lower.contains("ask on write") || lower.contains("ask before writ") {
-        Some(Autonomy::AskOnWrite)
-    } else if lower.contains("auto-approve") || lower.contains("scoped auto") {
-        Some(Autonomy::ScopedAutoApprove)
-    } else if lower.contains("full access") {
-        Some(Autonomy::FullAccess)
-    } else {
-        None
-    };
-    // An agent the user has onboarded, by its id ("use codex").
-    let bws = words(body);
-    d.agent = s
-        .accounts
-        .iter()
-        .map(|a| a.agent.clone())
-        .find(|agent| bws.iter().any(|w| w == agent));
-    d.scope.dedup();
-    Some(d)
-}
-
-/// The project folders whose own name is a word of `text`, shortest path first, as globs.
-fn named_folders(text: &str, folders: &[String]) -> Vec<String> {
-    let ws = words(text);
-    let mut hits: Vec<&String> = folders
-        .iter()
-        .filter(|f| {
-            let last = f.rsplit('/').next().unwrap_or(f).to_lowercase();
-            last.len() >= 3 && ws.contains(&last)
+        .filter_map(|c| {
+            let own = format!(
+                "{} {} {} {}",
+                c.title,
+                c.id,
+                c.scope
+                    .iter()
+                    .map(|g| glob_root(g))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                c.guards.keywords.join(" ")
+            )
+            .to_lowercase();
+            let own: std::collections::BTreeSet<&str> = own
+                .split(|ch: char| !ch.is_alphanumeric())
+                .filter(keep)
+                .collect();
+            let hits = own.iter().filter(|w| task.contains(*w)).count();
+            (hits > 0).then_some((hits, c))
         })
         .collect();
-    hits.sort_by_key(|f| (f.matches('/').count(), f.len()));
-    hits.into_iter().map(|f| format!("{f}/**")).collect()
-}
-
-fn first_number(text: &str) -> Option<u32> {
-    text.split(|c: char| !c.is_ascii_digit())
-        .find(|t| !t.is_empty())
-        .and_then(|t| t.parse().ok())
-}
-
-fn number_after(text: &str, mark: char) -> Option<u32> {
-    let i = text.find(mark)?;
-    first_number(&text[i + 1..]).filter(|_| {
-        text[i + 1..]
-            .trim_start()
-            .starts_with(|c: char| c.is_ascii_digit())
-    })
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    scored.into_iter().take(n).map(|(_, c)| c).collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn coordinator(id: &str, scope: &[&str]) -> Coordinator {
-        Coordinator {
-            id: id.into(),
-            title: id.into(),
-            project: "shop".into(),
-            scope: scope.iter().map(|s| s.to_string()).collect(),
-            ..Default::default()
-        }
-    }
-
-    fn snapshot(coordinators: Vec<Coordinator>) -> Snapshot {
-        Snapshot {
-            coordinators,
-            accounts: vec![AgentAccount {
-                id: "codex-work".into(),
-                agent: "codex".into(),
-                label: "work".into(),
-                window_pct: 0,
-                window_hours: 5,
-                resets_at: 0,
-            }],
-            ..Default::default()
-        }
-    }
-
-    fn folders() -> Vec<String> {
-        [
-            "services",
-            "services/payments",
-            "services/payments/migrations",
-            "services/search",
-            "web",
-            "web/src",
-            "docs",
-        ]
-        .iter()
-        .map(|s| s.to_string())
-        .collect()
-    }
-
-    #[test]
-    fn slugs_and_glob_roots() {
-        assert_eq!(slug("  Payments API! "), "payments-api");
-        assert_eq!(glob_root("services/payments/**"), "services/payments");
-        assert_eq!(glob_root("src/**/*.rs"), "src");
-        assert_eq!(glob_root("**"), "");
-        assert_eq!(glob_root("web/"), "web");
-    }
-
-    #[test]
-    fn a_task_goes_to_the_coordinator_it_names_then_the_one_owning_its_path() {
-        let mut web = coordinator("web", &["web/**"]);
-        web.guards.exclude = vec!["web/vendor/**".into()];
-        let s = snapshot(vec![coordinator("api", &["api/**"]), web]);
-        let f = folders();
-        assert_eq!(
-            route(&s, "shop", "api: add rate limits", &f),
-            Route::To(&s.coordinators[0], Reason::Named)
-        );
-        assert_eq!(
-            route(&s, "shop", "Fix the button in `web/src/app.tsx`", &f),
-            Route::To(&s.coordinators[1], Reason::Path("web/src/app.tsx".into()))
-        );
-        // A folder it took out of its scope isn't its.
-        assert!(matches!(
-            route(&s, "shop", "bump web/vendor/lib.js", &f),
-            Route::Create(_)
-        ));
-    }
-
-    #[test]
-    fn an_unowned_folder_gets_a_new_coordinator_and_nothing_at_all_asks() {
-        let s = snapshot(vec![
-            coordinator("api", &["api/**"]),
-            coordinator("web", &["web/**"]),
-        ]);
-        let f = folders();
-        let Route::Create(d) = route(&s, "shop", "Add refunds to the payments service", &f) else {
-            panic!("expected a new coordinator");
-        };
-        assert_eq!(d.title, "payments");
-        assert_eq!(d.scope, vec!["services/payments/**"]);
-        assert_eq!(d.guards.created_by, Some(ActorKind::Orchestrator));
-        assert!(d.validate(&s).is_ok());
-        assert_eq!(route(&s, "shop", "Make it faster", &f), Route::Ask);
-    }
-
-    #[test]
-    fn keywords_and_the_folder_name_route_too() {
-        let mut pay = coordinator("billing", &["services/payments/**"]);
-        pay.guards.keywords = vec!["stripe".into()];
-        let s = snapshot(vec![coordinator("api", &["api/**"]), pay]);
-        let f = folders();
-        assert_eq!(
-            route(&s, "shop", "Upgrade the Stripe SDK", &f),
-            Route::To(&s.coordinators[1], Reason::Keyword("stripe".into()))
-        );
-        assert_eq!(
-            route(&s, "shop", "payments are slow", &f),
-            Route::To(&s.coordinators[1], Reason::Keyword("payments".into()))
-        );
-    }
-
-    #[test]
-    fn an_empty_project_gets_one_coordinator_for_all_of_it() {
-        let s = snapshot(vec![]);
-        let Route::Create(d) = route(&s, "shop", "Make it faster", &[]) else {
-            panic!("expected a new coordinator");
-        };
-        assert_eq!(
-            (d.title.as_str(), d.scope.clone()),
-            ("shop", vec!["**".into()])
-        );
-    }
-
-    #[test]
-    fn a_request_in_words_becomes_a_draft() {
-        let s = snapshot(vec![coordinator("api", &["api/**"])]);
-        let d = parse_request(
-            &s,
-            "shop",
-            "Create a coordinator called payments for services/payments, never touch \
-             services/payments/migrations, skip services/payments/fixtures, $20 budget, at \
-             most 2 workers, ask before merging, use codex. Brief: keep the public API stable.",
-            &folders(),
-        )
-        .unwrap();
-        assert_eq!(d.title, "payments");
-        assert_eq!(d.scope, vec!["services/payments/**"]);
-        assert_eq!(d.guards.protected, vec!["services/payments/migrations/**"]);
-        assert_eq!(d.guards.exclude, vec!["services/payments/fixtures/**"]);
-        assert_eq!(d.guards.budget_usd, Some(20));
-        assert_eq!(d.guards.max_workers, Some(2));
-        assert!(d.guards.ask_before_merge);
-        assert_eq!(d.agent.as_deref(), Some("codex"));
-        assert_eq!(d.brief, "keep the public API stable.");
-        assert_eq!(d.guards.created_by, Some(ActorKind::User));
-        assert!(d.validate(&s).is_ok());
-
-        // The name alone finds its folder; a protected folder by its name too.
-        let d = parse_request(
-            &s,
-            "shop",
-            "make a payments coordinator, never touch migrations",
-            &folders(),
-        )
-        .unwrap();
-        assert_eq!(d.scope, vec!["services/payments/**"]);
-        assert_eq!(d.guards.protected, vec!["services/payments/migrations/**"]);
-
-        assert!(
-            parse_request(&s, "shop", "Ask the api coordinator to fix it", &folders()).is_none()
-        );
-    }
-
-    #[test]
-    fn a_folder_in_a_reply_becomes_a_draft_with_a_free_name() {
-        let s = snapshot(vec![coordinator("payments", &["api/payments/**"])]);
-        let mut d = draft_for_folder("shop", "services/payments", &folders()).unwrap();
-        assert_eq!(d.scope, vec!["services/payments/**"]);
-        make_unique(&s, &mut d);
-        assert_eq!(d.title, "payments 2");
-        assert!(d.validate(&s).is_ok());
-        assert!(draft_for_folder("shop", "no idea, you pick", &folders()).is_none());
-    }
-
-    #[test]
-    fn drafts_say_what_is_missing() {
-        let s = snapshot(vec![coordinator("api", &["api/**"])]);
-        let mut d = CoordinatorDraft {
-            project: "shop".into(),
-            title: "API".into(),
-            scope: vec!["api/**".into()],
-            ..Default::default()
-        };
-        assert!(d.validate(&s).unwrap_err().contains("already"));
-        d.title = "Jobs".into();
-        d.scope = vec!["/etc/**".into()];
-        assert!(d.validate(&s).unwrap_err().contains("relative"));
-        d.scope = vec!["../x/**".into()];
-        assert!(d.validate(&s).unwrap_err().contains("outside"));
-        d.scope.clear();
-        assert!(d.validate(&s).unwrap_err().contains("folders"));
-    }
-}
+mod tests;

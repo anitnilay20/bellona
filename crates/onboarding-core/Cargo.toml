@@ -1,0 +1,22 @@
+[package]
+name = "onboarding-core"
+version.workspace = true
+edition.workspace = true
+
+# Setup's model and logic (agents, projects, scans, the files Launch writes), with no UI
+# and no dependency on bellona-core.
+[features]
+default = []
+# The prototype's sample data, for previews and other crates' tests.
+fixtures = []
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = "0.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

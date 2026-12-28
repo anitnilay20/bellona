@@ -408,7 +408,12 @@ impl App {
     }
 
     /// Opens a local address in the browser island, showing it.
-    fn open_in_browser(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn open_in_browser(
+        &mut self,
+        url: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let had_panel = self.browser_panel.is_some();
         if !self.browser_open {
             self.toggle_browser(window, cx);

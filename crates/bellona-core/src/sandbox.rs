@@ -34,7 +34,14 @@ impl GlobGate {
                 }
                 None => {
                     open = false;
-                    allowed.add(Glob::new(g)?);
+                    // What a coordinator owns: `*` stays in one folder (`*` is the files
+                    // at the top, not every file), `**` crosses folders. Exclusions and
+                    // protected paths keep the wider meaning: they only take more out.
+                    allowed.add(
+                        globset::GlobBuilder::new(g)
+                            .literal_separator(true)
+                            .build()?,
+                    );
                 }
             }
         }
@@ -241,6 +248,20 @@ fn glob_regex(glob: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_star_in_scope_is_the_files_at_the_top_not_every_file() {
+        let gate = GlobGate::new(&["packages/common/**", ".*", "*", "!**/.env*"], &[]).unwrap();
+        assert!(gate.allows("README.md"));
+        assert!(gate.allows(".prettierrc"));
+        assert!(gate.allows("packages/common/src/a.ts"));
+        assert!(!gate.allows("scripts/sso/setup.sh"));
+        assert!(!gate.allows("apps/web/src/index.ts"));
+        assert!(!gate.allows("packages/common/.env.local"));
+        let wide = GlobGate::new(&["packages/ast-grep-*/**"], &[]).unwrap();
+        assert!(wide.allows("packages/ast-grep-core/src/lib.rs"));
+        assert!(!wide.allows("packages/ast/x/grep-core/lib.rs"));
+    }
+
     use super::*;
 
     #[cfg(target_os = "macos")]

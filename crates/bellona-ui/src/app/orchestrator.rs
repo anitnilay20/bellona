@@ -17,6 +17,7 @@
 mod coordinators;
 pub(crate) mod remote;
 mod rules;
+pub(crate) mod sessions;
 pub(crate) mod signin;
 mod talk;
 mod worker;
@@ -232,6 +233,9 @@ pub(crate) struct CoreRuntime {
     digests: Arc<Mutex<mates::Digests>>,
     /// Mates' posts about shared tasks each Captain hasn't rolled up yet.
     rollups: Arc<Mutex<rollups::RollUps>>,
+    /// Warm persistent chat sessions (LRU pool + `.bellona/sessions.json`) for Captains
+    /// and active/recent Mates.
+    sessions: Arc<sessions::SessionPool>,
 }
 
 /// How a worker ran when the user picked its agent, model or mode.
@@ -278,6 +282,7 @@ impl CoreRuntime {
             me: Mutex::new(std::sync::Weak::new()),
             digests: Arc::new(Mutex::new(mates::Digests::default())),
             rollups: Arc::new(Mutex::new(rollups::RollUps::default())),
+            sessions: Arc::new(sessions::SessionPool::default()),
         }
     }
 
@@ -352,6 +357,9 @@ impl CoreRuntime {
         );
         self.follow(project, &engine);
         engine.set_granted_modes(self.granted_modes(project));
+        if self.tokio.is_some() {
+            engine.prewarm_worktree_bg();
+        }
         engines.insert(project.into(), engine.clone());
         Ok(engine)
     }

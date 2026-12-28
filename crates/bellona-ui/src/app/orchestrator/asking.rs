@@ -10,7 +10,6 @@ use orchestrator_ui::orchestrator_core::agent::{Caller, EnvironmentDraft, Questi
 use orchestrator_ui::orchestrator_core::talk as core_talk;
 use serde::{Deserialize, Serialize};
 
-use super::talk::{CAPTAIN_TIMEOUT, run_turn_then};
 use super::*;
 
 /// Where a project's open questions are kept, under `.bellona/`.
@@ -219,18 +218,22 @@ impl CoreRuntime {
         heading: String,
         done: impl FnOnce() + Send + 'static,
     ) -> bool {
-        let prompt = self.captain_prompt(Some(project), text, &TaskPicks::default());
+        let full_prompt = self.captain_prompt(Some(project), text, &TaskPicks::default());
+        let delta_prompt = self.captain_delta_prompt(Some(project), text, &TaskPicks::default());
         let captain = Caller::orchestrator(Some(project.to_string()));
-        let Some(command) = self.agent_once(
-            project,
-            None,
-            &prompt,
-            bellona_core::ApprovalMode::AskOnWriteShell,
-            &captain,
-        ) else {
+        let Some(spec) = self.agent_spec(project, None) else {
             done();
             return false;
         };
+        let fallback = spec.command(
+            &full_prompt,
+            bellona_core::ApprovalMode::AskOnWriteShell,
+            &captain,
+        );
+        if fallback.is_none() && self.tokio.is_none() {
+            done();
+            return false;
+        }
         let busy = self.captain_busy(project);
         let done = move || {
             busy();
@@ -239,21 +242,28 @@ impl CoreRuntime {
         let mut answer =
             talk::orchestrator_line(Some(project), format!("{heading}\n\nLooking at it…"), now());
         answer.pending = true;
-        let root = self.project_root(project).ok();
-        if let Some(root) = &root {
-            talk::save_lines(root, std::slice::from_ref(&answer));
-        }
+        let root = spec.root.clone();
+        talk::save_lines(&root, std::slice::from_ref(&answer));
         let _ = self
             .events
             .send(vec![Event::Said(Box::new(answer.clone()))]);
-        run_turn_then(
-            command,
-            CAPTAIN_TIMEOUT,
-            answer,
-            Some(heading),
-            root,
-            self.events.clone(),
-            done,
+        self.sessions.run(
+            self.tokio,
+            super::sessions::TurnRequest {
+                project: project.to_string(),
+                coordinator: None,
+                root,
+                options: spec.options,
+                caller: captain,
+                delta_prompt,
+                full_prompt,
+                fallback,
+                urgent: false,
+                answer,
+                heading: Some(heading),
+                events: self.events.clone(),
+                done: Box::new(done),
+            },
         );
         true
     }

@@ -476,6 +476,17 @@ impl CoreEngine {
         Ok(())
     }
 
+    /// Pre-warms one spare CoW worktree in a detached background thread so the next
+    /// writable worker starts without waiting for `git worktree add` or cache cloning.
+    pub fn prewarm_worktree_bg(&self) {
+        let root = self.repo_root.clone();
+        let _ = std::thread::Builder::new()
+            .name("bellona-wt-prewarm".into())
+            .spawn(move || {
+                let _ = WorktreeManager::new(&root).prewarm_worktree("HEAD");
+            });
+    }
+
     /// Provisions an isolated CoW worktree for a Worker, executes the chosen `WorkerBackend`,
     /// streams events + token savings into `StateStore` / `HierarchyBus`, and validates
     /// changed paths against `GlobGate` + active `path_leases`.
@@ -492,9 +503,10 @@ impl CoreEngine {
             .unwrap_or_else(|| self.active_epic_id.clone());
         let (domain, base_ref) = (req.domain.clone(), req.base_ref.clone());
         let worktree_path = git_blocking(&self.repo_root, move |wt| {
-            wt.create_worktree(&domain, task_id, &base_ref)
+            wt.claim_or_create_worktree(&domain, task_id, &base_ref)
         })
         .await??;
+        self.prewarm_worktree_bg();
         let branch_name = format!("bellona/{}/{}", req.domain, task_id);
 
         let backend_label = req.backend.label();

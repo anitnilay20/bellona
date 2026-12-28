@@ -24,6 +24,8 @@ pub(crate) struct RollUps {
     /// How many Captain turns each project has running (the user's, roll-ups, Mates'
     /// questions); a roll-up waits until there are none.
     turns: HashMap<ProjectId, usize>,
+    /// Wakes the background pump immediately when a Mate posts or a Captain turn frees up.
+    notify: Arc<tokio::sync::Notify>,
     /// Whether the pump runs.
     started: bool,
 }
@@ -38,6 +40,9 @@ impl RollUps {
             *n = n.saturating_sub(1);
             if *n == 0 {
                 self.turns.remove(project);
+                if self.waiting.contains_key(project) {
+                    self.notify.notify_one();
+                }
             }
         }
     }
@@ -93,36 +98,45 @@ impl CoreRuntime {
             "" => theirs,
             p => p.to_string(),
         };
-        self.rollups
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .waiting
-            .entry(project)
-            .or_default()
-            .push((
-                quest,
-                mate,
-                post.status.as_str().to_string(),
-                post.text.clone(),
-            ));
+        let mut r = self.rollups.lock().unwrap_or_else(PoisonError::into_inner);
+        r.waiting.entry(project).or_default().push((
+            quest,
+            mate,
+            post.status.as_str().to_string(),
+            post.text.clone(),
+        ));
+        r.notify.notify_one();
     }
 
-    /// Hands Captains the Mates' posts every [`EVERY`], for as long as the runtime lives.
+    /// Hands Captains the Mates' posts as soon as they arrive (with a short coalesce
+    /// window, plus a periodic fallback tick), for as long as the runtime lives.
     pub(in crate::app::orchestrator) fn start_rollups(self: &Arc<Self>) {
         let Some(tokio) = self.tokio else { return };
-        {
+        let notify = {
             let mut r = self.rollups.lock().unwrap_or_else(PoisonError::into_inner);
             if r.started {
                 return;
             }
             r.started = true;
-        }
+            r.notify.clone()
+        };
         let me = Arc::downgrade(self);
         tokio.spawn(async move {
             let mut tick = tokio::time::interval(EVERY);
             tick.tick().await;
+            // Wakeups gather for a moment, and passes are at least MIN_GAP apart: a busy
+            // Bot can't turn every line it says into an agent turn.
+            const MIN_GAP: Duration = Duration::from_secs(8);
+            let mut last = tokio::time::Instant::now();
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = notify.notified() => {
+                        let gap = MIN_GAP.saturating_sub(last.elapsed()).max(Duration::from_millis(1200));
+                        tokio::time::sleep(gap).await;
+                    }
+                }
+                last = tokio::time::Instant::now();
                 let Some(runtime) = me.upgrade() else { break };
                 runtime.hand_out_rollups();
             }

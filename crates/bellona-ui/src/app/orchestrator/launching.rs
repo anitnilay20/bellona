@@ -117,21 +117,19 @@ impl CoreRuntime {
             // Nothing reads the worker's own stream here: the store has it.
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             drop(rx);
-            let result = engine
-                .run_worker_in_worktree(
-                    bellona_core::SpawnWorkerRequest {
-                        epic_id: Some(epic.clone()),
-                        domain,
-                        domain_globs: globs.clone(),
-                        prompt,
-                        base_ref: "HEAD".into(),
-                        command_override: None,
-                        use_sandbox: false,
-                        backend: backend.clone(),
-                    },
-                    tx,
-                )
-                .await;
+            let req = bellona_core::SpawnWorkerRequest {
+                epic_id: Some(epic.clone()),
+                domain,
+                domain_globs: globs.clone(),
+                prompt,
+                base_ref: "HEAD".into(),
+                command_override: None,
+                use_sandbox: false,
+                backend: backend.clone(),
+            };
+            // Read-only Bots get a worktree too (a pre-warmed one starts in ~30 ms): what
+            // they change is checked there, never in the user's own checkout.
+            let result = engine.run_worker_in_worktree(req, tx).await;
             // A message to it later runs it on the same computer.
             if let (Ok(outcome), Some(r)) = (&result, &remote) {
                 remote_tasks

@@ -24,6 +24,8 @@ pub(crate) struct Digests {
     busy: HashSet<MateKey>,
     /// Bots already noted quiet: Mate, Bot and the last activity they went quiet after.
     quiet: HashSet<(String, String, UnixSecs)>,
+    /// Wakes the background pump when new Bot progress/checks arrive or a Mate frees up.
+    notify: Arc<tokio::sync::Notify>,
     /// Whether the pump runs.
     started: bool,
 }
@@ -31,6 +33,7 @@ pub(crate) struct Digests {
 impl Digests {
     /// Notes what `events`, from `project`'s engine, say its Bots reported.
     pub(crate) fn note(&mut self, project: &str, events: &[Event]) {
+        let mut added = false;
         for event in events {
             let Event::WorkerReported {
                 coordinator,
@@ -55,27 +58,44 @@ impl Digests {
                 .entry((project.to_string(), coordinator.clone()))
                 .or_default()
                 .push(line);
+            added = true;
+        }
+        if added {
+            self.notify.notify_one();
         }
     }
 }
 
 impl CoreRuntime {
-    /// Hands Mates their Bots' reports every [`EVERY`], for as long as the runtime lives.
+    /// Hands Mates their Bots' reports on event wakeups (coalesced over 2 s, plus a
+    /// periodic quiet-Bot check every [`EVERY`]), for as long as the runtime lives.
     pub(in crate::app::orchestrator) fn start_digests(self: &Arc<Self>) {
         let Some(tokio) = self.tokio else { return };
-        {
+        let notify = {
             let mut d = self.digests.lock().unwrap_or_else(PoisonError::into_inner);
             if d.started {
                 return;
             }
             d.started = true;
-        }
+            d.notify.clone()
+        };
         let me = Arc::downgrade(self);
         tokio.spawn(async move {
             let mut tick = tokio::time::interval(EVERY);
             tick.tick().await;
+            // Wakeups gather for a moment, and passes are at least MIN_GAP apart: a busy
+            // Bot can't turn every line it says into an agent turn.
+            const MIN_GAP: Duration = Duration::from_secs(20);
+            let mut last = tokio::time::Instant::now();
             loop {
-                tick.tick().await;
+                tokio::select! {
+                    _ = tick.tick() => {}
+                    _ = notify.notified() => {
+                        let gap = MIN_GAP.saturating_sub(last.elapsed()).max(Duration::from_secs(2));
+                        tokio::time::sleep(gap).await;
+                    }
+                }
+                last = tokio::time::Instant::now();
                 let Some(runtime) = me.upgrade() else { break };
                 runtime.hand_out_reports(now());
             }
@@ -118,11 +138,11 @@ impl CoreRuntime {
                 let digests = self.digests.clone();
                 let done_key = key.clone();
                 let done = move || {
-                    digests
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .busy
-                        .remove(&done_key);
+                    let mut d = digests.lock().unwrap_or_else(PoisonError::into_inner);
+                    d.busy.remove(&done_key);
+                    if d.reports.contains_key(&done_key) {
+                        d.notify.notify_one();
+                    }
                 };
                 match self.mate_waker(&key.0, &key.1) {
                     Some(waker) => waker.reports(&reports, &quiet, done),

@@ -102,6 +102,61 @@ pub fn mate_briefing(s: &Snapshot, c: &Coordinator, text: &str) -> String {
     )
 }
 
+/// Compact delta briefing for a warm or resumed Mate session that already has its skill
+/// instructions and chat history in context: sends live Bot state, waiting asks, latest
+/// feed updates, memory brief, and the new message.
+pub fn mate_delta_briefing(s: &Snapshot, c: &Coordinator, text: &str) -> String {
+    let mut bots = String::new();
+    for w in &c.workers {
+        let _ = writeln!(
+            bots,
+            "- {} · {}{}{}",
+            w.slug,
+            crate::derive::effective_status(s, c, w).label(),
+            w.quest
+                .as_deref()
+                .map(|q| format!(" · task {q}"))
+                .unwrap_or_default(),
+            w.progress
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| format!(" · last said: {p}"))
+                .unwrap_or_default(),
+        );
+    }
+    for n in s.needs.iter().filter(|n| {
+        n.coordinator == c.id
+            && n.state != NeedState::Answered
+            && (n.id.starts_with("gate:") || n.id.starts_with("failed:"))
+    }) {
+        let _ = writeln!(
+            bots,
+            "- {} is waiting on you: {}",
+            n.asker.worker.as_deref().unwrap_or("A Bot"),
+            first_line(&n.question)
+        );
+    }
+    let memory = c.memory.brief.trim();
+    format!(
+        "## State delta (Mate {id})\nYour Bots:\n{bots}Latest feed:\n{feed}\nWhere Bots can run: {places}.\n\
+         Memory: {memory}\n\nThe message: {text}",
+        id = c.id,
+        bots = if bots.is_empty() {
+            "- none yet\n".to_string()
+        } else {
+            bots
+        },
+        feed = crate::record::feed_brief(&s.feed, Some(&c.project), Some(&c.id), 5),
+        places = environments_line(s),
+        memory = if memory.is_empty() {
+            "(nothing yet)"
+        } else {
+            memory
+        },
+    )
+}
+
 /// What a Mate is told when one of its Bots ended: what it was doing, how it ended, and
 /// the cleanup it decides.
 pub fn bot_ended_message(task: &str, ended: &str) -> String {

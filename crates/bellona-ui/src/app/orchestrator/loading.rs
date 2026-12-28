@@ -725,8 +725,12 @@ pub(super) fn load_project(s: &mut Snapshot, ix: &mut Index, project: &ProjectRe
         w.status == "completed" && !w.is_conflict && std::path::Path::new(&w.worktree_path).is_dir()
     }) {
         if let Some((c, slug, _)) = ix.workers.get(&w.task_id).cloned() {
-            // Discovery changes nothing: it reports, and there's nothing to merge.
-            if orchestrator_ui::orchestrator_core::coordinators::is_discovery_id(&c) {
+            // Discovery and read-only planning change nothing: they report, and there's
+            // nothing to merge.
+            if orchestrator_ui::orchestrator_core::coordinators::is_discovery_id(&c)
+                || orchestrator_ui::orchestrator_core::coordinators::is_plan_id(&c)
+                || Path::new(&w.worktree_path) == project.root
+            {
                 unchanged.insert(slug);
                 continue;
             }

@@ -41,6 +41,33 @@ impl CoreRuntime {
         }
     }
 
+    /// Compact delta prompt for a warm or resumed Captain session (omits skill and 30-line
+    /// transcript replay, keeping provider KV prompt cache hot).
+    pub(super) fn captain_delta_prompt(
+        &self,
+        project: Option<&str>,
+        text: &str,
+        picks: &TaskPicks,
+    ) -> String {
+        let open: Vec<String> = project
+            .and_then(|p| self.project_root(p).ok())
+            .map(|root| super::asking::read_questions(&root).asks)
+            .unwrap_or_default()
+            .iter()
+            .map(|a| format!("- {} from {}: \"{}\"", a.id, a.mate, a.question))
+            .collect();
+        let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        let delta = talk::captain_delta_briefing(&s, project, text, &picks_note(&s, picks));
+        if open.is_empty() {
+            delta
+        } else {
+            format!(
+                "{delta}\n\nOpen Mate questions waiting on you:\n{}",
+                open.join("\n")
+            )
+        }
+    }
+
     /// Remembers what the user picked for their latest message, for `start_task`.
     pub(super) fn keep_picks(&self, project: &str, picks: &TaskPicks) {
         self.index()

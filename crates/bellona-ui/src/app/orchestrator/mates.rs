@@ -8,14 +8,14 @@ use std::process::Command;
 use orchestrator_ui::orchestrator_core::agent::{BotAction, BotDraft, Caller};
 use orchestrator_ui::orchestrator_core::talk as core_talk;
 
-use super::talk::{AgentSpec, CAPTAIN_TIMEOUT, run_turn, run_turn_then};
+use super::talk::AgentSpec;
 use super::*;
 
 /// Everything that runs Mate `caller` once: its agent, scoped to the Mate tools.
 #[derive(Clone)]
 pub(super) struct MateSpec {
-    agent: AgentSpec,
-    caller: Caller,
+    pub(super) agent: AgentSpec,
+    pub(super) caller: Caller,
 }
 
 impl MateSpec {
@@ -37,6 +37,8 @@ pub(super) struct MateWaker {
     root: PathBuf,
     snapshot: Arc<RwLock<Snapshot>>,
     events: UnboundedSender<Vec<Event>>,
+    sessions: Arc<super::sessions::SessionPool>,
+    tokio: Option<&'static tokio::runtime::Runtime>,
 }
 
 impl MateWaker {
@@ -88,35 +90,48 @@ impl MateWaker {
         let Some(mate) = self.spec.caller.coordinator.clone() else {
             return done();
         };
-        let prompt = {
+        let (full_prompt, delta_prompt) = {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
             let Some(c) = s.coordinator(&mate) else {
                 return done();
             };
-            mate_prompt_from(&s, c, text)
+            (
+                mate_prompt_from(&s, c, text),
+                core_talk::mate_delta_briefing(&s, c, text),
+            )
         };
-        let Some(command) = self.spec.command(&prompt) else {
+        let fallback = self.spec.command(&full_prompt);
+        if fallback.is_none() && self.tokio.is_none() {
             return done();
-        };
+        }
         let mut answer = talk::orchestrator_line(
             Some(&self.project),
             format!("{heading}\n\nLooking at it…"),
             now(),
         );
-        answer.coordinator = Some(mate);
+        answer.coordinator = Some(mate.clone());
         answer.pending = true;
         talk::save_lines(&self.root, std::slice::from_ref(&answer));
         let _ = self
             .events
             .send(vec![Event::Said(Box::new(answer.clone()))]);
-        run_turn_then(
-            command,
-            CAPTAIN_TIMEOUT,
-            answer,
-            Some(heading),
-            Some(self.root.clone()),
-            self.events.clone(),
-            done,
+        self.sessions.run(
+            self.tokio,
+            super::sessions::TurnRequest {
+                project: self.project.clone(),
+                coordinator: Some(mate),
+                root: self.root.clone(),
+                options: self.spec.agent.options.clone(),
+                caller: self.spec.caller.clone(),
+                delta_prompt,
+                full_prompt,
+                fallback,
+                urgent: false,
+                answer,
+                heading: Some(heading),
+                events: self.events.clone(),
+                done: Box::new(done),
+            },
         );
     }
 }
@@ -165,7 +180,18 @@ impl CoreRuntime {
             root: self.project_root(project).ok()?,
             snapshot: self.snapshot.clone(),
             events: self.events.clone(),
+            sessions: self.sessions.clone(),
+            tokio: self.tokio,
         })
+    }
+
+    /// Compact delta prompt for Mate `mate` on a warm/resumed session.
+    pub(super) fn mate_delta_prompt(&self, mate: &str, text: &str) -> String {
+        let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
+        match s.coordinator(mate) {
+            Some(c) => core_talk::mate_delta_briefing(&s, c, text),
+            None => text.to_string(),
+        }
     }
 
     /// What Mate `mate` reads for `text`.
@@ -258,10 +284,11 @@ impl CoreRuntime {
         heading: String,
         text: &str,
     ) -> anyhow::Result<()> {
-        let command = self
-            .mate_spec(project, mate)
-            .and_then(|spec| spec.command(&self.mate_prompt(mate, message)));
-        let Some(command) = command else {
+        let full_prompt = self.mate_prompt(mate, message);
+        let delta_prompt = self.mate_delta_prompt(mate, message);
+        let spec = self.mate_spec(project, mate);
+        let fallback = spec.as_ref().and_then(|s| s.command(&full_prompt));
+        let Some(spec) = spec.filter(|_| fallback.is_some() || self.tokio.is_some()) else {
             self.start_bot(project, mate, &bot_for_all(text, quest))?;
             return Ok(());
         };
@@ -270,20 +297,28 @@ impl CoreRuntime {
         answer.coordinator = Some(mate.to_string());
         answer.quest = Some(quest.to_string());
         answer.pending = true;
-        let root = self.project_root(project).ok();
-        if let Some(root) = &root {
-            talk::save_lines(root, std::slice::from_ref(&answer));
-        }
+        let root = spec.agent.root.clone();
+        talk::save_lines(&root, std::slice::from_ref(&answer));
         let _ = self
             .events
             .send(vec![Event::Said(Box::new(answer.clone()))]);
-        run_turn(
-            command,
-            CAPTAIN_TIMEOUT,
-            answer,
-            Some(heading),
-            root,
-            self.events.clone(),
+        self.sessions.run(
+            self.tokio,
+            super::sessions::TurnRequest {
+                project: project.to_string(),
+                coordinator: Some(mate.to_string()),
+                root,
+                options: spec.agent.options,
+                caller: spec.caller,
+                delta_prompt,
+                full_prompt,
+                fallback,
+                urgent: false,
+                answer,
+                heading: Some(heading),
+                events: self.events.clone(),
+                done: Box::new(|| {}),
+            },
         );
         Ok(())
     }

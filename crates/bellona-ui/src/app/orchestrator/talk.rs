@@ -273,8 +273,8 @@ fn bellona_tools(argv: &mut Vec<String>, exe: &Path, socket: &Path, caller: &Too
 /// (when a Bot ends) without the runtime.
 #[derive(Clone)]
 pub(super) struct AgentSpec {
-    options: chat_ui::chat_core::AgentOptions,
-    root: PathBuf,
+    pub(super) options: chat_ui::chat_core::AgentOptions,
+    pub(super) root: PathBuf,
 }
 
 impl AgentSpec {
@@ -316,21 +316,9 @@ impl AgentSpec {
     }
 }
 
-/// Runs `command` (a one-shot agent) on a thread of its own, then says what it answered
-/// in place of `answer`'s placeholder, after `heading` when there is one. Saved under
-/// `root`.
-pub(super) fn run_turn(
-    command: Command,
-    timeout: Duration,
-    answer: TalkLine,
-    heading: Option<String>,
-    root: Option<PathBuf>,
-    events: UnboundedSender<Vec<Event>>,
-) {
-    run_turn_then(command, timeout, answer, heading, root, events, || {});
-}
-
-/// [`run_turn`], then `done` once the answer is in.
+/// Runs `command` (a one-shot agent) on a thread of its own, says what it answered in
+/// place of `answer`'s placeholder (after `heading` when there is one), saves under
+/// `root`, and calls `done`.
 pub(super) fn run_turn_then(
     command: Command,
     timeout: Duration,
@@ -401,21 +389,6 @@ impl CoreRuntime {
         self.send(lines.into_iter().map(|l| Event::Said(Box::new(l))));
     }
 
-    /// The command that runs an agent once on `prompt`, held to `mode`, with Bellona's
-    /// tools for `scope`: the agent `coordinator`'s workers run, else `project`'s default
-    /// agent.
-    pub(super) fn agent_once(
-        &self,
-        project: &str,
-        coordinator: Option<&str>,
-        prompt: &str,
-        mode: bellona_core::ApprovalMode,
-        scope: &ToolScope,
-    ) -> Option<Command> {
-        self.agent_spec(project, coordinator)?
-            .command(prompt, mode, scope)
-    }
-
     /// Which agent runs once for `coordinator` (its workers' agent), else for `project`
     /// (its default agent), and where.
     pub(super) fn agent_spec(&self, project: &str, coordinator: Option<&str>) -> Option<AgentSpec> {
@@ -477,29 +450,49 @@ impl CoreRuntime {
         };
         // A message to the orchestrator goes to the Captain, which decides what it means
         // and acts with its tools; one in a Mate's chat goes to that Mate.
-        let command = match (project.as_deref(), coordinator) {
+        let prepared = match (project.as_deref(), coordinator) {
             (Some(p), None) => {
                 self.keep_picks(p, &request.picks);
-                let prompt = self.captain_prompt(Some(p), &text, &request.picks);
+                let full_prompt = self.captain_prompt(Some(p), &text, &request.picks);
+                let delta_prompt = self.captain_delta_prompt(Some(p), &text, &request.picks);
                 let captain = orchestrator_ui::orchestrator_core::agent::Caller::orchestrator(
                     Some(p.to_string()),
                 );
-                self.agent_once(
-                    p,
-                    None,
-                    &prompt,
-                    bellona_core::ApprovalMode::AskOnWriteShell,
-                    &captain,
-                )
+                self.agent_spec(p, None).and_then(|spec| {
+                    let fallback = spec.command(
+                        &full_prompt,
+                        bellona_core::ApprovalMode::AskOnWriteShell,
+                        &captain,
+                    );
+                    (fallback.is_some() || self.tokio.is_some()).then_some((
+                        p.to_string(),
+                        None,
+                        spec,
+                        captain,
+                        delta_prompt,
+                        full_prompt,
+                        fallback,
+                    ))
+                })
             }
             // A message in a Mate's chat goes to that Mate, which acts with its tools.
-            (Some(p), Some(c)) => self
-                .mate_spec(p, c)
-                .and_then(|spec| spec.command(&self.mate_prompt(c, &text))),
+            (Some(p), Some(c)) => self.mate_spec(p, c).and_then(|mspec| {
+                let full_prompt = self.mate_prompt(c, &text);
+                let delta_prompt = self.mate_delta_prompt(c, &text);
+                let fallback = mspec.command(&full_prompt);
+                (fallback.is_some() || self.tokio.is_some()).then_some((
+                    p.to_string(),
+                    Some(c.to_string()),
+                    mspec.agent,
+                    mspec.caller,
+                    delta_prompt,
+                    full_prompt,
+                    fallback,
+                ))
+            }),
             (None, _) => None,
         };
-        let timeout = CAPTAIN_TIMEOUT;
-        let (reply, quest) = if command.is_some() { first } else { fallback };
+        let (reply, quest) = if prepared.is_some() { first } else { fallback };
         // The newest worker on the quest it's about, for "Open its chat".
         let worker = quest.as_deref().and_then(|q| {
             let s = self.snapshot.read().unwrap_or_else(PoisonError::into_inner);
@@ -515,27 +508,34 @@ impl CoreRuntime {
         answer.asked = Some(text);
         asked.coordinator = coordinator.map(str::to_string);
         answer.coordinator = coordinator.map(str::to_string);
-        answer.pending = command.is_some();
+        answer.pending = prepared.is_some();
         self.say(project.as_deref(), vec![asked, answer.clone()]);
-        let Some(command) = command else {
+        let Some((proj, coord, spec, caller, delta_prompt, full_prompt, fallback)) = prepared
+        else {
             return Ok(());
         };
-        let root = project
-            .as_deref()
-            .and_then(|p| self.index().projects.get(p).map(|p| p.root.clone()));
         // Roll-ups wait while the user's message to the Captain is answered.
-        let busy: Box<dyn FnOnce() + Send> = match (project.as_deref(), coordinator) {
-            (Some(p), None) => Box::new(self.captain_busy(p)),
-            _ => Box::new(|| {}),
+        let busy: Box<dyn FnOnce() + Send> = match coord.as_deref() {
+            None => Box::new(self.captain_busy(&proj)),
+            Some(_) => Box::new(|| {}),
         };
-        run_turn_then(
-            command,
-            timeout,
-            answer,
-            None,
-            root,
-            self.events.clone(),
-            busy,
+        self.sessions.run(
+            self.tokio,
+            super::sessions::TurnRequest {
+                project: proj,
+                coordinator: coord,
+                root: spec.root,
+                options: spec.options,
+                caller,
+                delta_prompt,
+                full_prompt,
+                fallback,
+                urgent: true,
+                answer,
+                heading: None,
+                events: self.events.clone(),
+                done: busy,
+            },
         );
         Ok(())
     }

@@ -95,6 +95,58 @@ pub fn captain_briefing(s: &Snapshot, project: Option<&str>, text: &str, picks: 
     )
 }
 
+/// Compact delta briefing for a warm or resumed Captain session that already holds its
+/// skill instructions and prior conversation history in context: sends only current Mates,
+/// environments, recent feed updates, user picks, and the new message.
+pub fn captain_delta_briefing(
+    s: &Snapshot,
+    project: Option<&str>,
+    text: &str,
+    picks: &str,
+) -> String {
+    let mates: Vec<String> = s
+        .coordinators
+        .iter()
+        .filter(|c| project.is_none_or(|p| c.project == p))
+        .map(|c| {
+            let owns = if c.scope.is_empty() {
+                c.guards.keywords.join(", ")
+            } else {
+                c.scope.join(", ")
+            };
+            format!("- {} (id {}): {owns}", c.title, c.id)
+        })
+        .collect();
+    let picks = if picks.trim().is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nFor this message the user picked: {picks}. start_task uses it unless you say otherwise."
+        )
+    };
+    let feed = crate::record::feed_brief(&s.feed, project, None, 5);
+    let found = find_quests(s, project, text);
+    let facts = if found.is_empty() {
+        overview(s, project)
+    } else {
+        found
+            .iter()
+            .map(|q| quest_story(s, q))
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+    format!(
+        "## State delta\nMates:\n{}\nWhere Bots can run: {}.\nSnapshot: {facts}\nLatest feed:\n{feed}{picks}\n\n\
+         The user says: {text}",
+        if mates.is_empty() {
+            "- none yet".to_string()
+        } else {
+            mates.join("\n")
+        },
+        environments_line(s),
+    )
+}
+
 /// What the Captain is told when Mate `mate` passes a question up (its id `ask`).
 pub fn mate_asks_message(
     mate: &str,

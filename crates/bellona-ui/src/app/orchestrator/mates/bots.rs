@@ -352,8 +352,8 @@ impl CoreRuntime {
             .find(|w| w.task_id == task);
         if let (true, Some(r)) = (delete_worktree, &record) {
             let path = Path::new(&r.worktree_path);
-            if path.is_dir() {
-                let root = self.project_root(project)?;
+            let root = self.project_root(project)?;
+            if path.is_dir() && path != root {
                 let out = std::process::Command::new("git")
                     .current_dir(&root)
                     .args(["worktree", "remove", "--force"])
